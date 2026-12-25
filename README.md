@@ -9,10 +9,30 @@ Everything runs in the browser. Audio files never leave the machine.
 - **Analyses each track**: tempo and beat grid, downbeats and bars, key (shown in Camelot notation), an energy level from 1 to 10, and the song's sections (intro, groove, peak, break, outro) with a phrase line every 8 bars.
 - **Plans the hand-over**: scores every pair of phrase lines in the two songs and ranks the results. Each plan has a technique (bass-swap blend, fade, filter blend, echo-out, or cut), a cue sheet with times, and the reasons it scored as it did.
 - **Plays the plan**: "Hear this transition" renders the last bars before the mix, the hand-over with its fader and EQ moves, and the first bars of the new track alone. The incoming track is tempo-matched, with or without key lock.
-- **Recommends what to play next**: ranks a catalog of 3,300 songs by key, tempo and energy compatibility with either deck, or with any song picked from the catalog. You can ask to hold the energy, lift it or cool it down, and filter by genre.
+- **Recommends what to play next**: ranks a catalog of 3,300 songs, or the tracks in your own library, by key, tempo and energy compatibility with either deck or with any song you pick. You can ask to hold the energy, lift it or cool it down, and filter by genre.
+- **Keeps a library**: add files or a whole folder once. Each track is analysed and saved in the browser, so afterwards you pick it from a list instead of loading the file again.
+- **Looks songs up by name or link**: type a title, or paste a Spotify, YouTube or SoundCloud link, to find a song's tempo and key in a table of 26,000 songs and get matching suggestions for it.
 - **Explains itself**: the "How DJs choose the moment" section lists each rule the planner uses and where it comes from.
 
 Five synthesised demo tracks are built in, so the app works with no files. Drop an MP3, WAV, FLAC, M4A or OGG on a deck to use your own (20 seconds to 20 minutes).
+
+## Your library
+
+"Add files", "Add a folder" or a drag-and-drop onto the library panel analyses every audio file in turn. A file loaded straight onto a deck is saved too. For each track the browser keeps:
+
+- a summary (name, tempo, key, energy, length), which is what the list shows;
+- the analysis features and waveform picture, about 1 MB per track, so the track never needs analysing again and "Fix the grid" still works;
+- a copy of the file itself, so the track can be loaded and played without the original.
+
+It is stored in IndexedDB, in this browser on this device only. Nothing is uploaded, and nothing syncs between devices. If the browser runs out of room for a file, the analysis is still kept and the track can be used for suggestions; add the file again to play it. Grid corrections (half or double tempo, downbeat) are remembered per track, and the two tracks last on the decks come back on the next visit. In a browser that gives the page no storage, the library works for the visit and is then forgotten.
+
+## Song links and what they can do
+
+Streaming services do not let a web page read a song's audio: Spotify's playback is encrypted, YouTube's player exposes no audio and its developer policies prohibit separating audio tracks, and SoundCloud restricts stream access. Spotify also closed its tempo and key data to new apps in November 2024. So a link cannot produce a bar-by-bar transition plan.
+
+What a link does give is the song's name, through each service's public oEmbed endpoint. The app looks that name up in its song table and uses the tempo, key and energy it finds to rank what mixes with it. If the song is not in the table (it stops at early 2020), you can type its tempo and key. Songs added this way can be saved to the library, where they are marked "tempo and key only".
+
+Pasting a link sends that link, and nothing else, to the service it belongs to. If the service cannot be reached from the page, the app says so and asks for the song's name instead.
 
 ## Run it
 
@@ -30,7 +50,7 @@ Other scripts:
 | --- | --- |
 | `npm run build` | Type-checks and builds to `dist/` (static files, relative paths) |
 | `npm run preview` | Serves the built app |
-| `npm test` | Runs the analysis, planner and time-stretch tests |
+| `npm test` | Runs the analysis, planner, time-stretch, library and link tests |
 
 ## Deploy
 
@@ -76,9 +96,9 @@ The three academic papers could not be opened from the environment this was buil
 
 ## The song catalog
 
-`src/data/catalog.json` holds 3,300 songs (550 each of EDM, Latin, pop, R&B, rap and rock) with tempo, key, mode and energy. It is built from the Spotify audio-features dataset published by [TidyTuesday on 2020-01-21](https://github.com/rfordatascience/tidytuesday/tree/master/data/2020/2020-01-21), so it contains nothing released after early 2020. The app does not play these songs; it lists them as suggestions.
+`src/data/catalog.json` holds 3,300 songs (550 each of EDM, Latin, pop, R&B, rap and rock) with tempo, key, mode and energy; suggestions are drawn from it. `src/data/lookup.json` holds all 26,123 songs in the dataset with only name, tempo, key and energy; it is used to find a song by name or link and is downloaded only when someone does that. Both are built from the Spotify audio-features dataset published by [TidyTuesday on 2020-01-21](https://github.com/rfordatascience/tidytuesday/tree/master/data/2020/2020-01-21), so it contains nothing released after early 2020. The app does not play these songs; it lists them as suggestions.
 
-To rebuild it from the dataset's `spotify_songs.csv`:
+To rebuild both from the dataset's `spotify_songs.csv`:
 
 ```bash
 python3 scripts/build_catalog.py path/to/spotify_songs.csv

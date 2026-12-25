@@ -284,7 +284,7 @@ export class MixEngine {
 }
 
 /** Decode an audio file. Uses an offline context so no user gesture is needed. */
-export async function decodeFile(file: File): Promise<AudioBuffer> {
+export async function decodeFile(file: Blob): Promise<AudioBuffer> {
   const bytes = await file.arrayBuffer();
   const ctx = new OfflineAudioContext(2, 1, 44100);
   return await ctx.decodeAudioData(bytes);

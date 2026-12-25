@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { shortKeyName } from '../lib/camelot';
 import { formatBpm, formatTime } from '../lib/format';
+import type { LibraryTrack } from '../lib/library';
 import { DEMO_TRACKS } from '../lib/synth';
 import { barCount } from '../lib/types';
-import type { DeckState } from '../useDeck';
+import { LIBRARY_PREFIX, displayName, type DeckState } from '../useDeck';
 import { EnergyMeter, KeyChip, Readout } from './bits';
 import { Waveform } from './Waveform';
 
@@ -11,6 +12,8 @@ interface Props {
   deck: 'A' | 'B';
   role: string;
   state: DeckState;
+  /** Tracks in the saved library, offered in the picker. */
+  saved: LibraryTrack[];
   highlight?: { start: number; end: number };
   playing: boolean;
   getPosition: () => number | null;
@@ -19,7 +22,9 @@ interface Props {
   note?: string;
 }
 
-export function Deck({ deck, role, state, highlight, playing, getPosition, onSeek, note }: Props) {
+export function Deck({ deck, role, state, saved, highlight, playing, getPosition, onSeek, note }: Props) {
+  const playable = saved.filter((t) => t.hasAudio);
+  const known = state.source === '' || DEMO_TRACKS.some((d) => d.id === state.source) || playable.some((t) => `${LIBRARY_PREFIX}${t.id}` === state.source);
   const { track, analysis, busy, error } = state;
   const [dragging, setDragging] = useState(false);
   const id = `deck-${deck.toLowerCase()}`;
@@ -53,14 +58,34 @@ export function Deck({ deck, role, state, highlight, playing, getPosition, onSee
         </div>
         <div className="deck-source">
           <label className="field" htmlFor={`${id}-demo`}>
-            <span>Demo track</span>
-            <select id={`${id}-demo`} value={state.demoId} onChange={(e) => state.loadDemo(e.target.value)}>
-              {state.demoId === '' && <option value="">Your file</option>}
-              {DEMO_TRACKS.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.title} · {d.bpm} BPM
-                </option>
-              ))}
+            <span>Track</span>
+            <select
+              id={`${id}-demo`}
+              value={state.source}
+              onChange={(e) => {
+                const value = e.target.value;
+                if (value.startsWith(LIBRARY_PREFIX)) state.loadSaved(value.slice(LIBRARY_PREFIX.length));
+                else state.loadDemo(value);
+              }}
+            >
+              {!known && <option value={state.source}>{track?.title ?? 'Your file'}</option>}
+              {state.source === '' && <option value="">Your file</option>}
+              <optgroup label="Demo tracks">
+                {DEMO_TRACKS.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.title} · {d.bpm} BPM
+                  </option>
+                ))}
+              </optgroup>
+              {playable.length > 0 && (
+                <optgroup label="Your library">
+                  {playable.map((t) => (
+                    <option key={t.id} value={`${LIBRARY_PREFIX}${t.id}`}>
+                      {displayName(t)} · {formatBpm(t.bpm)} BPM
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </label>
           <label className="button button-quiet" htmlFor={`${id}-file`}>

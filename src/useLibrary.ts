@@ -1,0 +1,346 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { analysisClient } from './audio/analysisClient';
+import { decodeFile, monoMix } from './audio/engine';
+import type { MusicalKey } from './lib/camelot';
+import { analyzeFeatures } from './lib/dsp/analyze';
+import {
+  FEATURE_VERSION,
+  MemoryLibrary,
+  fileId,
+  linkId,
+  looksLikeAudio,
+  nameFromFile,
+  openLibrary,
+  summarise,
+  type LibraryStore,
+  type LibraryTrack,
+  type TrackPayload,
+} from './lib/library';
+import type { FrameFeatures, TrackAnalysis, WaveformData } from './lib/types';
+
+export const MAX_TRACK_MINUTES = 20;
+export const MIN_TRACK_SECONDS = 20;
+
+/** The worker the library import uses; decks use 0 and 1. */
+const LIBRARY_WORKER = 2;
+
+export interface ImportProgress {
+  /** Files finished so far. */
+  done: number;
+  total: number;
+  /** File being worked on. */
+  name: string;
+  /** 0–1 through the current file. */
+  fraction: number;
+}
+
+export interface LinkSong {
+  title: string;
+  artist: string;
+  bpm: number;
+  key: MusicalKey;
+  energy: number;
+  url?: string;
+}
+
+export interface OpenedTrack {
+  track: LibraryTrack;
+  payload: TrackPayload;
+  audio: Blob;
+}
+
+export interface LibraryState {
+  /** False until the saved list has been read. */
+  ready: boolean;
+  /** False when the browser offers no storage and the library lasts only for this visit. */
+  persistent: boolean;
+  tracks: LibraryTrack[];
+  importing: ImportProgress | null;
+  /** What went wrong with files in the last import, one line each. */
+  problems: string[];
+  /** Summary of the last finished import. */
+  lastImport: string | null;
+  /** Bytes of browser storage this site uses, when the browser reports it. */
+  usage: number | null;
+  addFiles: (files: File[]) => void;
+  cancelImport: () => void;
+  dismissProblems: () => void;
+  /** A saved analysis for this exact file, if there is one. */
+  cached: (file: File) => Promise<{ track: LibraryTrack; payload: TrackPayload } | null>;
+  /** Save a file a deck has just analysed. */
+  saveAnalysed: (file: File, features: FrameFeatures, waveform: WaveformData) => Promise<LibraryTrack | null>;
+  saveLink: (song: LinkSong) => Promise<LibraryTrack | null>;
+  /** Record a grid correction made on a deck. */
+  saveGrid: (id: string, analysis: TrackAnalysis) => void;
+  /** Replace a saved track's analysis after it has been worked out again. */
+  saveReanalysed: (id: string, features: FrameFeatures, waveform: WaveformData) => Promise<void>;
+  open: (id: string) => Promise<OpenedTrack | null>;
+  remove: (id: string) => void;
+  clear: () => void;
+}
+
+function describe(file: File, analysis: TrackAnalysis, hasAudio: boolean): LibraryTrack {
+  return {
+    id: fileId(file),
+    kind: 'audio',
+    ...nameFromFile(file.name),
+    addedAt: Date.now(),
+    ...summarise(analysis),
+    hasAudio,
+    fileName: file.name,
+    size: file.size,
+    v: FEATURE_VERSION,
+  };
+}
+
+export function useLibrary(): LibraryState {
+  const storeRef = useRef<Promise<LibraryStore> | null>(null);
+  const store = useCallback(() => {
+    if (!storeRef.current) storeRef.current = openLibrary().catch(() => new MemoryLibrary());
+    return storeRef.current;
+  }, []);
+
+  const [ready, setReady] = useState(false);
+  const [persistent, setPersistent] = useState(true);
+  const [tracks, setTracks] = useState<LibraryTrack[]>([]);
+  const [importing, setImporting] = useState<ImportProgress | null>(null);
+  const [problems, setProblems] = useState<string[]>([]);
+  const [lastImport, setLastImport] = useState<string | null>(null);
+  const [usage, setUsage] = useState<number | null>(null);
+  const queue = useRef<File[]>([]);
+  const running = useRef(false);
+  const cancelled = useRef(false);
+
+  const refresh = useCallback(async () => {
+    const s = await store();
+    try {
+      setTracks(await s.list());
+    } catch {
+      setTracks([]);
+    }
+    try {
+      const estimate = await navigator.storage?.estimate?.();
+      setUsage(s.persistent && estimate?.usage ? estimate.usage : null);
+    } catch {
+      setUsage(null);
+    }
+  }, [store]);
+
+  useEffect(() => {
+    let alive = true;
+    store().then(async (s) => {
+      if (!alive) return;
+      setPersistent(s.persistent);
+      await refresh();
+      if (alive) setReady(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [store, refresh]);
+
+  const save = useCallback(
+    async (file: File, features: FrameFeatures, waveform: WaveformData): Promise<LibraryTrack | null> => {
+      try {
+        const s = await store();
+        const existing = await s.get(fileId(file));
+        const options = existing?.v === FEATURE_VERSION ? existing.options : {};
+        const analysis = analyzeFeatures(features, options);
+        const record = describe(file, analysis, false);
+        if (existing) record.addedAt = existing.addedAt;
+        // Ask the browser not to evict the library under storage pressure. Best effort.
+        navigator.storage?.persist?.().catch(() => undefined);
+        return await s.put(record, { features, waveform }, file);
+      } catch {
+        return null;
+      }
+    },
+    [store],
+  );
+
+  const run = useCallback(async () => {
+    if (running.current) return;
+    running.current = true;
+    cancelled.current = false;
+    const s = await store();
+    const failed: string[] = [];
+    let added = 0;
+    let already = 0;
+    let done = 0;
+    while (queue.current.length && !cancelled.current) {
+      const file = queue.current.shift()!;
+      const total = done + 1 + queue.current.length;
+      setImporting({ done, total, name: file.name, fraction: 0 });
+      try {
+        const existing = await s.get(fileId(file));
+        if (existing && existing.v === FEATURE_VERSION && existing.hasAudio) {
+          already++;
+        } else {
+          let buffer: AudioBuffer;
+          try {
+            buffer = await decodeFile(file);
+          } catch {
+            throw new Error('could not be read as audio');
+          }
+          if (buffer.duration > MAX_TRACK_MINUTES * 60) throw new Error(`is longer than ${MAX_TRACK_MINUTES} minutes (a full mix, not a single track)`);
+          if (buffer.duration < MIN_TRACK_SECONDS) throw new Error('is too short to find phrases in');
+          const result = await analysisClient.file(LIBRARY_WORKER, monoMix(buffer), buffer.sampleRate, (_stage, fraction) =>
+            setImporting({ done, total, name: file.name, fraction }),
+          );
+          const saved = await save(file, result.features, result.waveform);
+          if (!saved) throw new Error('could not be saved');
+          added++;
+          if (!saved.hasAudio && s.persistent) failed.push(`“${file.name}” was analysed, but the file itself did not fit in browser storage.`);
+        }
+      } catch (err) {
+        failed.push(`“${file.name}” ${err instanceof Error ? err.message : 'failed'}.`);
+      }
+      done++;
+      await refresh();
+    }
+    const skipped = queue.current.length;
+    queue.current = [];
+    running.current = false;
+    setImporting(null);
+    setProblems(failed);
+    const parts = [`${added} ${added === 1 ? 'track' : 'tracks'} added`];
+    if (already) parts.push(`${already} already in the library`);
+    if (skipped) parts.push(`${skipped} not started`);
+    setLastImport(`${parts.join(', ')}.`);
+  }, [store, save, refresh]);
+
+  const addFiles = useCallback(
+    (files: File[]) => {
+      const audio = files.filter(looksLikeAudio);
+      if (!audio.length) {
+        setProblems([files.length ? 'None of those files are audio. Add MP3, WAV, FLAC, M4A or OGG files.' : 'No files were found there.']);
+        return;
+      }
+      setProblems([]);
+      setLastImport(null);
+      queue.current.push(...audio);
+      void run();
+    },
+    [run],
+  );
+
+  const cancelImport = useCallback(() => {
+    cancelled.current = true;
+  }, []);
+
+  const cached = useCallback<LibraryState['cached']>(
+    async (file) => {
+      try {
+        const s = await store();
+        const track = await s.get(fileId(file));
+        if (!track || track.v !== FEATURE_VERSION) return null;
+        const payload = await s.payload(track.id);
+        return payload ? { track, payload } : null;
+      } catch {
+        return null;
+      }
+    },
+    [store],
+  );
+
+  const saveAnalysed = useCallback<LibraryState['saveAnalysed']>(
+    async (file, features, waveform) => {
+      const saved = await save(file, features, waveform);
+      await refresh();
+      return saved;
+    },
+    [save, refresh],
+  );
+
+  const saveLink = useCallback<LibraryState['saveLink']>(
+    async (song) => {
+      try {
+        const s = await store();
+        const saved = await s.put({
+          id: linkId(song),
+          kind: 'link',
+          title: song.title,
+          artist: song.artist,
+          addedAt: Date.now(),
+          bpm: song.bpm,
+          key: { pc: song.key.pc, mode: song.key.mode },
+          energy: song.energy,
+          duration: 0,
+          bars: 0,
+          options: {},
+          hasAudio: false,
+          url: song.url,
+          v: FEATURE_VERSION,
+        });
+        await refresh();
+        return saved;
+      } catch {
+        return null;
+      }
+    },
+    [store, refresh],
+  );
+
+  const saveGrid = useCallback<LibraryState['saveGrid']>(
+    (id, analysis) => {
+      store()
+        .then((s) => s.patch(id, summarise(analysis)))
+        .then(refresh)
+        .catch(() => undefined);
+    },
+    [store, refresh],
+  );
+
+  const saveReanalysed = useCallback<LibraryState['saveReanalysed']>(
+    async (id, features, waveform) => {
+      try {
+        const s = await store();
+        const current = await s.get(id);
+        if (!current) return;
+        // A grid correction made under the old analysis may not fit the new one, so it is dropped.
+        await s.put({ ...current, ...summarise(analyzeFeatures(features, {})), v: FEATURE_VERSION }, { features, waveform });
+        await refresh();
+      } catch {
+        // The track still plays from what was just analysed; it will be retried next time.
+      }
+    },
+    [store, refresh],
+  );
+
+  const open = useCallback<LibraryState['open']>(
+    async (id) => {
+      const s = await store();
+      const [track, payload, audio] = await Promise.all([s.get(id), s.payload(id), s.audio(id)]);
+      return track && payload && audio ? { track, payload, audio } : null;
+    },
+    [store],
+  );
+
+  const remove = useCallback(
+    (id: string) => {
+      store()
+        .then((s) => s.remove(id))
+        .then(refresh)
+        .catch(() => undefined);
+    },
+    [store, refresh],
+  );
+
+  const clear = useCallback(() => {
+    cancelled.current = true;
+    store()
+      .then((s) => s.clear())
+      .then(refresh)
+      .catch(() => undefined);
+  }, [store, refresh]);
+
+  const dismissProblems = useCallback(() => {
+    setProblems([]);
+    setLastImport(null);
+  }, []);
+
+  return useMemo(
+    () => ({ ready, persistent, tracks, importing, problems, lastImport, usage, addFiles, cancelImport, dismissProblems, cached, saveAnalysed, saveLink, saveGrid, saveReanalysed, open, remove, clear }),
+    [ready, persistent, tracks, importing, problems, lastImport, usage, addFiles, cancelImport, dismissProblems, cached, saveAnalysed, saveLink, saveGrid, saveReanalysed, open, remove, clear],
+  );
+}

@@ -8,8 +8,9 @@ about 28,000 tracks with Spotify's audio features (tempo, key, mode, energy).
 Usage:
     python3 scripts/build_catalog.py path/to/spotify_songs.csv
 
-Writes src/data/catalog.json: the most popular tracks of each genre, one row per
-song, with only the columns the app uses.
+Writes two files, each with one row per song and only the columns the app uses:
+  src/data/catalog.json  the most popular tracks of each genre, for recommendations
+  src/data/lookup.json   every track, for finding a song's tempo and key by name
 """
 import csv
 import json
@@ -20,6 +21,7 @@ from pathlib import Path
 
 PER_GENRE = 550
 OUT = Path(__file__).resolve().parent.parent / "src" / "data" / "catalog.json"
+LOOKUP_OUT = OUT.with_name("lookup.json")
 
 
 def main() -> None:
@@ -90,6 +92,16 @@ def main() -> None:
     OUT.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print(f"{len(picked)} songs → {OUT} ({OUT.stat().st_size / 1024:.0f} KB)")
     print(Counter(s["genre"] for s in picked))
+
+    # Every track, most popular first, so a name search meets the best-known version first.
+    everything = sorted(songs.values(), key=lambda s: (-s["pop"], s["title"]))
+    lookup = {
+        "source": data["source"],
+        "columns": ["title", "artist", "bpm", "key", "mode", "energy", "popularity"],
+        "songs": [[s["title"], s["artist"], s["bpm"], s["key"], s["mode"], s["energy"], s["pop"]] for s in everything],
+    }
+    LOOKUP_OUT.write_text(json.dumps(lookup, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    print(f"{len(everything)} songs → {LOOKUP_OUT} ({LOOKUP_OUT.stat().st_size / 1024:.0f} KB)")
 
 
 if __name__ == "__main__":

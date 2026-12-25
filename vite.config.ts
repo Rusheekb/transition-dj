@@ -6,6 +6,7 @@ export default defineConfig({
   base: './',
   plugins: [react()],
   worker: { format: 'es' },
-  build: { target: 'es2022', chunkSizeWarningLimit: 900 },
+  // The song lookup table is a 1.3 MB data chunk, fetched only when someone looks a song up.
+  build: { target: 'es2022', chunkSizeWarningLimit: 1500 },
   test: { include: ['tests/**/*.test.ts'], testTimeout: 120_000 },
 });

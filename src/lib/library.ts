@@ -1,0 +1,296 @@
+import type { MusicalKey } from './camelot';
+import type { AnalysisOptions, FrameFeatures, TrackAnalysis, WaveformData } from './types';
+import { barCount } from './types';
+
+/**
+ * The saved library: tracks analysed once and kept in this browser.
+ *
+ * Three IndexedDB stores, so listing the library never touches the heavy parts:
+ *   tracks    one small summary per track (what the list shows)
+ *   payloads  the analysis features and waveform picture (about 1 MB per track)
+ *   audio     the original file, so a saved track can be loaded and played again
+ *
+ * Nothing is sent anywhere. If the browser offers no storage (private windows,
+ * sandboxed frames) the same interface is backed by memory for the session.
+ */
+
+/** Bump when feature extraction changes, so saved payloads are rebuilt instead of trusted. */
+export const FEATURE_VERSION = 1;
+
+const DB_NAME = 'transition-dj-library';
+const DB_VERSION = 1;
+
+export interface LibraryTrack {
+  id: string;
+  /** 'audio' was analysed from a file; 'link' has only a known tempo and key. */
+  kind: 'audio' | 'link';
+  title: string;
+  /** Empty when unknown. */
+  artist: string;
+  addedAt: number;
+  bpm: number;
+  key: MusicalKey;
+  /** 1–10. */
+  energy: number;
+  /** Seconds; 0 for links. */
+  duration: number;
+  /** 0 for links. */
+  bars: number;
+  /** Grid corrections made on a deck, applied again when the track is reloaded. */
+  options: AnalysisOptions;
+  /** False when the file itself could not be kept (storage full) or for links. */
+  hasAudio: boolean;
+  fileName?: string;
+  size?: number;
+  url?: string;
+  v: number;
+}
+
+export interface TrackPayload {
+  features: FrameFeatures;
+  waveform: WaveformData;
+}
+
+export interface LibraryStore {
+  /** False when the library lives in memory and will not survive a reload. */
+  readonly persistent: boolean;
+  list(): Promise<LibraryTrack[]>;
+  get(id: string): Promise<LibraryTrack | null>;
+  /** Saves a track. The returned record has hasAudio false if the file did not fit. */
+  put(track: LibraryTrack, payload?: TrackPayload, audio?: Blob): Promise<LibraryTrack>;
+  patch(id: string, changes: Partial<LibraryTrack>): Promise<LibraryTrack | null>;
+  payload(id: string): Promise<TrackPayload | null>;
+  audio(id: string): Promise<Blob | null>;
+  remove(id: string): Promise<void>;
+  clear(): Promise<void>;
+}
+
+function hash(text: string): string {
+  // FNV-1a, enough to make short stable ids.
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
+}
+
+/** The same file gets the same id, so adding it twice does not analyse it twice. */
+export function fileId(file: { name: string; size: number; lastModified: number }): string {
+  return `a-${hash(file.name)}-${file.size.toString(36)}-${Math.round(file.lastModified).toString(36)}`;
+}
+
+export function linkId(song: { title: string; artist: string; url?: string }): string {
+  return `l-${hash(song.url ?? `${song.title.toLowerCase()}|${song.artist.toLowerCase()}`)}`;
+}
+
+const AUDIO_EXTENSIONS = /\.(mp3|wav|wave|flac|m4a|aac|ogg|oga|opus|aiff?|webm|mp4)$/i;
+
+export function looksLikeAudio(file: { name: string; type: string }): boolean {
+  return file.type.startsWith('audio/') || AUDIO_EXTENSIONS.test(file.name);
+}
+
+/** "03 - Artist - Song Name.mp3" → { artist: 'Artist', title: 'Song Name' }. */
+export function nameFromFile(fileName: string): { title: string; artist: string } {
+  const base = fileName
+    .replace(/\.[a-z0-9]{2,5}$/i, '')
+    .replace(/_/g, ' ')
+    .replace(/^\s*\d{1,3}\s*[-.)]\s+/, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  const split = /^(.{1,80}?)\s+[-–—]\s+(.+)$/.exec(base);
+  if (split) return { artist: split[1].trim(), title: split[2].trim() };
+  return { title: base || fileName, artist: '' };
+}
+
+/** The numbers the library list shows for an analysed track. */
+export function summarise(analysis: TrackAnalysis): Pick<LibraryTrack, 'bpm' | 'key' | 'energy' | 'duration' | 'bars' | 'options'> {
+  const options: AnalysisOptions = {};
+  if (analysis.options.tempoMultiplier !== 1) options.tempoMultiplier = analysis.options.tempoMultiplier;
+  if (analysis.options.downbeatShift) options.downbeatShift = analysis.options.downbeatShift;
+  return {
+    bpm: Math.round(analysis.bpm * 10) / 10,
+    key: { pc: analysis.key.pc, mode: analysis.key.mode },
+    energy: analysis.energy,
+    duration: analysis.duration,
+    bars: barCount(analysis),
+    options,
+  };
+}
+
+function isValidTrack(t: unknown): t is LibraryTrack {
+  if (!t || typeof t !== 'object') return false;
+  const r = t as Partial<LibraryTrack>;
+  return (
+    typeof r.id === 'string' &&
+    (r.kind === 'audio' || r.kind === 'link') &&
+    typeof r.title === 'string' &&
+    typeof r.bpm === 'number' &&
+    r.bpm > 0 &&
+    !!r.key &&
+    typeof r.key.pc === 'number' &&
+    (r.key.mode === 'major' || r.key.mode === 'minor')
+  );
+}
+
+function byNewest(a: LibraryTrack, b: LibraryTrack): number {
+  return b.addedAt - a.addedAt || a.title.localeCompare(b.title);
+}
+
+/** Session-only library, used when the browser gives the page no storage. */
+export class MemoryLibrary implements LibraryStore {
+  readonly persistent = false;
+  private tracks = new Map<string, LibraryTrack>();
+  private payloads = new Map<string, TrackPayload>();
+  private files = new Map<string, Blob>();
+
+  async list(): Promise<LibraryTrack[]> {
+    return [...this.tracks.values()].sort(byNewest);
+  }
+  async get(id: string): Promise<LibraryTrack | null> {
+    return this.tracks.get(id) ?? null;
+  }
+  async put(track: LibraryTrack, payload?: TrackPayload, audio?: Blob): Promise<LibraryTrack> {
+    const saved = { ...track, hasAudio: audio ? true : track.hasAudio && this.files.has(track.id) };
+    this.tracks.set(track.id, saved);
+    if (payload) this.payloads.set(track.id, payload);
+    if (audio) this.files.set(track.id, audio);
+    return saved;
+  }
+  async patch(id: string, changes: Partial<LibraryTrack>): Promise<LibraryTrack | null> {
+    const current = this.tracks.get(id);
+    if (!current) return null;
+    const next = { ...current, ...changes, id };
+    this.tracks.set(id, next);
+    return next;
+  }
+  async payload(id: string): Promise<TrackPayload | null> {
+    return this.payloads.get(id) ?? null;
+  }
+  async audio(id: string): Promise<Blob | null> {
+    return this.files.get(id) ?? null;
+  }
+  async remove(id: string): Promise<void> {
+    this.tracks.delete(id);
+    this.payloads.delete(id);
+    this.files.delete(id);
+  }
+  async clear(): Promise<void> {
+    this.tracks.clear();
+    this.payloads.clear();
+    this.files.clear();
+  }
+}
+
+function done<T>(request: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error('Storage request failed'));
+  });
+}
+
+function finished(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error('Storage transaction failed'));
+    tx.onabort = () => reject(tx.error ?? new Error('Storage transaction was aborted'));
+  });
+}
+
+class IndexedLibrary implements LibraryStore {
+  readonly persistent = true;
+  constructor(private db: IDBDatabase) {}
+
+  async list(): Promise<LibraryTrack[]> {
+    const all = await done(this.db.transaction('tracks').objectStore('tracks').getAll());
+    return (all as unknown[]).filter(isValidTrack).sort(byNewest);
+  }
+
+  async get(id: string): Promise<LibraryTrack | null> {
+    const t: unknown = await done(this.db.transaction('tracks').objectStore('tracks').get(id));
+    return isValidTrack(t) ? t : null;
+  }
+
+  async put(track: LibraryTrack, payload?: TrackPayload, audio?: Blob): Promise<LibraryTrack> {
+    let saved: LibraryTrack = { ...track, hasAudio: false };
+    if (!audio && track.hasAudio) {
+      // Keep the flag only if the file is really there.
+      const key = await done(this.db.transaction('audio').objectStore('audio').getKey(track.id));
+      saved.hasAudio = key !== undefined;
+    }
+    const tx = this.db.transaction(['tracks', 'payloads'], 'readwrite');
+    tx.objectStore('tracks').put(saved);
+    if (payload) tx.objectStore('payloads').put(payload, track.id);
+    await finished(tx);
+
+    if (audio) {
+      // Separate transaction: a full disk should cost the audio, not the analysis.
+      try {
+        const atx = this.db.transaction(['audio', 'tracks'], 'readwrite');
+        atx.objectStore('audio').put(audio, track.id);
+        saved = { ...saved, hasAudio: true };
+        atx.objectStore('tracks').put(saved);
+        await finished(atx);
+      } catch {
+        saved = { ...saved, hasAudio: false };
+      }
+    }
+    return saved;
+  }
+
+  async patch(id: string, changes: Partial<LibraryTrack>): Promise<LibraryTrack | null> {
+    const tx = this.db.transaction('tracks', 'readwrite');
+    const store = tx.objectStore('tracks');
+    const current: unknown = await done(store.get(id));
+    if (!isValidTrack(current)) return null;
+    const next = { ...current, ...changes, id };
+    store.put(next);
+    await finished(tx);
+    return next;
+  }
+
+  async payload(id: string): Promise<TrackPayload | null> {
+    const p = (await done(this.db.transaction('payloads').objectStore('payloads').get(id))) as TrackPayload | undefined;
+    return p && p.features && p.waveform ? p : null;
+  }
+
+  async audio(id: string): Promise<Blob | null> {
+    const blob: unknown = await done(this.db.transaction('audio').objectStore('audio').get(id));
+    return blob instanceof Blob ? blob : null;
+  }
+
+  async remove(id: string): Promise<void> {
+    const tx = this.db.transaction(['tracks', 'payloads', 'audio'], 'readwrite');
+    for (const name of ['tracks', 'payloads', 'audio']) tx.objectStore(name).delete(id);
+    await finished(tx);
+  }
+
+  async clear(): Promise<void> {
+    const tx = this.db.transaction(['tracks', 'payloads', 'audio'], 'readwrite');
+    for (const name of ['tracks', 'payloads', 'audio']) tx.objectStore(name).clear();
+    await finished(tx);
+  }
+}
+
+/** Open the saved library, falling back to a session-only one if the browser refuses storage. */
+export async function openLibrary(factory: IDBFactory | undefined = globalThis.indexedDB): Promise<LibraryStore> {
+  if (!factory) return new MemoryLibrary();
+  try {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = factory.open(DB_NAME, DB_VERSION);
+      request.onupgradeneeded = () => {
+        const d = request.result;
+        if (!d.objectStoreNames.contains('tracks')) d.createObjectStore('tracks', { keyPath: 'id' });
+        if (!d.objectStoreNames.contains('payloads')) d.createObjectStore('payloads');
+        if (!d.objectStoreNames.contains('audio')) d.createObjectStore('audio');
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error ?? new Error('Could not open storage'));
+      request.onblocked = () => reject(new Error('Storage is in use by another tab'));
+    });
+    db.onversionchange = () => db.close();
+    return new IndexedLibrary(db);
+  } catch {
+    return new MemoryLibrary();
+  }
+}
