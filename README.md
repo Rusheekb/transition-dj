@@ -32,6 +32,10 @@ Other scripts:
 | `npm run preview` | Serves the built app |
 | `npm test` | Runs the analysis, planner and time-stretch tests |
 
+## Deploy
+
+`.github/workflows/pages.yml` tests and builds every pull request, and publishes `dist/` to GitHub Pages on every push to `main`. Pages has to be turned on once in the repository: Settings → Pages → Source: "GitHub Actions". The build uses relative paths, so it also works from any static host or subfolder.
+
 ## How the timing is calculated
 
 The planner (`src/lib/planner.ts`) considers every candidate where track A leaves on one of its phrase lines and track B enters on one of its own, for blend lengths of 8, 16 and 32 bars plus no-overlap options. Each candidate gets a score from seven parts:
