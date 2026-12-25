@@ -352,6 +352,11 @@ main {
   color: var(--warn);
 }
 
+.pill-plain {
+  background: var(--panel-raised);
+  color: var(--muted);
+}
+
 .key-chip {
   display: inline-flex;
   align-items: baseline;
@@ -995,6 +1000,7 @@ main {
 
 /* ── What to play next ──────────────────────────────────────────────────── */
 .next,
+.library,
 .guide {
   display: flex;
   flex-direction: column;
@@ -1014,6 +1020,7 @@ main {
 }
 
 .next-head h2,
+.library h2,
 .guide h2 {
   font-family: var(--font-display);
   font-weight: 800;
@@ -1293,6 +1300,240 @@ main {
   max-width: 78ch;
 }
 
+/* ── Your library ───────────────────────────────────────────────────────── */
+.library-drop {
+  outline: 2px dashed var(--muted);
+  outline-offset: -6px;
+}
+
+.library-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.library-import,
+.library-report {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-raised);
+}
+
+.library-import .deck-busy-bar {
+  flex: 1 1 160px;
+}
+
+.library-import span {
+  flex: 3 1 220px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
+.library-report {
+  align-items: flex-start;
+}
+
+.library-report p,
+.library-report ul {
+  flex: 1 1 260px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.library-report ul {
+  flex-basis: 100%;
+  order: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--warn);
+  font-size: var(--step--1);
+}
+
+.library-empty {
+  max-width: 68ch;
+  padding: 18px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+}
+
+.library-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.library-tools .field:first-child {
+  flex: 1 1 220px;
+  max-width: 420px;
+}
+
+.library-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 460px;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.library-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) auto minmax(0, auto);
+  align-items: center;
+  gap: 6px 16px;
+  padding: 9px 4px 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.library-list li:last-child {
+  border-bottom: 0;
+}
+
+.library-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 12px;
+}
+
+.deck-pick {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel-raised);
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 1.05rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.deck-pick-a {
+  color: var(--deck-a);
+}
+
+.deck-pick-b {
+  color: var(--deck-b);
+}
+
+.deck-pick:hover {
+  border-color: currentColor;
+}
+
+.deck-pick.on {
+  border-color: currentColor;
+  background: currentColor;
+}
+
+.deck-pick-a.on,
+.deck-pick-b.on {
+  -webkit-text-fill-color: var(--ink);
+}
+
+.link-button {
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: var(--step--1);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.link-button:hover {
+  color: var(--text);
+}
+
+.library-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 20px;
+}
+
+.library-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Suggestions drawn from the library carry deck buttons in a fifth column. */
+.recs-library li {
+  grid-template-columns: 40px minmax(0, 1.25fr) auto minmax(0, 1.15fr) auto;
+}
+
+/* ── Song picker: links and typed-in songs ──────────────────────────────── */
+.picker-found {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-raised);
+  overflow-wrap: anywhere;
+}
+
+.picker-found .picker-results button {
+  background: var(--panel);
+}
+
+.picker-more summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: var(--step--1);
+}
+
+.picker-more[open] summary {
+  margin-bottom: 8px;
+}
+
+.typed-song {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  align-items: end;
+  gap: 10px;
+}
+
+.typed-song .field {
+  grid-column: span 3;
+  min-width: 0;
+}
+
+.typed-song .typed-small {
+  grid-column: span 2;
+}
+
+.typed-song .field input,
+.typed-song .field select {
+  width: 100%;
+  background: var(--panel);
+}
+
+.typed-song .button {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+.typed-song .button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* ── Narrow screens ─────────────────────────────────────────────────────── */
 @media (max-width: 1020px) {
   .decks,
@@ -1323,8 +1564,23 @@ main {
   }
 
   .recs .rec-facts,
-  .recs .rec-why {
+  .recs .rec-why,
+  .recs .library-row-actions {
     grid-column: 2;
+  }
+
+  .recs .library-row-actions,
+  .library-list .library-row-actions {
+    justify-content: flex-start;
+  }
+
+  .library-list li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .typed-song .field,
+  .typed-song .typed-small {
+    grid-column: 1 / -1;
   }
 
   .picker-results button {

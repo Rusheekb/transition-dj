@@ -53,6 +53,34 @@ export function parseCatalog(raw: RawCatalog): Catalog {
   };
 }
 
+/** Genre name given to songs that come from the person's own library. */
+export const LIBRARY_GENRE = 'library';
+
+/**
+ * Present saved library tracks as a catalog, so the same ranking applies to
+ * them. A song's id is its position in the list passed in.
+ */
+export function catalogFromLibrary(tracks: { title: string; artist: string; bpm: number; key: MusicalKey; energy: number; kind: 'audio' | 'link' }[]): Catalog {
+  return {
+    source: 'Your library',
+    genres: [],
+    songs: tracks.map((t, id) => ({
+      id,
+      title: t.title,
+      artist: t.artist,
+      bpm: t.bpm,
+      key: t.key,
+      energy: t.energy,
+      danceability: 0,
+      genre: LIBRARY_GENRE,
+      subgenre: t.kind === 'link' ? 'tempo and key only' : 'your file',
+      year: 0,
+      // Neutral, so ranking within a library is decided by fit alone.
+      popularity: 50,
+    })),
+  };
+}
+
 export async function loadCatalog(): Promise<Catalog> {
   const raw = (await import('../data/catalog.json')).default as unknown as RawCatalog;
   return parseCatalog(raw);
@@ -75,6 +103,8 @@ export interface RecommendOptions {
   limit: number;
   /** Title and artist of the seed, so it is not recommended to itself. */
   exclude?: { title: string; artist: string };
+  /** Any other reason to leave a song out. */
+  skip?: (song: CatalogSong) => boolean;
 }
 
 export interface Recommendation {
@@ -116,6 +146,7 @@ export function recommend(catalog: Catalog, seed: Seed, options: RecommendOption
   for (const song of catalog.songs) {
     if (options.genres.length && !options.genres.includes(song.genre)) continue;
     if (skipTitle && song.title.toLowerCase() === skipTitle && song.artist.toLowerCase() === skipArtist) continue;
+    if (options.skip?.(song)) continue;
 
     // Best of normal, half-time and double-time matching.
     let rate = seed.bpm / song.bpm;
@@ -174,9 +205,10 @@ export function recommend(catalog: Catalog, seed: Seed, options: RecommendOption
   const perArtist = new Map<string, number>();
   const picked: Recommendation[] = [];
   for (const r of out) {
-    const n = perArtist.get(r.song.artist) ?? 0;
+    // Songs with no known artist (files named only by title) are not one artist.
+    const n = r.song.artist ? (perArtist.get(r.song.artist) ?? 0) : 0;
     if (n >= 2) continue;
-    perArtist.set(r.song.artist, n + 1);
+    if (r.song.artist) perArtist.set(r.song.artist, n + 1);
     picked.push(r);
     if (picked.length >= options.limit) break;
   }
@@ -189,18 +221,4 @@ function suggestTechnique(keyScore: number, tempoGap: number, metric: Recommenda
   if (keyScore >= 0.55 && tempoGap <= 6) return 'Bass swap, 8 bars';
   if (keyScore >= 0.45) return 'Quick swap, 4 bars';
   return 'Drums-only blend or cut';
-}
-
-export function searchCatalog(catalog: Catalog, query: string, limit = 8): CatalogSong[] {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return [];
-  const hits: CatalogSong[] = [];
-  for (const song of catalog.songs) {
-    const hay = `${song.title} ${song.artist}`.toLowerCase();
-    if (words.every((w) => hay.includes(w))) {
-      hits.push(song);
-      if (hits.length >= limit) break;
-    }
-  }
-  return hits;
 }
