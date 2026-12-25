@@ -107,15 +107,42 @@ export function readLinkInfo(provider: LinkProvider, rawTitle: string, author: s
   return { title, artist: tidyChannel(channel) };
 }
 
-/** Ask the service what a link points to. Rejects when the service cannot be reached from this page. */
+/** Why a link could not be read: the service did not answer, or it answered that it has no such song. */
+export class LinkError extends Error {
+  constructor(
+    readonly reason: 'unreachable' | 'rejected',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'LinkError';
+  }
+}
+
+/**
+ * Ask the service what a link points to. Rejects with a LinkError: 'rejected'
+ * when the service says the link is private, removed or wrong, 'unreachable'
+ * when it could not be asked at all (offline, blocked, timed out).
+ */
 export async function resolveSongLink(link: SongLink, fetchImpl: typeof fetch = fetch, timeoutMs = 8000): Promise<LinkInfo> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const service = PROVIDER_NAME[link.provider];
   try {
-    const response = await fetchImpl(oembedUrl(link), { signal: controller.signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
-    if (!response.ok) throw new Error(`${PROVIDER_NAME[link.provider]} answered ${response.status}`);
-    const data = (await response.json()) as { title?: unknown; author_name?: unknown };
-    if (typeof data.title !== 'string' || !data.title.trim()) throw new Error('No title in the reply');
+    let response: Response;
+    try {
+      response = await fetchImpl(oembedUrl(link), { signal: controller.signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
+    } catch {
+      throw new LinkError('unreachable', `${service} could not be reached`);
+    }
+    if (response.status >= 500 || response.status === 429) throw new LinkError('unreachable', `${service} answered ${response.status}`);
+    if (!response.ok) throw new LinkError('rejected', `${service} answered ${response.status}`);
+    let data: { title?: unknown; author_name?: unknown };
+    try {
+      data = (await response.json()) as typeof data;
+    } catch {
+      throw new LinkError('rejected', `${service} sent a reply that could not be read`);
+    }
+    if (typeof data.title !== 'string' || !data.title.trim()) throw new LinkError('rejected', `${service} sent no title`);
     return readLinkInfo(link.provider, data.title, typeof data.author_name === 'string' ? data.author_name : '');
   } finally {
     clearTimeout(timer);

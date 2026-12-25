@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { camelotLabel, shortKeyName, wheelSlots, type MusicalKey } from '../lib/camelot';
 import { formatBpm } from '../lib/format';
-import { PROVIDER_NAME, matchSongs, parseSongLink, resolveSongLink, searchSongs, type KnownSong, type LinkInfo, type SongIndex, type SongLink } from '../lib/links';
+import { LinkError, PROVIDER_NAME, matchSongs, parseSongLink, resolveSongLink, searchSongs, type KnownSong, type LinkInfo, type SongIndex, type SongLink } from '../lib/links';
 import { KeyChip } from './bits';
 
 /** A song chosen as the starting point for suggestions. */
@@ -28,7 +28,7 @@ interface Props {
 type LinkState =
   | { status: 'reading'; link: SongLink }
   | { status: 'read'; link: SongLink; info: LinkInfo }
-  | { status: 'failed'; link: SongLink };
+  | { status: 'failed'; link: SongLink; reason: LinkError['reason'] };
 
 const KEY_CHOICES = wheelSlots()
   .map((slot) => ({ value: camelotLabel(slot.key), key: slot.key, n: slot.code.n, letter: slot.code.letter }))
@@ -134,7 +134,7 @@ export function SongPicker({ index, indexFailed, onPick }: Props) {
     setLinkState({ status: 'reading', link });
     resolveSongLink(link)
       .then((info) => alive && setLinkState({ status: 'read', link, info }))
-      .catch(() => alive && setLinkState({ status: 'failed', link }));
+      .catch((err: unknown) => alive && setLinkState({ status: 'failed', link, reason: err instanceof LinkError ? err.reason : 'unreachable' }));
     return () => {
       alive = false;
     };
@@ -203,8 +203,10 @@ export function SongPicker({ index, indexFailed, onPick }: Props) {
       {linkState?.status === 'failed' && (
         <div className="picker-found" role="status">
           <p>
-            {PROVIDER_NAME[linkState.link.provider]} could not be reached from this page, so the link’s song name is unknown. Type the name in the box above,
-            or enter the song’s details here.
+            {linkState.reason === 'rejected'
+              ? `${PROVIDER_NAME[linkState.link.provider]} does not recognise that link. It may be private, removed or mistyped.`
+              : `${PROVIDER_NAME[linkState.link.provider]} could not be reached from this page, so the link’s song name is unknown.`}{' '}
+            Type the name in the box above, or enter the song’s details here.
           </p>
           <TypedSong title="" artist="" url={linkState.link.url} onPick={pick} />
         </div>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { matchSongs, normalise, oembedUrl, parseSongIndex, parseSongLink, readLinkInfo, resolveSongLink, searchSongs, stripUploadNoise } from '../src/lib/links';
+import { LinkError, matchSongs, normalise, oembedUrl, parseSongIndex, parseSongLink, readLinkInfo, resolveSongLink, searchSongs, stripUploadNoise } from '../src/lib/links';
 
 describe('song links', () => {
   it('recognises track links and tidies them', () => {
@@ -45,8 +45,9 @@ describe('song links', () => {
     });
     expect(readLinkInfo('youtube', 'Get Lucky', 'Daft Punk - Topic')).toEqual({ title: 'Get Lucky', artist: 'Daft Punk' });
     expect(readLinkInfo('soundcloud', 'Flickermood by Forss', 'Forss')).toEqual({ title: 'Flickermood', artist: 'Forss' });
-    expect(readLinkInfo('spotify', 'Get Lucky (feat. Pharrell Williams & Nile Rodgers) - Radio Edit', '')).toEqual({
-      title: 'Get Lucky (feat. Pharrell Williams & Nile Rodgers) - Radio Edit',
+    // What Spotify really returns for a track: the title only, with no artist.
+    expect(readLinkInfo('spotify', 'Get Lucky (Radio Edit) [feat. Pharrell Williams and Nile Rodgers]', '')).toEqual({
+      title: 'Get Lucky (Radio Edit) [feat. Pharrell Williams and Nile Rodgers]',
       artist: '',
     });
   });
@@ -61,14 +62,22 @@ describe('song links', () => {
     await expect(resolveSongLink(link, ok)).resolves.toEqual({ artist: 'Daft Punk', title: 'Get Lucky' });
     expect(calls).toEqual(['https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D5NV6Rdv1a3I']);
 
-    const notFound = (async () => new Response('Not Found', { status: 404 })) as typeof fetch;
-    await expect(resolveSongLink(link, notFound)).rejects.toThrow('404');
+    const reason = (f: typeof fetch) =>
+      resolveSongLink(link, f).then(
+        () => 'resolved',
+        (err: unknown) => (err instanceof LinkError ? err.reason : 'other error'),
+      );
+    // The service answered, and said no: a private, removed or mistyped link.
+    expect(await reason((async () => new Response('Not Found', { status: 404 })) as typeof fetch)).toBe('rejected');
+    expect(await reason((async () => new Response('Bad Request', { status: 400 })) as typeof fetch)).toBe('rejected');
+    expect(await reason((async () => new Response(JSON.stringify({ html: '<iframe>' }), { status: 200 })) as typeof fetch)).toBe('rejected');
+    expect(await reason((async () => new Response('<html>', { status: 200 })) as typeof fetch)).toBe('rejected');
+    // The service could not be asked: blocked, offline or overloaded.
     const blocked = (async () => {
       throw new TypeError('Failed to fetch');
     }) as typeof fetch;
-    await expect(resolveSongLink(link, blocked)).rejects.toThrow();
-    const empty = (async () => new Response(JSON.stringify({ html: '<iframe>' }), { status: 200 })) as typeof fetch;
-    await expect(resolveSongLink(link, empty)).rejects.toThrow();
+    expect(await reason(blocked)).toBe('unreachable');
+    expect(await reason((async () => new Response('busy', { status: 503 })) as typeof fetch)).toBe('unreachable');
   });
 });
 
@@ -103,7 +112,7 @@ describe('song database lookup', () => {
   });
 
   it('offers every version when the artist is unknown, best known first', () => {
-    const m = matchSongs(index, 'Get Lucky (feat. Pharrell Williams & Nile Rodgers) - Radio Edit', '');
+    const m = matchSongs(index, 'Get Lucky (Radio Edit) [feat. Pharrell Williams and Nile Rodgers]', '');
     expect(m.map((x) => x.song.artist)).toEqual(['Daft Punk', 'Some Cover Band']);
   });
 

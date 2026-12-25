@@ -112,3 +112,6 @@ python3 scripts/build_catalog.py path/to/spotify_songs.csv
 - **4/4 only.** Other time signatures and songs with large tempo changes will give a poor grid.
 - **Vocals are estimated**, not detected: the planner uses tonal mid-range energy as a proxy.
 - **Section labels are heuristics** based on energy, bass and drums.
+- **Links give matching, not timing.** A linked song has no audio here, so it gets tempo, key and energy suggestions but no transition plan. The lookup relies on each service's public oEmbed endpoint, which the service can change or withdraw. Spotify links return a title without an artist, so the app lists every song of that name for you to choose from.
+- **The song table stops at early 2020** and its tempos are Spotify's own estimates, which are sometimes double or half what a DJ would count.
+- **The library belongs to one browser.** It does not sync between devices, clearing site data removes it, and a browser under storage pressure may evict it.
