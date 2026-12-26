@@ -1,0 +1,449 @@
+import type { AudioRef, ReadySong, Shelf } from '../audio/shelf';
+import type { LibraryTrack } from '../lib/library';
+import { matchSongs, type SongIndex } from '../lib/links';
+import { SURE, rankMatches } from '../lib/match';
+import type { Resolver } from '../lib/resolve';
+import type { AppleSource, FoundSong } from '../lib/sources/apple';
+import { attachFile, changeRecording, currentSet, patchSong, settleSong, type SetSong, type SongAudio } from './model';
+import type { SetStore } from './store';
+
+/**
+ * Turns pasted songs into songs that can be played, in the background.
+ *
+ * Each goes through the same steps: find it, fetch its clip, measure tempo, key
+ * and bars. Songs are worked on in the order of the set, except that whatever
+ * the person is about to listen to jumps the queue, so the first change-over is
+ * ready within seconds however long the list is.
+ */
+
+export type Phase =
+  /** In line to be looked up. */
+  | 'waiting'
+  | 'finding'
+  /** Found; its sound is being fetched and measured. */
+  | 'loading'
+  | 'ready'
+  /** Cannot be played for now; the song says why. */
+  | 'stuck';
+
+export interface Progress {
+  total: number;
+  /** Can be played, including those worth a second look. */
+  ready: number;
+  check: number;
+  stuck: number;
+  /** Still being worked on. */
+  busy: number;
+  /** Rough seconds until every song has been looked up. */
+  secondsLeft: number;
+}
+
+export interface FinderDeps {
+  store: SetStore;
+  shelf: Pick<Shelf, 'measure' | 'drop'>;
+  resolver: Pick<Resolver, 'resolve' | 'search'>;
+  apple: Pick<AppleSource, 'byIds' | 'waiting'>;
+  /** Tracks saved in this browser. A song the person owns is played from their own file. */
+  library?: () => LibraryTrack[];
+  /** Known tempos and keys, to show and sort by before the sound has been measured. */
+  table?: () => Promise<SongIndex>;
+}
+
+/** Songs being looked up at once. More would only wait for the service's limit, where they cannot be reordered. */
+const LOOKUPS = 6;
+/** Songs being fetched and measured at once. */
+const MEASURES = 4;
+/** Seconds between lookups once the first burst is spent, for the estimate. */
+const PACE_SECONDS = 4.5;
+const RETRY_AFTER_MS = 45_000;
+
+const refKeyOf = (audio: SongAudio): string => `${audio.kind}:${audio.id}`;
+
+export class Finder {
+  private phases = new Map<string, Phase>();
+  /** Clip addresses for this visit, by Apple id. They are not saved, because they can change. */
+  private previews = new Map<string, string>();
+  /** Other recordings a search turned up, by song. */
+  private found = new Map<string, FoundSong[]>();
+  /** Finished measurements, for planning without waiting. */
+  private measured = new Map<string, ReadySong>();
+  private wanted: string[] = [];
+  private finding = new Set<string>();
+  private measuring = new Set<string>();
+  private listeners = new Set<() => void>();
+  private index: SongIndex | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private refreshing: Promise<void> | null = null;
+
+  constructor(private deps: FinderDeps) {}
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  private tell(): void {
+    for (const l of [...this.listeners]) l();
+  }
+
+  phase = (id: string): Phase => this.phases.get(id) ?? 'waiting';
+
+  /** A measured song, or null while it is not ready. */
+  ready = (id: string): ReadySong | null => {
+    const song = this.deps.store.get().songs[id];
+    return song?.audio ? (this.measured.get(refKeyOf(song.audio)) ?? null) : null;
+  };
+
+  /** Resolves once a song can be played, or with null when it turns out that it cannot. */
+  whenReady(id: string, signal?: AbortSignal): Promise<ReadySong | null> {
+    const now = this.ready(id);
+    if (now) return Promise.resolve(now);
+    return new Promise((resolve) => {
+      const look = () => {
+        const ready = this.ready(id);
+        if (!ready && !signal?.aborted && this.phase(id) !== 'stuck' && this.deps.store.get().songs[id]) return;
+        stop();
+        signal?.removeEventListener('abort', look);
+        resolve(ready);
+      };
+      const stop = this.subscribe(look);
+      signal?.addEventListener('abort', look);
+      look();
+    });
+  }
+
+  /** Other recordings to choose from. Empty after a reload, until someone searches. */
+  others = (id: string): FoundSong[] => this.found.get(id) ?? [];
+
+  /** Where to get a song's sound, or null when its address is not known yet. */
+  ref(song: SetSong): AudioRef | null {
+    if (!song.audio) return null;
+    if (song.audio.kind !== 'apple') return { kind: song.audio.kind, id: song.audio.id };
+    const url = this.previews.get(song.audio.id);
+    return url ? { kind: 'preview', url } : null;
+  }
+
+  progress(): Progress {
+    const { store } = this.deps;
+    const ws = store.get();
+    const ids = [...currentSet(ws).order, ...currentSet(ws).crate];
+    const p: Progress = { total: ids.length, ready: 0, check: 0, stuck: 0, busy: 0, secondsLeft: 0 };
+    let unfound = 0;
+    for (const id of ids) {
+      const phase = this.phase(id);
+      if (phase === 'ready') p.ready++;
+      else if (phase === 'stuck') p.stuck++;
+      else p.busy++;
+      if (phase === 'waiting' || phase === 'finding') if (!ws.songs[id]?.audio) unfound++;
+      if (ws.songs[id]?.check && phase !== 'stuck') p.check++;
+    }
+    // The first few answers come at once; after that the service allows about one every few seconds.
+    p.secondsLeft = unfound > 4 ? Math.round(unfound * PACE_SECONDS) : unfound ? 5 : 0;
+    return p;
+  }
+
+  /** Work on every song of the current set that still needs something. Call after adding songs or opening a set. */
+  start(): void {
+    void this.loadTable();
+    this.pump();
+  }
+
+  /** These are about to be played: do them first. */
+  prefer(ids: string[]): void {
+    const rest = this.wanted.filter((id) => !ids.includes(id));
+    this.wanted = [...ids, ...rest].slice(0, 40);
+    this.pump();
+  }
+
+  /** Try a song again that could not be played. */
+  retry(id: string): void {
+    const song = this.deps.store.get().songs[id];
+    if (!song) return;
+    if (song.audio) this.forget(song);
+    this.deps.store.learn((ws) => patchSong(ws, id, { problem: undefined }));
+    this.phases.delete(id);
+    this.prefer([id]);
+    this.tell();
+  }
+
+  /** Look for a recording by hand. */
+  async search(text: string, signal?: AbortSignal): Promise<FoundSong[]> {
+    return this.deps.resolver.search(text, signal);
+  }
+
+  /** Use this recording for the song. Undoable, so it goes through `act`. */
+  choose(id: string, recording: FoundSong, label: string): void {
+    const { store } = this.deps;
+    const before = store.get().songs[id];
+    if (!before) return;
+    if (recording.preview) this.previews.set(recording.id, recording.preview);
+    const rest = this.others(id).filter((s) => s.id !== recording.id);
+    this.found.set(id, rest);
+    store.act(label, (ws) => changeRecording(ws, id, recording));
+    this.phases.delete(id);
+    this.prefer([id]);
+    this.tell();
+  }
+
+  /** Play this song from a file in the library from now on. */
+  attach(id: string, track: LibraryTrack): void {
+    this.deps.store.learn((ws) => attachFile(ws, id, track));
+    this.phases.delete(id);
+    this.prefer([id]);
+    this.tell();
+  }
+
+  /** The library has changed: songs waiting for a sound may have one now. */
+  checkLibrary(): void {
+    const { store } = this.deps;
+    const ws = store.get();
+    const set = currentSet(ws);
+    for (const id of [...set.order, ...set.crate]) {
+      const song = ws.songs[id];
+      if (!song || song.audio?.kind === 'file' || song.audio?.kind === 'demo') continue;
+      const own = this.ownFile(song);
+      if (own) this.attach(id, own);
+    }
+  }
+
+  // ── The queue ─────────────────────────────────────────────────────────────
+
+  /** Songs of the set in the order they should be worked on. */
+  private queue(): string[] {
+    const set = currentSet(this.deps.store.get());
+    return [...new Set([...this.wanted, ...set.order, ...set.crate])];
+  }
+
+  private pump(): void {
+    const { store } = this.deps;
+    const songs = store.get().songs;
+    const queue = this.queue().filter((id) => songs[id]);
+    let changed = false;
+
+    const linked: string[] = [];
+    const stale: string[] = [];
+    for (const id of queue) {
+      const song = songs[id];
+      if (this.finding.has(id) || this.measuring.has(id) || this.phases.get(id) === 'ready' || this.phases.get(id) === 'stuck') continue;
+      if (song.audio) {
+        if (!this.ref(song)) stale.push(id);
+        else if (this.measuring.size < MEASURES) {
+          void this.measure(id);
+          changed = true;
+        }
+      } else if (song.problem && !this.phases.has(id)) {
+        // Known from last time to have no answer; only what might have passed by itself is asked again.
+        if (song.problem !== 'busy' && song.problem !== 'offline') {
+          this.phases.set(id, 'stuck');
+          changed = true;
+        } else if (this.finding.size < LOOKUPS) {
+          void this.find(id);
+          changed = true;
+        }
+      } else if (song.asked.link?.service === 'apple') {
+        linked.push(id);
+      } else if (this.finding.size < LOOKUPS) {
+        void this.find(id);
+        changed = true;
+      }
+    }
+    // Apple links carry an id, and any number of those can be looked up in one request.
+    for (const id of linked) void this.find(id);
+    if (stale.length) void this.refresh(stale);
+    if (changed || linked.length) this.tell();
+  }
+
+  private async find(id: string): Promise<void> {
+    const { store, resolver } = this.deps;
+    const song = store.get().songs[id];
+    if (!song) return;
+    const own = this.ownFile(song);
+    if (own) {
+      this.attach(id, own);
+      return;
+    }
+    this.finding.add(id);
+    this.phases.set(id, 'finding');
+    const urgent = this.wanted.includes(id);
+    try {
+      const answer = await resolver.resolve({ ...song.asked, raw: song.asked.text }, { urgent });
+      // Removed, or given a file, while the search was running.
+      const now = store.get().songs[id];
+      if (!now || now.audio) return;
+      const settled = settleSong(store.get(), id, answer);
+      store.learn(() => settled.ws);
+      store.renamed(id, settled.id);
+      if (answer.match?.preview) this.previews.set(answer.match.id, answer.match.preview);
+      this.found.set(settled.id, answer.others);
+      if (settled.id !== id) {
+        this.phases.delete(id);
+        this.wanted = this.wanted.map((w) => (w === id ? settled.id : w));
+      } else if (answer.problem) {
+        this.phases.set(id, 'stuck');
+        if (answer.problem === 'busy' || answer.problem === 'offline') this.retryLater();
+      } else {
+        this.phases.delete(id);
+      }
+      this.fillFromTable(settled.id);
+    } finally {
+      this.finding.delete(id);
+      if (this.phases.get(id) === 'finding') this.phases.delete(id);
+      this.tell();
+      this.pump();
+    }
+  }
+
+  private async measure(id: string): Promise<void> {
+    const { store, shelf } = this.deps;
+    const song = store.get().songs[id];
+    const ref = song && this.ref(song);
+    if (!song?.audio || !ref) return;
+    const key = refKeyOf(song.audio);
+    this.measuring.add(id);
+    this.phases.set(id, 'loading');
+    try {
+      const ready = await shelf.measure(ref, song.bpm);
+      const now = store.get().songs[id];
+      // Another recording was chosen meanwhile: this answer is about the old one.
+      if (!now?.audio || refKeyOf(now.audio) !== key) return;
+      this.measured.set(key, ready);
+      const { analysis } = ready.side;
+      this.phases.set(id, 'ready');
+      store.learn((ws) =>
+        patchSong(ws, id, {
+          bpm: Math.round(analysis.bpm * 10) / 10,
+          key: { pc: analysis.key.pc, mode: analysis.key.mode },
+          energy: analysis.energy,
+          numbers: 'measured',
+          problem: undefined,
+        }),
+      );
+    } catch {
+      const now = store.get().songs[id];
+      if (now?.audio && refKeyOf(now.audio) === key) {
+        this.phases.set(id, 'stuck');
+        store.learn((ws) => patchSong(ws, id, { problem: song.audio!.kind === 'apple' ? 'offline' : 'no-clip' }));
+        if (song.audio.kind === 'apple') {
+          // The address may have gone stale, so ask for a new one next time.
+          this.forget(song);
+          this.retryLater();
+        }
+      }
+    } finally {
+      this.measuring.delete(id);
+      if (this.phases.get(id) === 'loading') this.phases.delete(id);
+      this.tell();
+      this.pump();
+    }
+  }
+
+  /** Ask again where clips are, for songs found on an earlier visit. */
+  private refresh(ids: string[]): Promise<void> {
+    if (this.refreshing) return this.refreshing;
+    const { store, apple } = this.deps;
+    const byCountry = new Map<string, Map<string, string[]>>();
+    for (const id of ids) {
+      const audio = store.get().songs[id]?.audio;
+      if (audio?.kind !== 'apple') continue;
+      const group = byCountry.get(audio.country) ?? new Map<string, string[]>();
+      group.set(audio.id, [...(group.get(audio.id) ?? []), id]);
+      byCountry.set(audio.country, group);
+      this.phases.set(id, 'loading');
+    }
+    this.tell();
+    this.refreshing = (async () => {
+      for (const [country, group] of byCountry) {
+        try {
+          const answer = await apple.byIds([...group.keys()], country);
+          for (const [appleId, songIds] of group) {
+            const song = answer.get(appleId);
+            if (song?.preview) this.previews.set(appleId, song.preview);
+            else for (const id of songIds) this.stick(id, 'no-clip');
+          }
+        } catch {
+          for (const songIds of group.values()) for (const id of songIds) this.stick(id, 'offline');
+          this.retryLater();
+        }
+      }
+    })().finally(() => {
+      this.refreshing = null;
+      for (const id of ids) if (this.phases.get(id) === 'loading') this.phases.delete(id);
+      this.tell();
+      this.pump();
+    });
+    return this.refreshing;
+  }
+
+  private stick(id: string, problem: 'no-clip' | 'offline'): void {
+    this.phases.set(id, 'stuck');
+    this.deps.store.learn((ws) => patchSong(ws, id, { problem }));
+  }
+
+  private forget(song: SetSong): void {
+    const ref = this.ref(song);
+    if (ref) this.deps.shelf.drop(ref);
+    if (song.audio) {
+      this.measured.delete(refKeyOf(song.audio));
+      if (song.audio.kind === 'apple') this.previews.delete(song.audio.id);
+    }
+  }
+
+  /** Being offline or over the limit passes by itself, so try those songs again without being asked. */
+  retryLater(delay = RETRY_AFTER_MS): void {
+    if (this.retryTimer) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      this.retryPassing();
+    }, delay);
+  }
+
+  /** Try again what failed for a passing reason, for example because the connection is back. */
+  retryPassing(): void {
+    const { store } = this.deps;
+    for (const id of this.queue()) {
+      const song = store.get().songs[id];
+      if (this.phases.get(id) !== 'stuck' || (song?.problem !== 'busy' && song?.problem !== 'offline')) continue;
+      this.phases.delete(id);
+      store.learn((ws) => patchSong(ws, id, { problem: undefined }));
+    }
+    this.tell();
+    this.pump();
+  }
+
+  // ── What is known already ─────────────────────────────────────────────────
+
+  /** The person's own file of this song, if the library has it. */
+  private ownFile(song: SetSong): LibraryTrack | null {
+    const tracks = this.deps.library?.().filter((t) => t.kind === 'audio' && t.hasAudio) ?? [];
+    const title = song.title || song.asked.title;
+    if (!tracks.length || !title) return null;
+    const artist = song.artist || song.asked.artist;
+    const candidates = tracks.map((t) => ({ title: t.title, artist: t.artist, seconds: t.duration || undefined, playable: true, track: t }));
+    const best = rankMatches({ title, artist, text: `${artist} ${title}`.trim(), seconds: song.seconds ?? song.asked.seconds }, candidates)[0];
+    return best && best.confidence >= SURE ? best.candidate.track : null;
+  }
+
+  private async loadTable(): Promise<void> {
+    if (this.index || !this.deps.table) return;
+    try {
+      this.index = await this.deps.table();
+    } catch {
+      return; // only a head start: everything is measured from the sound anyway
+    }
+    const set = currentSet(this.deps.store.get());
+    for (const id of [...set.order, ...set.crate]) this.fillFromTable(id);
+  }
+
+  /** Tempo, key and energy published for a song, until its own sound has been measured. */
+  private fillFromTable(id: string): void {
+    const song = this.deps.store.get().songs[id];
+    if (!this.index || !song || song.bpm !== undefined) return;
+    const title = song.title || song.asked.title;
+    const artist = song.artist || song.asked.artist;
+    if (!title || !artist) return;
+    const best = matchSongs(this.index, title, artist, 1)[0];
+    if (!best || best.confidence < 0.9) return;
+    const { bpm, key, energy } = best.song;
+    this.deps.store.learn((ws) => patchSong(ws, id, { bpm, key, energy, numbers: 'published' }));
+  }
+}

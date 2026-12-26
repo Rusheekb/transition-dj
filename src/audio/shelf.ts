@@ -13,7 +13,7 @@ export type AudioRef =
   | { kind: 'preview'; url: string }
   /** A file in the saved library. */
   | { kind: 'file'; id: string }
-  /** One of the built-in demo tracks. */
+  /** Half a minute of one of the built-in demo tracks. */
   | { kind: 'demo'; id: string };
 
 export const refKey = (ref: AudioRef): string => `${ref.kind}:${ref.kind === 'preview' ? ref.url : ref.id}`;
@@ -106,12 +106,10 @@ export class Shelf {
       return { side: { analysis: analyzeFeatures(features, file.options), phrase: 0, clip: false }, features, waveform, gain: trimFor(features.loudnessDb) };
     }
     if (ref.kind === 'demo') {
-      const r = await analysisClient.demo(null, ref.id, DEMO_RATE);
-      const audio = r.audio;
+      const { audio, features, waveform, analysis, phrase } = await analysisClient.demoClip(ref.id, DEMO_RATE);
       if (!audio) throw new Error('The demo track could not be built.');
-      const peak = peakOf(audio);
-      void this.decoded.get(refKey(ref), async () => bufferFromMono(audio, r.sampleRate));
-      return { side: { analysis: analyzeFeatures(r.features), phrase: 0, clip: false }, features: r.features, waveform: r.waveform, gain: trimFor(r.features.loudnessDb, peak) };
+      void this.decoded.get(refKey(ref), async () => bufferFromMono(audio, DEMO_RATE));
+      return { side: { analysis, phrase, clip: true }, features, waveform, gain: trimFor(features.loudnessDb, peakOf(audio)) };
     }
     const buffer = await this.sound(ref);
     const mono = monoMix(buffer);
@@ -122,9 +120,9 @@ export class Shelf {
 
   private async decode(ref: AudioRef): Promise<AudioBuffer> {
     if (ref.kind === 'demo') {
-      const r = await analysisClient.demo(null, ref.id, DEMO_RATE);
-      if (!r.audio) throw new Error('The demo track could not be built.');
-      return bufferFromMono(r.audio, r.sampleRate);
+      const { audio } = await analysisClient.demoClip(ref.id, DEMO_RATE);
+      if (!audio) throw new Error('The demo track could not be built.');
+      return bufferFromMono(audio, DEMO_RATE);
     }
     return this.inTurn(async () => {
       if (ref.kind === 'file') {

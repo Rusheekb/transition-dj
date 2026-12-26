@@ -74,6 +74,8 @@ export interface Intake {
   skipped: { raw: string; reason: string }[];
   /** For a DJ program's whole collection: the playlists in it, so that one can be picked. */
   playlists?: { name: string; songs: IntakeSong[] }[];
+  /** The list came with a running order of its own: numbered, timed, or a playlist file. */
+  ordered?: boolean;
 }
 
 export const MAX_INTAKE = 200;
@@ -288,6 +290,21 @@ export function splitName(text: string): { title: string; artist: string } {
   return { title: text.replace(/^[“"](.*)[”"]$/, '$1').trim(), artist: '' };
 }
 
+/** Whether lines count upwards, by number or by cue time: then someone put them in this order on purpose. */
+function countsUp(lines: string[]): boolean {
+  const marks: number[] = [];
+  let filled = 0;
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    filled++;
+    const time = /^\s*[[(]?(\d{1,2}(?::\d{2}){1,2})[\])]?\s/.exec(line)?.[1];
+    const number = /^\s*#?(\d{1,3})(?:\s*[.):]\s|\s+[-–—]\s)/.exec(line)?.[1];
+    if (time) marks.push(time.split(':').reduce((sum, part) => sum * 60 + Number(part), 0));
+    else if (number) marks.push(Number(number));
+  }
+  return marks.length >= 3 && marks.length >= filled * 0.7 && marks.every((m, i) => !i || m > marks[i - 1]);
+}
+
 function readLine(raw: string, out: Intake): void {
   const line = raw.trim();
   if (!line) return;
@@ -355,10 +372,11 @@ export function parseDelimited(text: string, delimiter: string): string[][] {
   return rows;
 }
 
-type Column = 'title' | 'artist' | 'bpm' | 'key' | 'mode' | 'energy' | 'isrc' | 'url' | 'spotifyId' | 'milliseconds' | 'length' | 'mix';
+type Column = 'position' | 'title' | 'artist' | 'bpm' | 'key' | 'mode' | 'energy' | 'isrc' | 'url' | 'spotifyId' | 'milliseconds' | 'length' | 'mix';
 
 /** What the headings of the common exports mean: Exportify, TuneMyMusic, Soundiiz, rekordbox, Serato, Engine DJ, Mixed In Key. */
 const HEADINGS: [Column, RegExp][] = [
+  ['position', /^(position|pos|#|no|nr|order)\.?$/],
   ['title', /^(track ?name|track ?title|song ?name|song|title|name|track)$/],
   ['artist', /^(artist ?name\(?s?\)?|artists?|artist ?names?)$/],
   ['bpm', /^(bpm|tempo)$/],
@@ -405,7 +423,8 @@ export function readKey(text: string): MusicalKey | undefined {
 function readRows(rows: string[][], columns: Map<Column, number>, out: Intake): void {
   const at = (row: string[], c: Column) => {
     const i = columns.get(c);
-    return i === undefined ? '' : (row[i] ?? '').trim();
+    // An apostrophe in front only tells a spreadsheet that what follows is not a formula.
+    return i === undefined ? '' : (row[i] ?? '').trim().replace(/^'(?=[=+\-@])/, '');
   };
   for (const row of rows) {
     const mix = at(row, 'mix');
@@ -453,6 +472,7 @@ function tryTable(text: string, out: Intake): boolean {
     if (headings.size < 2) continue;
     const rows = parseDelimited(text, delimiter);
     readRows(rows.slice(1), headings, out);
+    if (headings.has('position')) out.ordered = true;
     return true;
   }
   return false;
@@ -582,8 +602,14 @@ export function readIntake(text: string): Intake {
   const clean = text.replace(/^\uFEFF/, '').replace(/\u00a0/g, ' ');
   if (/<DJ_PLAYLISTS/i.test(clean)) readRekordbox(clean, out);
   else if (/<NML\b/.test(clean)) readTraktor(clean, out);
-  else if (/^\s*#EXTM3U|^#EXTINF:/m.test(clean)) readM3u(clean, out);
-  else if (!tryTable(clean, out)) for (const line of clean.split(/\r?\n/)) readLine(line, out);
+  else if (/^\s*#EXTM3U|^#EXTINF:/m.test(clean)) {
+    readM3u(clean, out);
+    out.ordered = true;
+  } else if (!tryTable(clean, out)) {
+    const lines = clean.split(/\r?\n/);
+    for (const line of lines) readLine(line, out);
+    if (countsUp(lines)) out.ordered = true;
+  }
 
   out.songs = once(out.songs);
   if (out.playlists) out.playlists = out.playlists.map((p) => ({ ...p, songs: once(p.songs).slice(0, MAX_INTAKE) }));

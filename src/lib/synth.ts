@@ -137,6 +137,22 @@ export const DEMO_TRACKS: DemoSpec[] = [
   },
 ];
 
+/**
+ * Half a minute from the busiest part of a demo, the way a preview clip is cut
+ * from a song. It is made in a fraction of the time the whole track takes.
+ */
+export function demoClip(spec: DemoSpec): DemoSpec {
+  const bars = Math.max(8, Math.round((30 * spec.bpm) / 240 / 4) * 4);
+  const layers = (name: DemoSection['name']) => spec.layout.find((s) => s.name === name)!.layers;
+  return {
+    ...spec,
+    layout: [
+      { name: 'build', bars: 4, layers: layers('build') },
+      { name: 'peak', bars: bars - 4, layers: layers('peak') },
+    ],
+  };
+}
+
 export function demoBars(spec: DemoSpec): number {
   return spec.layout.reduce((n, s) => n + s.bars, 0);
 }

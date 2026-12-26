@@ -4,19 +4,20 @@ import { buildWaveform, extractFeatures } from '../lib/dsp/features';
 import { stretchChannels } from '../lib/dsp/stretch';
 import { phraseOffset } from '../lib/pair';
 import { suggestTempoMultiplier } from '../lib/planner';
-import { DEMO_TRACKS, renderDemoTrack } from '../lib/synth';
+import { DEMO_TRACKS, demoClip, renderDemoTrack } from '../lib/synth';
 import type { FrameFeatures, TrackAnalysis, WaveformData } from '../lib/types';
 
 export type WorkerRequest =
   | { type: 'demo'; job: number; id: string; sampleRate: number }
   | { type: 'file'; job: number; mono: Float32Array; sampleRate: number }
   | { type: 'clip'; job: number; mono: Float32Array; sampleRate: number; bpmHint?: number }
+  | { type: 'demo-clip'; job: number; id: string; sampleRate: number }
   | { type: 'stretch'; job: number; channels: Float32Array[]; sampleRate: number; rate: number };
 
 export type WorkerResponse =
   | { type: 'progress'; job: number; stage: string; fraction: number }
   | { type: 'analysed'; job: number; features: FrameFeatures; waveform: WaveformData; audio?: Float32Array; sampleRate: number }
-  | { type: 'clip-analysed'; job: number; features: FrameFeatures; waveform: WaveformData; analysis: TrackAnalysis; phrase: number }
+  | { type: 'clip-analysed'; job: number; features: FrameFeatures; waveform: WaveformData; analysis: TrackAnalysis; phrase: number; audio?: Float32Array }
   | { type: 'stretched'; job: number; channels: Float32Array[] }
   | { type: 'error'; job: number; message: string };
 
@@ -36,6 +37,16 @@ scope.onmessage = (event: MessageEvent<WorkerRequest>) => {
     if (msg.type === 'stretch') {
       const channels = stretchChannels(msg.channels, msg.sampleRate, msg.rate);
       post({ type: 'stretched', job: msg.job, channels }, channels.map((c) => c.buffer));
+      return;
+    }
+    if (msg.type === 'demo-clip') {
+      const spec = DEMO_TRACKS.find((d) => d.id === msg.id);
+      if (!spec) throw new Error(`Unknown demo track "${msg.id}"`);
+      const audio = renderDemoTrack(demoClip(spec), msg.sampleRate);
+      const features = extractFeatures(audio, msg.sampleRate);
+      const analysis = analyzeFeatures(features);
+      const waveform = buildWaveform(features, CLIP_COLUMNS);
+      post({ type: 'clip-analysed', job: msg.job, features, waveform, analysis, phrase: phraseOffset(features, analysis), audio }, [...featureBuffers(features, waveform), audio.buffer]);
       return;
     }
     if (msg.type === 'clip') {

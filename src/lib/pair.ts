@@ -188,17 +188,53 @@ export interface PairSide {
   clip: boolean;
 }
 
+/** 'short' is for telling whether two songs fit; 'long' is for enjoying how. */
+export type AuditionLength = 'short' | 'long';
+
 export interface PairPlanOptions {
   keyLock: boolean;
   style: MixStyle;
   /** 0 is the best spot found; 1, 2… are the next best different ones. */
   spot?: number;
+  length?: AuditionLength;
 }
 
 export interface PairPlan {
   plan: TransitionPlan;
   /** How many different spots there are to try. */
   spots: number;
+  /** Bars of each song to play on its own, before and after. */
+  leadBars: number;
+  tailBars: number;
+}
+
+/** A short audition stays under this many seconds, so thirty change-overs take six minutes and not twenty. */
+const SHORT_SECONDS = 12;
+/** Bars of the first song alone, of both together, and of the second alone, best first. */
+const SHORT_SHAPES = [
+  [2, 4, 2],
+  [1, 4, 2],
+  [1, 4, 1],
+  [2, 2, 2],
+  [1, 2, 2],
+  [1, 2, 1],
+] as const;
+
+/** The longest shape that fits, for bars of this many seconds. */
+function shortShape(barSeconds: number, overlap?: number): (typeof SHORT_SHAPES)[number] {
+  const shapes = SHORT_SHAPES.filter((s) => overlap === undefined || s[1] === overlap);
+  return shapes.find((s) => (s[0] + s[1] + s[2]) * barSeconds <= SHORT_SECONDS) ?? shapes[shapes.length - 1] ?? SHORT_SHAPES[SHORT_SHAPES.length - 1];
+}
+
+/** Bars to play either side of a change-over that is already planned. */
+function around(overlap: number, barSeconds: number, length: AuditionLength): { leadBars: number; tailBars: number } {
+  if (length === 'long') return { leadBars: 4, tailBars: overlap ? 4 : 5 };
+  if (overlap === 2 || overlap === 4) {
+    const [leadBars, , tailBars] = shortShape(barSeconds, overlap);
+    return { leadBars, tailBars };
+  }
+  // A cut has nothing to overlap, so both songs get a little longer to make themselves known.
+  return overlap ? { leadBars: 2, tailBars: 2 } : { leadBars: barSeconds > 2.2 ? 2 : 3, tailBars: barSeconds > 2.2 ? 2 : 3 };
 }
 
 interface Spot {
@@ -337,10 +373,13 @@ export function planPair(a: PairSide, b: PairSide, options: PairPlanOptions): Pa
   const A = a.analysis;
   const B = b.analysis;
   if (barCount(A) < 3 || barCount(B) < 3) return null;
+  const length = options.length ?? 'long';
+  const barSeconds = 240 / A.bpm;
 
-  if (!a.clip && !b.clip && options.style === 'auto') {
+  // Two whole tracks, and time to listen: plan it the way the decks do.
+  if (!a.clip && !b.clip && options.style === 'auto' && length === 'long') {
     const { plans } = planTransitions(A, B, { keyLock: options.keyLock, exit: 'late' });
-    if (plans.length) return { plan: plans[(options.spot ?? 0) % plans.length], spots: plans.length };
+    if (plans.length) return { plan: plans[(options.spot ?? 0) % plans.length], spots: plans.length, leadBars: 4, tailBars: 4 };
   }
 
   const roughRate = A.bpm / B.bpm;
@@ -352,9 +391,21 @@ export function planPair(a: PairSide, b: PairSide, options: PairPlanOptions): Pa
   // An overlap at two different tempos is a train wreck whatever was asked for.
   if (!beatMatch && (style === 'auto' || style === 'blend' || style === 'quick')) style = 'echo';
   const overlap = style === 'auto' || style === 'blend' || style === 'quick';
-  const lengths = style === 'quick' ? [4, 2] : style === 'blend' ? [8, 6, 4] : Math.abs(percent) > 6 || relation.score < 0.45 ? [4, 2] : [8, 4];
+  const lengths =
+    style === 'quick'
+      ? [length === 'short' ? 2 : 4, 2]
+      : style === 'blend'
+        ? [8, 6, 4]
+        : length === 'short'
+          ? shortShape(barSeconds)[1] === 4
+            ? [4, 2]
+            : [2, 4]
+          : Math.abs(percent) > 6 || relation.score < 0.45
+            ? [4, 2]
+            : [8, 4];
 
-  let spots = overlap ? findSpots(a, b, lengths.slice(0, style === 'auto' ? 2 : 1), relation.score) : findCuts(a, b);
+  // Left to itself, a long audition weighs a longer blend against a shorter one. A short one has room for one length only.
+  let spots = overlap ? findSpots(a, b, lengths.slice(0, style === 'auto' && length === 'long' ? 2 : 1), relation.score) : findCuts(a, b);
   if (overlap && !spots.length) spots = findSpots(a, b, [4, 2, 1], relation.score);
   if (!spots.length) spots = findCuts(a, b);
   if (!spots.length) return null;
@@ -381,6 +432,7 @@ export function planPair(a: PairSide, b: PairSide, options: PairPlanOptions): Pa
   const headline = spot.bars > 0 ? `${spot.bars}-bar ${TECHNIQUE_NAME[technique].toLowerCase()}` : TECHNIQUE_NAME[technique];
   return {
     spots: spots.length,
+    ...around(spot.bars, barSeconds, length),
     plan: {
       id: `pair-${technique}-${spot.i}-${spot.j}-${spot.bars}`,
       technique,

@@ -1,0 +1,160 @@
+import { orderSet } from '../lib/order';
+import { pairFit, type PairFit, type SongNumbers } from '../lib/pair';
+import { changeOvers, currentSet, pairKey, type SetSong, type Workspace } from './model';
+
+/**
+ * Which song should follow which.
+ *
+ * The numbers (tempo, key, energy) only suggest. As soon as someone has
+ * listened, what they said counts for more: a pair that works is kept together
+ * and one that does not is kept apart.
+ */
+
+/** Tempo, key and energy, or null until they are known. */
+export function numbersOf(song: SetSong | undefined): SongNumbers | null {
+  if (!song || song.bpm === undefined || !song.key) return null;
+  return { bpm: song.bpm, key: song.key, energy: song.energy ?? 5 };
+}
+
+/** How one song goes into another by the numbers alone, or null until both are known. */
+export function numbersFit(ws: Workspace, from: string, to: string, keyLock = true): PairFit | null {
+  const a = numbersOf(ws.songs[from]);
+  const b = numbersOf(ws.songs[to]);
+  return a && b ? pairFit(a, b, keyLock) : null;
+}
+
+/** 0–1: how much two songs should be next to each other, all things considered. */
+export function pull(ws: Workspace, from: string, to: string, keyLock = true): number {
+  const note = ws.pairs[pairKey(from, to)];
+  if (note?.verdict === 'works') return 1;
+  if (note?.verdict === 'no') return 0;
+  const score = (numbersFit(ws, from, to, keyLock)?.score ?? 0) / 100;
+  if (note?.verdict === 'maybe') return Math.max(0.7, score);
+  // Heard and not kept says something, but less than an outright no.
+  return note?.heard ? score * 0.6 : score;
+}
+
+/** Whether a song can be put in order: its numbers are known and it has a sound, or will have. */
+const sortable = (song: SetSong | undefined): boolean => numbersOf(song) !== null && !song?.problem;
+
+export interface ArrangeOptions {
+  keyLock?: boolean;
+  /** Rows at the top that stay exactly as they are: heard, playing or about to play. */
+  settled?: number;
+}
+
+/** Songs of the running order split into those that stay, those that can be sorted, and those that cannot yet. */
+function split(ws: Workspace, settled: number) {
+  const { order } = currentSet(ws);
+  const top = order.slice(0, settled);
+  const rest = order.slice(settled);
+  return { top, free: rest.filter((id) => sortable(ws.songs[id])), later: rest.filter((id) => !sortable(ws.songs[id])) };
+}
+
+/**
+ * A quick order for while songs are still arriving: the best pair first, then
+ * always whatever follows best. Fast enough to redo after every song found.
+ */
+export function growOrder(ws: Workspace, { keyLock = true, settled = 0 }: ArrangeOptions = {}): string[] {
+  const { top, free, later } = split(ws, settled);
+  const set = currentSet(ws);
+  const kept = new Map(changeOvers(set).filter(([a, b]) => ws.pairs[pairKey(a, b)]?.verdict === 'works'));
+  const leader = new Map([...kept].map(([a, b]) => [b, a]));
+  const left = new Set(free);
+  const out: string[] = [];
+  /** Take a song with everything that is kept after it. */
+  const take = (id: string) => {
+    for (let next: string | undefined = id; next !== undefined && left.has(next); next = kept.get(next)) {
+      out.push(next);
+      left.delete(next);
+    }
+  };
+  const best = (from: string, among: Iterable<string>): { id: string; pull: number } | null => {
+    let found: { id: string; pull: number } | null = null;
+    for (const id of among) {
+      if (id === from) continue;
+      const p = pull(ws, from, id, keyLock);
+      if (!found || p > found.pull) found = { id, pull: p };
+    }
+    return found;
+  };
+  // A song in the middle of a kept run comes along with the one before it, so only the first of each run can be chosen.
+  const heads = () => [...left].filter((id) => !left.has(leader.get(id) ?? ''));
+  if (set.opener && left.has(set.opener)) take(set.opener);
+  if (!top.length && !out.length && left.size > 1) {
+    let start: string | null = null;
+    let most = -1;
+    for (const id of heads()) {
+      const next = best(id, left);
+      if (next && next.pull > most) {
+        most = next.pull;
+        start = id;
+      }
+    }
+    if (start) take(start);
+  }
+  while (left.size) {
+    const from = out.at(-1) ?? top.at(-1);
+    const next = from ? best(from, heads()) : null;
+    take(next?.id ?? [...left][0]);
+  }
+  return [...top, ...out, ...later];
+}
+
+/** The best order found for everything that is not settled, following the shape chosen for the set. */
+export function bestOrder(ws: Workspace, { keyLock = true, settled = 0 }: ArrangeOptions = {}): string[] {
+  const { top, free, later } = split(ws, settled);
+  if (free.length < 2) return [...top, ...free, ...later];
+  const set = currentSet(ws);
+  // The settled rows take part as one block at the front, so what follows them fits too.
+  const ids = [...top, ...free];
+  const at = new Map(ids.map((id, i) => [id, i]));
+  const locked: [number, number][] = top.slice(1).map((_, i) => [i, i + 1]);
+  for (const [a, b] of changeOvers(set)) {
+    if (ws.pairs[pairKey(a, b)]?.verdict === 'works' && at.has(a) && at.has(b)) locked.push([at.get(a)!, at.get(b)!]);
+  }
+  const { order } = orderSet({
+    n: ids.length,
+    fit: (i, j) => pull(ws, ids[i], ids[j], keyLock),
+    energy: ids.map((id) => ws.songs[id].energy ?? 5),
+    group: ids.map((id) => ws.songs[id].artist.toLowerCase()),
+    arc: set.arc,
+    locked,
+    first: top.length ? 0 : set.opener !== undefined ? (at.get(set.opener) ?? null) : null,
+    last: set.closer !== undefined ? (at.get(set.closer) ?? null) : null,
+  });
+  return [...order.map((i) => ids[i]), ...later];
+}
+
+export interface FollowUp {
+  id: string;
+  /** By the numbers, coming out of the song that is held. Null until they are known. */
+  fit: PairFit | null;
+  /** By the numbers, going on into the song after this place, when there is one. */
+  onward: PairFit | null;
+  /** 0–1, for sorting. */
+  rank: number;
+}
+
+/**
+ * What could come after a song, best first. With `into`, the song has to lead
+ * on to that one as well, so the weaker of the two change-overs decides.
+ */
+export function followUps(ws: Workspace, from: string, { into, keyLock = true }: { into?: string; keyLock?: boolean } = {}): FollowUp[] {
+  const set = currentSet(ws);
+  const out: FollowUp[] = [];
+  for (const id of [...set.order, ...set.crate]) {
+    if (id === from || id === into) continue;
+    const said = ws.pairs[pairKey(from, id)]?.verdict;
+    let rank = pull(ws, from, id, keyLock);
+    if (into !== undefined && said !== 'works') rank = Math.min(rank, 0.35 + 0.65 * pull(ws, id, into, keyLock));
+    out.push({
+      id,
+      fit: numbersFit(ws, from, id, keyLock),
+      onward: into === undefined ? null : numbersFit(ws, id, into, keyLock),
+      // Songs that cannot be played, or were turned down here, are still listed, at the end.
+      rank: ws.songs[id]?.problem ? -2 : said === 'no' ? -1 : numbersOf(ws.songs[id]) ? rank : -0.5,
+    });
+  }
+  return out.sort((x, y) => y.rank - x.rank);
+}

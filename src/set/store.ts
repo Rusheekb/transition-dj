@@ -1,0 +1,193 @@
+import { currentSet, emptyWorkspace, readWorkspace, tidy, type DjSet, type PairNote, type Workspace } from './model';
+
+/**
+ * Holds the workspace: tells the page when it changes, undoes and redoes what
+ * the person did, and keeps it in this browser.
+ *
+ * Undo covers decisions (order, crate, verdicts, names) and not facts found out
+ * meanwhile, so undoing a move never un-finds a song.
+ */
+
+const KEY = 'transition-dj:sets';
+const UNDO_LIMIT = 100;
+const SAVE_AFTER_MS = 300;
+
+interface Step {
+  /** What was done, in the past tense: "Moved Glue to 4". */
+  label: string;
+  sets: DjSet[];
+  current: string;
+  pairs: Record<string, PairNote>;
+}
+
+/** The parts of localStorage used, so tests can hand in their own. */
+export type Storage = Pick<globalThis.Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+function browserStorage(): Storage | null {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null; // blocked by the browser's privacy settings
+  }
+}
+
+export class SetStore {
+  private ws: Workspace;
+  private listeners = new Set<() => void>();
+  private past: Step[] = [];
+  private future: Step[] = [];
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  /** What this tab last wrote or read, to tell another tab's changes from its own. */
+  private lastSaved: string | null = null;
+  /** False when the browser would not keep the last save. */
+  saved = true;
+
+  constructor(private storage: Storage | null = browserStorage()) {
+    this.ws = this.load() ?? emptyWorkspace();
+  }
+
+  get = (): Workspace => this.ws;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  /** Something the person did. Can be undone. */
+  act(label: string, change: (ws: Workspace) => Workspace): boolean {
+    const next = change(this.ws);
+    if (next === this.ws) return false;
+    this.past.push(this.snapshot(label));
+    if (this.past.length > UNDO_LIMIT) this.past.shift();
+    this.future = [];
+    this.replace(next);
+    return true;
+  }
+
+  /** Something found out, or too small to undo on its own (a change-over was heard). */
+  learn(change: (ws: Workspace) => Workspace): void {
+    const next = change(this.ws);
+    if (next !== this.ws) this.replace(next);
+  }
+
+  /** A song goes by another id from now on. Earlier steps have to know, or undoing would bring back one that no longer exists. */
+  renamed(from: string, to: string): void {
+    if (from === to) return;
+    const swap = (list: string[]) => [...new Set(list.map((id) => (id === from ? to : id)))];
+    for (const step of [...this.past, ...this.future]) {
+      step.sets = step.sets.map((s) => {
+        const order = swap(s.order);
+        return { ...s, order, crate: swap(s.crate).filter((id) => !order.includes(id)), opener: s.opener === from ? to : s.opener, closer: s.closer === from ? to : s.closer };
+      });
+      step.pairs = Object.fromEntries(Object.entries(step.pairs).map(([key, note]) => [key.split('>').map((id) => (id === from ? to : id)).join('>'), note]));
+    }
+  }
+
+  get undoLabel(): string | null {
+    return this.past.at(-1)?.label ?? null;
+  }
+
+  get redoLabel(): string | null {
+    return this.future.at(-1)?.label ?? null;
+  }
+
+  /** Returns what was undone. */
+  undo(): string | null {
+    return this.travel(this.past, this.future);
+  }
+
+  redo(): string | null {
+    return this.travel(this.future, this.past);
+  }
+
+  private travel(from: Step[], to: Step[]): string | null {
+    const step = from.pop();
+    if (!step) return null;
+    to.push(this.snapshot(step.label));
+    this.replace({ ...this.ws, sets: step.sets, current: step.current, pairs: step.pairs });
+    return step.label;
+  }
+
+  private snapshot(label: string): Step {
+    const { sets, current, pairs } = this.ws;
+    return { label, sets, current, pairs };
+  }
+
+  private replace(next: Workspace): void {
+    this.ws = next;
+    this.timer ??= setTimeout(() => this.save(), SAVE_AFTER_MS);
+    this.tell();
+  }
+
+  private tell(): void {
+    for (const l of [...this.listeners]) l();
+  }
+
+  private load(): Workspace | null {
+    try {
+      const raw = this.storage?.getItem(KEY) ?? null;
+      const ws = raw ? readWorkspace(JSON.parse(raw)) : null;
+      if (ws) this.lastSaved = raw;
+      return ws;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Write now. Called by itself soon after a change, and by the page when it is about to close. */
+  save(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    const before = this.saved;
+    try {
+      if (!this.storage) throw new Error('no storage');
+      const text = JSON.stringify(tidy(this.ws));
+      if (text !== this.lastSaved) this.storage.setItem(KEY, text);
+      this.lastSaved = text;
+      this.saved = true;
+    } catch {
+      this.saved = false;
+    }
+    if (this.saved !== before) this.tell();
+  }
+
+  /** Another tab saved. Take its version, unless this tab has something of its own that is not saved yet. */
+  adopt(raw: string | null): void {
+    if (raw === null || raw === this.lastSaved || this.timer) return;
+    let ws: Workspace | null = null;
+    try {
+      ws = readWorkspace(JSON.parse(raw));
+    } catch {
+      return;
+    }
+    if (!ws) return;
+    this.lastSaved = raw;
+    // Keep looking at the same set as before, if it still exists.
+    const current = currentSet(this.ws).id;
+    this.ws = ws.sets.some((s) => s.id === current) ? { ...ws, current } : ws;
+    this.past = [];
+    this.future = [];
+    this.tell();
+  }
+
+  /** Follow other tabs, and save before the page goes away. Returns a function that stops. */
+  connect(target: Window = window): () => void {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === KEY) this.adopt(e.newValue);
+    };
+    const onHide = () => {
+      if (this.timer) this.save();
+    };
+    const onVisibility = () => {
+      if (target.document.visibilityState === 'hidden') onHide();
+    };
+    target.addEventListener('storage', onStorage);
+    target.addEventListener('pagehide', onHide);
+    target.document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      target.removeEventListener('storage', onStorage);
+      target.removeEventListener('pagehide', onHide);
+      target.document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }
+}

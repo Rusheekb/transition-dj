@@ -249,3 +249,22 @@ describe('reading links', () => {
       expect(parseLink(u), u).toBeNull();
   });
 });
+
+describe('telling a running order from a pile of songs', () => {
+  const ordered = (text: string) => readIntake(text).ordered === true;
+  it('believes numbers, cue times and playlist files', () => {
+    expect(ordered('1. Fisher - Losing It\n2. Bicep - Glue\n3. Eric Prydz - Opus')).toBe(true);
+    expect(ordered('01 - Fisher - Losing It\n02 - Bicep - Glue\n03 - Eric Prydz - Opus')).toBe(true);
+    expect(ordered('[00:00] Fisher - Losing It\n[04:12] Bicep - Glue\n[1:09:30] Eric Prydz - Opus')).toBe(true);
+    expect(ordered('My tracklist\n1) Fisher - Losing It\n2) Bicep - Glue\n3) Eric Prydz - Opus')).toBe(true);
+    expect(ordered('#EXTM3U\n#EXTINF:213,Fisher - Losing It\n/a.mp3')).toBe(true);
+    expect(ordered('position,title,artist\n1,Losing It,FISHER\n2,Glue,Bicep')).toBe(true);
+  });
+  it('treats everything else as a pile', () => {
+    expect(ordered('Fisher - Losing It\nBicep - Glue\nEric Prydz - Opus')).toBe(false);
+    expect(ordered('Track Name,Artist Name(s)\nLosing It,FISHER\nGlue,Bicep')).toBe(false);
+    // Names that begin with a number, and lengths at the end.
+    expect(ordered('50 Cent - In Da Club 3:13\n2Pac - Changes 4:29\n112 - Peaches & Cream 3:13')).toBe(false);
+    expect(ordered('https://open.spotify.com/track/6ho0GyrWZN3mhi9zVRW7xi\nhttps://youtu.be/dQw4w9WgXcQ')).toBe(false);
+  });
+});

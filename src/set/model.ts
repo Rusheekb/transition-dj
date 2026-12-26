@@ -1,0 +1,510 @@
+import type { MusicalKey } from '../lib/camelot';
+import type { IntakeSong, ParsedLink } from '../lib/intake';
+import { plainWords } from '../lib/links';
+import type { ArcId } from '../lib/order';
+import type { MixStyle } from '../lib/pair';
+import type { Problem, Resolution } from '../lib/resolve';
+import type { FoundSong } from '../lib/sources/apple';
+
+/**
+ * A set being planned: which songs, in what order, and what the person thought
+ * of each change-over.
+ *
+ * Everything here is plain data and pure functions. What someone decided about
+ * two songs is stored under the pair itself ("a>b"), never under a position, so
+ * moving songs about cannot lose or misplace it.
+ */
+
+/** Where a song's sound comes from. Only the id is saved for a clip: its address is asked for again each visit. */
+export type SongAudio = { kind: 'apple'; id: string; country: string } | { kind: 'file'; id: string } | { kind: 'demo'; id: string };
+
+export interface SetSong {
+  id: string;
+  title: string;
+  /** Empty when unknown. */
+  artist: string;
+  album?: string;
+  artwork?: string;
+  /** The song's own page, to link to. */
+  page?: string;
+  /** Length of the whole recording in seconds. */
+  seconds?: number;
+  audio: SongAudio | null;
+  bpm?: number;
+  key?: MusicalKey;
+  /** 1–10. */
+  energy?: number;
+  /** Who says so: measured from the sound, or published by someone else. */
+  numbers?: 'measured' | 'published';
+  /** The match may be another song or version, so a person should look. */
+  check?: boolean;
+  problem?: Problem;
+  /** What was pasted, for finding the song again. */
+  asked: { text: string; title: string; artist: string; link?: ParsedLink; seconds?: number; isrc?: string };
+}
+
+export type Verdict = 'works' | 'maybe' | 'no';
+
+/** What is remembered about playing one song into another. */
+export interface PairNote {
+  verdict?: Verdict;
+  style?: MixStyle;
+  /** Which of the planned spots, 0 being the first choice. */
+  spot?: number;
+  note?: string;
+  /** True once the change-over has been played. */
+  heard?: boolean;
+}
+
+export interface DjSet {
+  id: string;
+  name: string;
+  /** Song ids in playing order. */
+  order: string[];
+  /** Songs set aside for this set: not in the running order, still at hand. */
+  crate: string[];
+  /** Songs that must open or close the set. */
+  opener?: string;
+  closer?: string;
+  arc: ArcId;
+  changedAt: number;
+}
+
+export interface Workspace {
+  v: 1;
+  songs: Record<string, SetSong>;
+  sets: DjSet[];
+  /** Id of the set being worked on. */
+  current: string;
+  pairs: Record<string, PairNote>;
+}
+
+let counter = 0;
+/** Short ids that do not repeat, in this tab or another. */
+export function newId(prefix: string): string {
+  counter = (counter + 1) % 1296;
+  return `${prefix}${Date.now().toString(36)}${counter.toString(36).padStart(2, '0')}${Math.floor(Math.random() * 1296).toString(36).padStart(2, '0')}`;
+}
+
+export const pairKey = (from: string, to: string): string => `${from}>${to}`;
+export function splitPair(key: string): [string, string] {
+  const at = key.indexOf('>');
+  return [key.slice(0, at), key.slice(at + 1)];
+}
+
+export function emptySet(name: string): DjSet {
+  return { id: newId('set'), name, order: [], crate: [], arc: 'peak', changedAt: Date.now() };
+}
+
+export function emptyWorkspace(): Workspace {
+  const first = emptySet('My set');
+  return { v: 1, songs: {}, sets: [first], current: first.id, pairs: {} };
+}
+
+export const currentSet = (ws: Workspace): DjSet => ws.sets.find((s) => s.id === ws.current) ?? ws.sets[0];
+
+/** Neighbouring songs of the running order, as pairs. */
+export function changeOvers(set: DjSet): [string, string][] {
+  return set.order.slice(1).map((id, i) => [set.order[i], id]);
+}
+
+// ── Telling songs apart ─────────────────────────────────────────────────────
+
+const audioKey = (audio: SongAudio | null): string | null => (audio ? `${audio.kind}:${audio.id}` : null);
+/** The same name and artist, however they were typed. */
+const nameKey = (title: string, artist: string): string => `${plainWords(artist)}|${plainWords(title)}`;
+const linkKey = (link: ParsedLink | undefined): string | null => (link ? `${link.service}:${link.id || link.url}` : null);
+
+function identities(song: Pick<SetSong, 'audio' | 'title' | 'artist' | 'asked'>): string[] {
+  const out: string[] = [];
+  const audio = audioKey(song.audio);
+  if (audio) out.push(audio);
+  const link = linkKey(song.asked.link);
+  if (link) out.push(link);
+  // A title alone does not identify a song.
+  if (song.asked.title && song.asked.artist) out.push(nameKey(song.asked.title, song.asked.artist));
+  if (song.audio && song.audio.kind !== 'demo' && song.title && song.artist) out.push(nameKey(song.title, song.artist));
+  if (!song.asked.artist && !song.asked.link && song.asked.text) out.push(`text|${plainWords(song.asked.text)}`);
+  return out;
+}
+
+// ── Changing a set ──────────────────────────────────────────────────────────
+
+function withSet(ws: Workspace, change: (set: DjSet) => DjSet, id = ws.current): Workspace {
+  let changed = false;
+  const sets = ws.sets.map((s) => {
+    if (s.id !== id) return s;
+    const next = change(s);
+    if (next === s) return s;
+    changed = true;
+    const { opener, closer, order } = next;
+    // A pin means "stays at this end". Moving another song past it, or it away, lets go of it.
+    return { ...next, opener: opener === order[0] ? opener : undefined, closer: closer === order.at(-1) ? closer : undefined, changedAt: Date.now() };
+  });
+  return changed ? { ...ws, sets } : ws;
+}
+
+export interface NewSong extends Omit<SetSong, 'id'> {}
+
+export function fromIntake(song: IntakeSong): NewSong {
+  const numbers = song.bpm !== undefined || song.key !== undefined || song.energy !== undefined;
+  return {
+    title: song.title || song.link?.slug?.title || '',
+    artist: song.artist || (song.title ? '' : (song.link?.slug?.artist ?? '')),
+    seconds: song.seconds,
+    audio: null,
+    bpm: song.bpm,
+    key: song.key,
+    energy: song.energy,
+    numbers: numbers ? 'published' : undefined,
+    asked: { text: song.text, title: song.title, artist: song.artist, link: song.link, seconds: song.seconds, isrc: song.isrc },
+  };
+}
+
+export interface Added {
+  ws: Workspace;
+  /** Songs now in the set that were not before, in the order given. */
+  added: string[];
+  /** How many were left out because the set already has them. */
+  repeats: number;
+}
+
+/**
+ * Put songs into the current set, at the end of the running order or in the
+ * crate. A song known from another set is reused, so what was decided about it
+ * there still counts; one that is already in this set is left where it is.
+ */
+export function addSongs(ws: Workspace, songs: NewSong[], where: 'order' | 'crate' = 'order', at?: number): Added {
+  const known = new Map<string, string>();
+  for (const s of Object.values(ws.songs)) for (const k of identities(s)) if (!known.has(k)) known.set(k, s.id);
+  const set = currentSet(ws);
+  const here = new Set([...set.order, ...set.crate]);
+  const all = { ...ws.songs };
+  const added: string[] = [];
+  let repeats = 0;
+  for (const song of songs) {
+    const keys = identities(song);
+    const twin = keys.map((k) => known.get(k)).find((id) => id !== undefined);
+    if (twin !== undefined && here.has(twin)) {
+      repeats++;
+      continue;
+    }
+    let id = twin;
+    if (id === undefined) {
+      id = newId('s');
+      all[id] = { ...song, id };
+      for (const k of keys) known.set(k, id);
+    }
+    here.add(id);
+    added.push(id);
+  }
+  if (!added.length) return { ws, added, repeats };
+  const next = withSet({ ...ws, songs: all }, (s) => {
+    if (where === 'crate') return { ...s, crate: [...s.crate, ...added] };
+    const i = at === undefined ? s.order.length : Math.max(0, Math.min(s.order.length, at));
+    return { ...s, order: [...s.order.slice(0, i), ...added, ...s.order.slice(i)] };
+  });
+  return { ws: next, added, repeats };
+}
+
+/** Put a song at a position of the running order, wherever it was before. */
+export function placeSong(ws: Workspace, id: string, index: number): Workspace {
+  if (!ws.songs[id]) return ws;
+  return withSet(ws, (s) => {
+    const from = s.order.indexOf(id);
+    const rest = s.order.filter((x) => x !== id);
+    const i = Math.max(0, Math.min(rest.length, index));
+    if (from === i) return s;
+    return { ...s, order: [...rest.slice(0, i), id, ...rest.slice(i)], crate: s.crate.filter((x) => x !== id) };
+  });
+}
+
+/** Take a song out of the running order but keep it at hand. */
+export function setAside(ws: Workspace, id: string): Workspace {
+  return withSet(ws, (s) => (s.order.includes(id) ? { ...s, order: s.order.filter((x) => x !== id), crate: [id, ...s.crate] } : s));
+}
+
+/** Take a song out of the set altogether. */
+export function removeSong(ws: Workspace, id: string): Workspace {
+  return withSet(ws, (s) =>
+    s.order.includes(id) || s.crate.includes(id) ? { ...s, order: s.order.filter((x) => x !== id), crate: s.crate.filter((x) => x !== id) } : s,
+  );
+}
+
+/** Replace the running order. Songs missing from it go to the crate, so none can be lost. */
+export function setOrder(ws: Workspace, order: string[], arc?: ArcId): Workspace {
+  return withSet(ws, (s) => {
+    const wanted = order.filter((id, i) => ws.songs[id] && order.indexOf(id) === i);
+    const left = [...s.order, ...s.crate].filter((id) => !wanted.includes(id));
+    return { ...s, order: wanted, crate: left, arc: arc ?? s.arc };
+  });
+}
+
+/** Make a song open or close the set, or stop doing so. */
+export function pin(ws: Workspace, id: string, end: 'opener' | 'closer', on: boolean): Workspace {
+  if (!ws.songs[id]) return ws;
+  return withSet(ws, (s) => {
+    if (!on) return s[end] === id ? { ...s, [end]: undefined } : s;
+    const rest = s.order.filter((x) => x !== id);
+    const other = end === 'opener' ? 'closer' : 'opener';
+    return {
+      ...s,
+      [end]: id,
+      [other]: s[other] === id ? undefined : s[other],
+      order: end === 'opener' ? [id, ...rest] : [...rest, id],
+      crate: s.crate.filter((x) => x !== id),
+    };
+  });
+}
+
+/** Change what is remembered about a pair. Fields set to undefined are forgotten. */
+export function notePair(ws: Workspace, from: string, to: string, change: Partial<PairNote>): Workspace {
+  const key = pairKey(from, to);
+  const next: PairNote = { ...ws.pairs[key], ...change };
+  for (const k of Object.keys(next) as (keyof PairNote)[]) if (next[k] === undefined || next[k] === '') delete next[k];
+  const pairs = { ...ws.pairs };
+  if (Object.keys(next).length) pairs[key] = next;
+  else delete pairs[key];
+  return { ...ws, pairs };
+}
+
+/** Neighbours marked as working. A suggested order keeps these together. */
+export function keptPairs(ws: Workspace, set = currentSet(ws)): [string, string][] {
+  return changeOvers(set).filter(([a, b]) => ws.pairs[pairKey(a, b)]?.verdict === 'works');
+}
+
+// ── Several sets ────────────────────────────────────────────────────────────
+
+/** A name no other set has: "My set", "My set 2"… */
+function freeName(ws: Workspace, wanted: string): string {
+  const taken = new Set(ws.sets.map((s) => s.name));
+  if (!taken.has(wanted)) return wanted;
+  const base = wanted.replace(/ \d+$/, '');
+  for (let n = 2; ; n++) if (!taken.has(`${base} ${n}`)) return `${base} ${n}`;
+}
+
+export function createSet(ws: Workspace, name = 'My set'): Workspace {
+  const set = emptySet(freeName(ws, name));
+  return { ...ws, sets: [...ws.sets, set], current: set.id };
+}
+
+export function copySet(ws: Workspace): Workspace {
+  const from = currentSet(ws);
+  const set: DjSet = { ...from, id: newId('set'), name: freeName(ws, `${from.name} copy`), changedAt: Date.now() };
+  return { ...ws, sets: [...ws.sets, set], current: set.id };
+}
+
+export function renameSet(ws: Workspace, name: string): Workspace {
+  const clean = name.trim().slice(0, 80);
+  return withSet(ws, (s) => (clean && clean !== s.name ? { ...s, name: clean } : s));
+}
+
+export function deleteSet(ws: Workspace, id: string): Workspace {
+  const sets = ws.sets.filter((s) => s.id !== id);
+  if (sets.length === ws.sets.length) return ws;
+  if (!sets.length) sets.push(emptySet('My set'));
+  return { ...ws, sets, current: ws.current === id ? sets[sets.length - 1].id : ws.current };
+}
+
+export const openSet = (ws: Workspace, id: string): Workspace => (ws.sets.some((s) => s.id === id) && ws.current !== id ? { ...ws, current: id } : ws);
+
+// ── What is found out about a song ──────────────────────────────────────────
+
+function fromFound(found: FoundSong): Partial<SetSong> {
+  return {
+    title: found.title,
+    artist: found.artist,
+    album: found.album || undefined,
+    artwork: found.artwork ?? undefined,
+    page: found.page,
+    seconds: found.seconds,
+    audio: found.playable ? { kind: 'apple', id: found.id, country: found.country } : null,
+  };
+}
+
+/** Two entries turned out to be the same song: keep the older one everywhere, with everything known about either. */
+function mergeSongs(ws: Workspace, keep: string, drop: string): Workspace {
+  const swap = (list: string[]): string[] => {
+    if (!list.includes(drop)) return list;
+    return list.includes(keep) ? list.filter((id) => id !== drop) : list.map((id) => (id === drop ? keep : id));
+  };
+  const sets = ws.sets.map((s) => {
+    if (!s.order.includes(drop) && !s.crate.includes(drop)) return s;
+    const order = s.crate.includes(keep) && s.order.includes(drop) ? s.order.map((id) => (id === drop ? keep : id)) : swap(s.order);
+    const crate = swap(s.crate).filter((id) => !order.includes(id));
+    return { ...s, order, crate, opener: s.opener === drop ? keep : s.opener, closer: s.closer === drop ? keep : s.closer };
+  });
+  const pairs: Record<string, PairNote> = {};
+  for (const [key, note] of Object.entries(ws.pairs)) {
+    const [a, b] = splitPair(key).map((id) => (id === drop ? keep : id));
+    if (a === b) continue;
+    const at = pairKey(a, b);
+    pairs[at] = { ...note, ...pairs[at] };
+  }
+  const songs = { ...ws.songs };
+  delete songs[drop];
+  return { ...ws, songs, sets, pairs };
+}
+
+/** Record what a search came back with. Returns the id the song goes by from now on, which changes when it was here already. */
+export function settleSong(ws: Workspace, id: string, found: Resolution): { ws: Workspace; id: string } {
+  const song = ws.songs[id];
+  if (!song) return { ws, id };
+  const base: SetSong = {
+    ...song,
+    title: found.title || song.title,
+    artist: found.artist || song.artist,
+    check: found.check || undefined,
+    problem: found.problem ?? undefined,
+    ...(found.match ? fromFound(found.match) : {}),
+  };
+  const twin = base.audio && Object.values(ws.songs).find((s) => s.id !== id && audioKey(s.audio) === audioKey(base.audio));
+  const next = { ...ws, songs: { ...ws.songs, [id]: base } };
+  return twin ? { ws: mergeSongs(next, twin.id, id), id: twin.id } : { ws: next, id };
+}
+
+/**
+ * Use another recording for a song, chosen by hand. Its place stays. What was
+ * said about the old recording does not carry over, except notes in words.
+ */
+export function changeRecording(ws: Workspace, id: string, found: FoundSong): Workspace {
+  const song = ws.songs[id];
+  if (!song) return ws;
+  const pairs: Record<string, PairNote> = {};
+  for (const [key, note] of Object.entries(ws.pairs)) {
+    if (!splitPair(key).includes(id)) pairs[key] = note;
+    else if (note.note) pairs[key] = { note: note.note };
+  }
+  const next: SetSong = { ...song, ...fromFound(found), check: undefined, problem: found.playable ? undefined : 'no-clip', bpm: undefined, key: undefined, energy: undefined, numbers: undefined };
+  return { ...ws, pairs, songs: { ...ws.songs, [id]: next } };
+}
+
+/** Play a song from the person's own file from now on. */
+export function attachFile(ws: Workspace, id: string, file: { id: string; title: string; artist: string; bpm: number; key: MusicalKey; energy: number; duration: number }): Workspace {
+  const song = ws.songs[id];
+  if (!song) return ws;
+  const next: SetSong = {
+    ...song,
+    title: song.title || file.title,
+    artist: song.artist || file.artist,
+    seconds: file.duration || song.seconds,
+    audio: { kind: 'file', id: file.id },
+    bpm: file.bpm,
+    key: file.key,
+    energy: file.energy,
+    numbers: 'measured',
+    check: undefined,
+    problem: undefined,
+  };
+  return { ...ws, songs: { ...ws.songs, [id]: next } };
+}
+
+export function patchSong(ws: Workspace, id: string, change: Partial<SetSong>): Workspace {
+  const song = ws.songs[id];
+  return song ? { ...ws, songs: { ...ws.songs, [id]: { ...song, ...change, id } } } : ws;
+}
+
+// ── Saving and reading back ─────────────────────────────────────────────────
+
+/** Songs no set uses, and pairs about them, are not worth keeping. */
+export function tidy(ws: Workspace): Workspace {
+  const used = new Set(ws.sets.flatMap((s) => [...s.order, ...s.crate]));
+  const songs = Object.fromEntries(Object.entries(ws.songs).filter(([id]) => used.has(id)));
+  const pairs = Object.fromEntries(Object.entries(ws.pairs).filter(([key]) => splitPair(key).every((id) => used.has(id))));
+  return { ...ws, songs, pairs };
+}
+
+const isText = (v: unknown): v is string => typeof v === 'string';
+const isList = (v: unknown): v is string[] => Array.isArray(v) && v.every(isText);
+const isNumber = (v: unknown, low: number, high: number): v is number => typeof v === 'number' && v >= low && v <= high;
+const isKey = (v: unknown): v is MusicalKey => {
+  const k = v as MusicalKey | null;
+  return !!k && typeof k === 'object' && Number.isInteger(k.pc) && k.pc >= 0 && k.pc < 12 && (k.mode === 'major' || k.mode === 'minor');
+};
+/** Only ordinary web addresses are ever turned into links or pictures. */
+const webAddress = (v: unknown): string | undefined => (isText(v) && /^https:\/\//i.test(v) ? v : undefined);
+
+const VERDICTS = new Set(['works', 'maybe', 'no']);
+const STYLES = new Set(['auto', 'blend', 'quick', 'echo', 'cut']);
+const ARCS = new Set(['build', 'peak', 'waves', 'steady', 'wind-down']);
+
+function readAudio(v: unknown): SongAudio | null {
+  const a = v as SongAudio | null;
+  if (!a || typeof a !== 'object' || !isText(a.id)) return null;
+  if (a.kind === 'apple') return /^\d+$/.test(a.id) ? { kind: 'apple', id: a.id, country: isText(a.country) && /^[a-z]{2}$/.test(a.country) ? a.country : 'us' } : null;
+  return a.kind === 'file' || a.kind === 'demo' ? { kind: a.kind, id: a.id } : null;
+}
+
+function readSong(v: unknown, id: string): SetSong | null {
+  const s = v as Partial<SetSong> | null;
+  if (!s || typeof s !== 'object') return null;
+  const asked = (s.asked ?? {}) as Partial<SetSong['asked']>;
+  const link = asked.link as ParsedLink | undefined;
+  const song: SetSong = {
+    id,
+    title: isText(s.title) ? s.title.slice(0, 300) : '',
+    artist: isText(s.artist) ? s.artist.slice(0, 300) : '',
+    album: isText(s.album) ? s.album : undefined,
+    artwork: webAddress(s.artwork),
+    page: webAddress(s.page),
+    seconds: isNumber(s.seconds, 1, 36000) ? s.seconds : undefined,
+    audio: readAudio(s.audio),
+    bpm: isNumber(s.bpm, 30, 260) ? s.bpm : undefined,
+    key: isKey(s.key) ? { pc: s.key.pc, mode: s.key.mode } : undefined,
+    energy: isNumber(s.energy, 1, 10) ? s.energy : undefined,
+    numbers: s.numbers === 'measured' || s.numbers === 'published' ? s.numbers : undefined,
+    check: s.check === true || undefined,
+    problem: s.problem,
+    asked: {
+      text: isText(asked.text) ? asked.text : '',
+      title: isText(asked.title) ? asked.title : '',
+      artist: isText(asked.artist) ? asked.artist : '',
+      link: link && typeof link === 'object' && isText(link.service) && isText(link.id) && webAddress(link.url) ? link : undefined,
+      seconds: isNumber(asked.seconds, 1, 36000) ? asked.seconds : undefined,
+      isrc: isText(asked.isrc) ? asked.isrc : undefined,
+    },
+  };
+  return song.title || song.asked.text || song.asked.link || song.audio ? song : null;
+}
+
+/** Read saved data, keeping whatever is sound. Returns null when it is not a workspace at all. */
+export function readWorkspace(data: unknown): Workspace | null {
+  const w = data as Partial<Workspace> | null;
+  if (!w || typeof w !== 'object' || w.v !== 1 || !Array.isArray(w.sets) || !w.songs || typeof w.songs !== 'object') return null;
+  const songs: Record<string, SetSong> = {};
+  for (const [id, raw] of Object.entries(w.songs)) {
+    const song = readSong(raw, id);
+    if (song) songs[id] = song;
+  }
+  const sets: DjSet[] = [];
+  for (const raw of w.sets as Partial<DjSet>[]) {
+    if (!raw || !isText(raw.id) || !isList(raw.order) || sets.some((s) => s.id === raw.id)) continue;
+    const seen = new Set<string>();
+    const real = (id: string) => songs[id] !== undefined && !seen.has(id) && !!seen.add(id);
+    const order = raw.order.filter(real);
+    const crate = isList(raw.crate) ? raw.crate.filter(real) : [];
+    sets.push({
+      id: raw.id,
+      name: isText(raw.name) && raw.name.trim() ? raw.name.slice(0, 80) : 'My set',
+      order,
+      crate,
+      opener: isText(raw.opener) && order[0] === raw.opener ? raw.opener : undefined,
+      closer: isText(raw.closer) && order[order.length - 1] === raw.closer ? raw.closer : undefined,
+      arc: isText(raw.arc) && ARCS.has(raw.arc) ? raw.arc : 'peak',
+      changedAt: isNumber(raw.changedAt, 0, Number.MAX_SAFE_INTEGER) ? raw.changedAt : 0,
+    });
+  }
+  if (!sets.length) sets.push(emptySet('My set'));
+  const pairs: Record<string, PairNote> = {};
+  for (const [key, raw] of Object.entries((w.pairs ?? {}) as Record<string, PairNote>)) {
+    if (!raw || typeof raw !== 'object' || !splitPair(key).every((id) => songs[id])) continue;
+    const note: PairNote = {};
+    if (isText(raw.verdict) && VERDICTS.has(raw.verdict)) note.verdict = raw.verdict;
+    if (isText(raw.style) && STYLES.has(raw.style)) note.style = raw.style;
+    if (isNumber(raw.spot, 0, 20)) note.spot = Math.round(raw.spot);
+    if (isText(raw.note)) note.note = raw.note.slice(0, 500);
+    if (raw.heard === true) note.heard = true;
+    if (Object.keys(note).length) pairs[key] = note;
+  }
+  return { v: 1, songs, sets, current: isText(w.current) && sets.some((s) => s.id === w.current) ? w.current : sets[0].id, pairs };
+}

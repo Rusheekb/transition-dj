@@ -112,6 +112,24 @@ describe('planning a transition between two clips', () => {
     expect(planPair(a.side, b.side, { keyLock: true, style: 'blend' })!.plan.bars).toBeGreaterThanOrEqual(6);
   });
 
+  it('keeps a short audition short, with both songs heard on their own', () => {
+    for (const a of clips) {
+      for (const b of clips) {
+        if (a.cut.spec.id === b.cut.spec.id || matchTempo(a.side.analysis.bpm, b.side.analysis.bpm).metric !== 'same') continue;
+        const { plan, leadBars, tailBars } = planPair(a.side, b.side, { keyLock: true, style: 'auto', length: 'short' })!;
+        const seconds = ((leadBars + plan.bars + tailBars) * 240) / a.side.analysis.bpm;
+        const name = `${a.cut.spec.title} into ${b.cut.spec.title}: ${leadBars}+${plan.bars}+${tailBars}`;
+        expect(seconds, name).toBeLessThan(12.5);
+        expect(seconds, name).toBeGreaterThan(7);
+        // There is that much of each song in the clip.
+        expect(plan.aStartBar, name).toBeGreaterThanOrEqual(leadBars);
+        expect(barCount(b.side.analysis) - plan.bEndBar, name).toBeGreaterThanOrEqual(tailBars);
+        const long = planPair(a.side, b.side, { keyLock: true, style: 'auto', length: 'long' })!;
+        expect(long.leadBars + long.plan.bars + long.tailBars, name).toBeGreaterThan(leadBars + plan.bars + tailBars);
+      }
+    }
+  });
+
   it('mixes a clip with a whole track', () => {
     const whole: PairSide = { analysis: demoAnalysis('glasshouse'), phrase: 0, clip: false };
     const clip = clips.find((c) => c.cut.spec.id === 'northern-line')!;

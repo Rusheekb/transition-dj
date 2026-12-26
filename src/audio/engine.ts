@@ -172,6 +172,14 @@ export class MixEngine {
   }
 
   /**
+   * Get the browser's permission for sound now, inside a click, for something
+   * that will only be ready to play a moment later.
+   */
+  async wake(): Promise<void> {
+    await this.unlock();
+  }
+
+  /**
    * Ask the browser for sound. Has to be called straight from a click or key press.
    *
    * A browser that says no does not say so: the request just never finishes. So
@@ -366,7 +374,9 @@ export class MixEngine {
       gA.linearRampToValueAtTime(0, tOut);
     }
 
-    out.gain.setValueAtTime(0.9, tEnd - 1.5);
+    // A short audition has only a bar or two of B on its own, so it cannot spend all of that fading out.
+    const fade = Math.min(1.5, tail / 6);
+    out.gain.setValueAtTime(0.9, tEnd - fade);
     out.gain.linearRampToValueAtTime(0, tEnd);
 
     srcA.start(t0, aOffset);

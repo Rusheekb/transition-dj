@@ -16,6 +16,8 @@ export interface AnalysedClip {
   analysis: TrackAnalysis;
   /** First bar of a four-bar phrase, 0–3. */
   phrase: number;
+  /** Present for a clip of a demo track. */
+  audio?: Float32Array;
 }
 
 /**
@@ -74,9 +76,8 @@ class AnalysisClient {
     });
   }
 
-  /** `slot` is a deck's own worker, or null to use whichever is free. */
-  async demo(slot: number | null, id: string, sampleRate: number, onProgress?: Pending['onProgress']): Promise<AnalysedAudio> {
-    const r = await this.send(slot ?? this.quietest(), (job) => ({ type: 'demo', job, id, sampleRate }), [], onProgress);
+  async demo(slot: number, id: string, sampleRate: number, onProgress?: Pending['onProgress']): Promise<AnalysedAudio> {
+    const r = await this.send(slot, (job) => ({ type: 'demo', job, id, sampleRate }), [], onProgress);
     if (r.type !== 'analysed') throw new Error('Unexpected worker reply');
     return r;
   }
@@ -96,6 +97,13 @@ class AnalysisClient {
 
   async clip(mono: Float32Array, sampleRate: number, bpmHint?: number): Promise<AnalysedClip> {
     const r = await this.send(this.quietest(), (job) => ({ type: 'clip', job, mono, sampleRate, bpmHint }), [mono.buffer]);
+    if (r.type !== 'clip-analysed') throw new Error('Unexpected worker reply');
+    return r;
+  }
+
+  /** Half a minute of a demo track, built and analysed. */
+  async demoClip(id: string, sampleRate: number): Promise<AnalysedClip> {
+    const r = await this.send(this.quietest(), (job) => ({ type: 'demo-clip', job, id, sampleRate }), []);
     if (r.type !== 'clip-analysed') throw new Error('Unexpected worker reply');
     return r;
   }
