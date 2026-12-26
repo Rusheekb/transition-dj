@@ -17,6 +17,21 @@ export interface PreviewRequest {
   keyLock: boolean;
   /** Time-stretcher, run off the main thread. */
   stretch: (channels: Float32Array[], sampleRate: number, rate: number) => Promise<Float32Array[]>;
+  /** Bars of A alone before the overlap, and of B alone after it. */
+  leadBars?: number;
+  tailBars?: number;
+  /** Loudness corrections in decibels, so a quiet master is not mistaken for a weak song. */
+  gainA?: number;
+  gainB?: number;
+}
+
+/** Where things happen in a transition being played, in seconds from its start. */
+export interface MixTimeline {
+  total: number;
+  /** B starts. */
+  inAt: number;
+  /** A is gone. */
+  outAt: number;
 }
 
 export interface PlaybackPosition {
@@ -28,14 +43,56 @@ export interface PlaybackPosition {
 interface Running {
   stop: () => void;
   position: () => PlaybackPosition | null;
+  /** Seconds since the transition began, for a transition. */
+  elapsed?: () => number;
+  timeline?: MixTimeline;
+}
+
+/** The incoming track made ready to play: time-stretched already if its tempo changes. */
+interface PreparedB {
+  buffer: AudioBuffer;
+  offset: number;
+  playbackRate: number;
 }
 
 const LEAD_BARS = 4;
 const TAIL_BARS = 6;
 const KILL_DB = -32;
+/** Stretched tracks kept ready, newest last. A ten-second stereo clip is about 4 MB. */
+const PREPARED_LIMIT = 10;
+
+/** Playback that starts or stops mid-note clicks; a ramp this short is not heard as a fade. */
+const DECLICK = 0.012;
+
+const decibels = (db: number | undefined): number => Math.pow(10, (db ?? 0) / 20);
+
+/** How long to wait for a browser to let sound start. */
+const UNLOCK_MS = 1500;
+
+/** The browser is holding sound back until the person presses something. */
+export class SoundBlocked extends Error {
+  constructor() {
+    super('The browser has not allowed sound yet');
+    this.name = 'SoundBlocked';
+  }
+}
+
+/** How long each part of a transition lasts. */
+function timing(req: PreviewRequest) {
+  const { plan, a, b } = req;
+  const barA = 240 / a.bpm;
+  const leadBar = Math.max(0, plan.aStartBar - (req.leadBars ?? LEAD_BARS));
+  const aOffset = a.barTimes[leadBar];
+  const lead = plan.aStart - aOffset;
+  const overlap = plan.aEnd - plan.aStart;
+  const tail = Math.min((req.tailBars ?? TAIL_BARS) * barA, Math.max(2, (b.duration - plan.bEnd) / plan.rate));
+  // How much of B is needed, on B's own clock.
+  const bSpan = Math.min(b.duration - plan.bStart, (overlap + tail) * plan.rate + 0.5);
+  return { aOffset, lead, overlap, tail, bSpan };
+}
 
 interface DeckChain {
-  input: BiquadFilterNode;
+  input: GainNode;
   low: BiquadFilterNode;
   highpass: BiquadFilterNode;
   gain: GainNode;
@@ -45,6 +102,10 @@ export class MixEngine {
   private ctx: AudioContext | null = null;
   private running: Running | null = null;
   private token = 0;
+  private prepared = new Map<string, Promise<PreparedB>>();
+  /** Numbers for the buffers seen so far, held weakly so a dropped track can be freed. */
+  private bufferIds = new WeakMap<AudioBuffer, number>();
+  private nextBufferId = 1;
   onEnded: (() => void) | null = null;
 
   context(): AudioContext {
@@ -60,13 +121,84 @@ export class MixEngine {
     return this.running ? this.running.position() : null;
   }
 
+  /** Progress through the transition being played, or null when none is. */
+  progress(): (MixTimeline & { elapsed: number }) | null {
+    const r = this.running;
+    return r?.timeline && r.elapsed ? { ...r.timeline, elapsed: Math.max(0, Math.min(r.timeline.total, r.elapsed())) } : null;
+  }
+
+  /**
+   * Get the incoming track ready ahead of time, so that playing the transition
+   * starts at once. Safe to call for transitions that are never played.
+   */
+  prepare(req: PreviewRequest): Promise<PreparedB> {
+    const { plan, bufferB } = req;
+    if (!req.keyLock || Math.abs(plan.rate - 1) <= 0.002) {
+      return Promise.resolve({ buffer: bufferB, offset: plan.bStart, playbackRate: plan.rate });
+    }
+    const { bSpan } = timing(req);
+    const from = Math.floor(plan.bStart * bufferB.sampleRate);
+    const to = Math.min(bufferB.length, Math.ceil((plan.bStart + bSpan) * bufferB.sampleRate));
+    let id = this.bufferIds.get(bufferB);
+    if (id === undefined) {
+      id = this.nextBufferId++;
+      this.bufferIds.set(bufferB, id);
+    }
+    const key = `${id}|${from}|${to}|${plan.rate.toFixed(6)}`;
+    const known = this.prepared.get(key);
+    if (known) {
+      // Move it to the back of the queue: it was wanted again.
+      this.prepared.delete(key);
+      this.prepared.set(key, known);
+      return known;
+    }
+    const slices: Float32Array[] = [];
+    for (let c = 0; c < bufferB.numberOfChannels; c++) slices.push(bufferB.getChannelData(c).slice(from, to));
+    const ready = req.stretch(slices, bufferB.sampleRate, plan.rate).then((stretched) => {
+      const buffer = new AudioBuffer({ numberOfChannels: stretched.length, length: stretched[0].length, sampleRate: bufferB.sampleRate });
+      stretched.forEach((channel, c) => buffer.copyToChannel(channel as Float32Array<ArrayBuffer>, c));
+      return { buffer, offset: 0, playbackRate: 1 };
+    });
+    this.prepared.set(key, ready);
+    ready.catch(() => this.prepared.delete(key));
+    while (this.prepared.size > PREPARED_LIMIT) this.prepared.delete(this.prepared.keys().next().value!);
+    return ready;
+  }
+
   stop(): void {
     this.token++;
     this.running?.stop();
     this.running = null;
   }
 
-  private deck(ctx: AudioContext, destination: AudioNode): DeckChain {
+  /**
+   * Ask the browser for sound. Has to be called straight from a click or key press.
+   *
+   * A browser that says no does not say so: the request just never finishes. So
+   * this gives up after a moment, and throws the context away, because after an
+   * iPhone has been locked or taken a call the old one can stay silent for good.
+   */
+  private async unlock(): Promise<AudioContext> {
+    // Without this an iPhone with its silent switch on plays nothing at all.
+    const session = (globalThis.navigator as (Navigator & { audioSession?: { type: string } }) | undefined)?.audioSession;
+    if (session && session.type !== 'playback') session.type = 'playback';
+    const ctx = this.context();
+    if (ctx.state === 'running') return ctx;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<'late'>((resolve) => (timer = setTimeout(() => resolve('late'), UNLOCK_MS)));
+    const outcome = await Promise.race([ctx.resume().catch(() => 'late' as const), late]);
+    clearTimeout(timer);
+    if (outcome === 'late') {
+      if (this.ctx === ctx) this.ctx = null;
+      void ctx.close().catch(() => undefined);
+      throw new SoundBlocked();
+    }
+    return ctx;
+  }
+
+  private deck(ctx: AudioContext, destination: AudioNode, trimDb = 0): DeckChain {
+    const trim = ctx.createGain();
+    trim.gain.value = decibels(trimDb);
     const low = ctx.createBiquadFilter();
     low.type = 'lowshelf';
     low.frequency.value = 220;
@@ -75,8 +207,8 @@ export class MixEngine {
     highpass.frequency.value = 20;
     highpass.Q.value = 0.9;
     const gain = ctx.createGain();
-    low.connect(highpass).connect(gain).connect(destination);
-    return { input: low, low, highpass, gain };
+    trim.connect(low).connect(highpass).connect(gain).connect(destination);
+    return { input: trim, low, highpass, gain };
   }
 
   private master(ctx: AudioContext): { input: GainNode; out: GainNode } {
@@ -94,17 +226,25 @@ export class MixEngine {
   }
 
   /** Play one deck from a position, for auditioning a cue point. */
-  async playDeck(buffer: AudioBuffer, offset: number, which: 'a' | 'b'): Promise<void> {
+  async playDeck(buffer: AudioBuffer, offset: number, which: 'a' | 'b', trimDb = 0): Promise<void> {
     this.stop();
-    const ctx = this.context();
-    await ctx.resume();
-    const token = ++this.token;
+    const token = this.token;
+    const ctx = await this.unlock();
+    // Stopped, or something else started, while the browser was making up its mind.
+    if (this.token !== token) return;
     const { input, out } = this.master(ctx);
     const src = ctx.createBufferSource();
     src.buffer = buffer;
-    src.connect(input);
+    const trim = ctx.createGain();
+    trim.gain.value = decibels(trimDb);
+    src.connect(trim).connect(input);
     const t0 = ctx.currentTime + 0.06;
     const from = Math.max(0, Math.min(buffer.duration - 0.05, offset));
+    const end = t0 + buffer.duration - from;
+    out.gain.setValueAtTime(0, t0);
+    out.gain.linearRampToValueAtTime(0.9, t0 + DECLICK);
+    out.gain.setValueAtTime(0.9, Math.max(t0 + DECLICK, end - 0.03));
+    out.gain.linearRampToValueAtTime(0, Math.max(t0 + 2 * DECLICK, end));
     src.start(t0, from);
     src.onended = () => {
       if (this.token === token) {
@@ -115,6 +255,7 @@ export class MixEngine {
     this.running = {
       stop: () => {
         src.onended = null;
+        out.gain.cancelScheduledValues(ctx.currentTime);
         out.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
         src.stop(ctx.currentTime + 0.12);
       },
@@ -127,42 +268,21 @@ export class MixEngine {
 
   async playTransition(req: PreviewRequest): Promise<void> {
     this.stop();
-    const ctx = this.context();
-    // Resume inside the click that asked for playback; the stretch below is asynchronous.
-    await ctx.resume();
-    const token = ++this.token;
-    const { plan, a, b, bufferA, bufferB } = req;
+    const token = this.token;
+    // Unlock inside the click that asked for playback; the stretch below is asynchronous.
+    const ctx = await this.unlock();
+    if (this.token !== token) return;
+    const { plan, a, bufferA } = req;
     const isBlend = plan.bars > 0;
-
-    const barA = 240 / a.bpm;
-    const leadBar = Math.max(0, plan.aStartBar - LEAD_BARS);
-    const aOffset = a.barTimes[leadBar];
-    const lead = plan.aStart - aOffset;
-    const overlap = plan.aEnd - plan.aStart;
-    const tail = Math.min(TAIL_BARS * barA, Math.max(2, (b.duration - plan.bEnd) / plan.rate));
-    // How much of B is needed, on B's own clock.
-    const bSpan = Math.min(b.duration - plan.bStart, (overlap + tail) * plan.rate + 0.5);
+    const { aOffset, lead, overlap, tail } = timing(req);
 
     // Deck B: either stretched in advance (pitch kept) or simply played faster or slower.
-    let sourceBuffer = bufferB;
-    let bOffset = plan.bStart;
-    let playbackRate = plan.rate;
-    if (req.keyLock && Math.abs(plan.rate - 1) > 0.002) {
-      const from = Math.floor(plan.bStart * bufferB.sampleRate);
-      const to = Math.min(bufferB.length, Math.ceil((plan.bStart + bSpan) * bufferB.sampleRate));
-      const slices: Float32Array[] = [];
-      for (let c = 0; c < bufferB.numberOfChannels; c++) slices.push(bufferB.getChannelData(c).slice(from, to));
-      const stretched = await req.stretch(slices, bufferB.sampleRate, plan.rate);
-      if (this.token !== token) return;
-      sourceBuffer = ctx.createBuffer(stretched.length, stretched[0].length, bufferB.sampleRate);
-      stretched.forEach((channel, c) => sourceBuffer.copyToChannel(channel as Float32Array<ArrayBuffer>, c));
-      bOffset = 0;
-      playbackRate = 1;
-    }
+    const { buffer: sourceBuffer, offset: bOffset, playbackRate } = await this.prepare(req);
+    if (this.token !== token) return;
 
     const { input: bus, out } = this.master(ctx);
-    const deckA = this.deck(ctx, bus);
-    const deckB = this.deck(ctx, bus);
+    const deckA = this.deck(ctx, bus, req.gainA);
+    const deckB = this.deck(ctx, bus, req.gainB);
     const srcA = ctx.createBufferSource();
     srcA.buffer = bufferA;
     srcA.connect(deckA.input);
@@ -171,7 +291,8 @@ export class MixEngine {
     srcB.playbackRate.value = playbackRate;
     srcB.connect(deckB.input);
 
-    const t0 = ctx.currentTime + 0.12;
+    // Just enough time to hand everything to the audio thread. Starting late would put the two songs out of step.
+    const t0 = ctx.currentTime + 0.08;
     const tIn = t0 + lead;
     const tOut = tIn + overlap;
     const tEnd = tOut + tail;
@@ -180,7 +301,8 @@ export class MixEngine {
 
     const gA = deckA.gain.gain;
     const gB = deckB.gain.gain;
-    gA.setValueAtTime(1, t0);
+    gA.setValueAtTime(0, t0);
+    gA.linearRampToValueAtTime(1, t0 + DECLICK);
 
     if (isBlend) {
       gB.setValueAtTime(0, t0);
@@ -259,6 +381,8 @@ export class MixEngine {
     };
 
     this.running = {
+      timeline: { total: tEnd - t0, inAt: lead, outAt: lead + overlap },
+      elapsed: () => ctx.currentTime - t0,
       stop: () => {
         srcB.onended = null;
         const now = ctx.currentTime;

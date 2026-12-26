@@ -59,7 +59,7 @@ describe('song links', () => {
       return new Response(JSON.stringify({ title: 'Daft Punk - Get Lucky (Official Audio)', author_name: 'DaftPunkVEVO' }), { status: 200 });
     }) as typeof fetch;
     const link = parseSongLink('https://youtu.be/5NV6Rdv1a3I')!;
-    await expect(resolveSongLink(link, ok)).resolves.toEqual({ artist: 'Daft Punk', title: 'Get Lucky' });
+    await expect(resolveSongLink(link, ok)).resolves.toEqual({ artist: 'Daft Punk', title: 'Get Lucky', raw: 'Daft Punk - Get Lucky (Official Audio)', by: 'DaftPunk' });
     expect(calls).toEqual(['https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D5NV6Rdv1a3I']);
 
     const reason = (f: typeof fetch) =>

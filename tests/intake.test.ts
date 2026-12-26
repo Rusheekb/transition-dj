@@ -1,0 +1,251 @@
+import { describe, expect, it } from 'vitest';
+import { camelotLabel } from '../src/lib/camelot';
+import { MAX_INTAKE, decodeText, parseLink, readCopiedPage, readIntake, readKey, readLength } from '../src/lib/intake';
+
+const names = (text: string) => readIntake(text).songs.map((s) => [s.artist, s.title]);
+
+describe('reading pasted songs', () => {
+  it('reads tracklists however they are numbered or timed', () => {
+    expect(
+      names(`1. Daft Punk - Get Lucky (feat. Pharrell Williams) [Radio Edit]
+[00:12:30] Fisher - Losing It [Catch & Release]
+02) Bicep – Glue
+• Overmono - So U Kno
+3:45 Four Tet - Baby
+12. 100 gecs - money machine
+A-ha - Take On Me 3:48`),
+    ).toEqual([
+      ['Daft Punk', 'Get Lucky (feat. Pharrell Williams) [Radio Edit]'],
+      ['Fisher', 'Losing It [Catch & Release]'],
+      ['Bicep', 'Glue'],
+      ['Overmono', 'So U Kno'],
+      ['Four Tet', 'Baby'],
+      ['100 gecs', 'money machine'],
+      ['A-ha', 'Take On Me'],
+    ]);
+  });
+
+  it('leaves names that only look like list numbers or notes alone', () => {
+    expect(
+      names(`99 Problems
+50 Cent - In Da Club
+blink-182 - All The Small Things
+Stand By Me
+Blinding Lights by The Weeknd
+Bon Iver - 715 - CREEKS`),
+    ).toEqual([
+      ['', '99 Problems'],
+      ['50 Cent', 'In Da Club'],
+      ['blink-182', 'All The Small Things'],
+      ['', 'Stand By Me'],
+      ['The Weeknd', 'Blinding Lights'],
+      ['Bon Iver', '715 - CREEKS'],
+    ]);
+  });
+
+  it('picks up tempo and key notes without putting them in the name', () => {
+    for (const line of ['Disclosure - Latch (8A, 122 BPM)', 'Disclosure - Latch [122 / 8A]', 'Disclosure - Latch | 122 bpm | 8A', 'Disclosure - Latch 8A 122 BPM', 'Disclosure - Latch 122 BPM 8A']) {
+      const [song] = readIntake(line).songs;
+      expect([song.artist, song.title, song.bpm, song.key && camelotLabel(song.key)], line).toEqual(['Disclosure', 'Latch', 122, '8A']);
+    }
+    // These are part of the name.
+    expect(names('Artist - 7B')).toEqual([['Artist', '7B']]);
+    expect(names('Artist - Song (2)')).toEqual([['Artist', 'Song (2)']]);
+    expect(names('Artist - Song (Live 1999)')).toEqual([['Artist', 'Song (Live 1999)']]);
+  });
+
+  it('takes many links at once, with or without words beside them', () => {
+    const read = readIntake(`https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b?si=1
+Kölsch - Grey https://youtu.be/5NV6Rdv1a3I
+https://soundcloud.com/forss/flickermood, https://www.beatport.com/track/losing-it/10783519
+https://open.spotify.com/playlist/37i9dQZF1DX4dyzvuaRJ0n
+https://example.com/foo
+w/ ID - ID`);
+    expect(read.songs.map((s) => [s.link?.service, s.artist, s.title])).toEqual([
+      ['spotify', '', ''],
+      ['youtube', 'Kölsch', 'Grey'],
+      ['soundcloud', 'forss', 'flickermood'],
+      ['beatport', '', 'losing it'],
+    ]);
+    expect(read.collections.map((c) => c.link.kind)).toEqual(['playlist']);
+    expect(read.skipped.map((s) => s.raw)).toEqual(['https://example.com/foo', 'w/ ID - ID']);
+  });
+
+  it('adds a song once however often it is pasted', () => {
+    expect(readIntake('Bicep - Glue\nbicep  -  GLUE\nhttps://youtu.be/5NV6Rdv1a3I\nhttps://www.youtube.com/watch?v=5NV6Rdv1a3I&t=30').songs).toHaveLength(2);
+  });
+
+  it('says so when it leaves songs out', () => {
+    const read = readIntake(Array.from({ length: MAX_INTAKE + 7 }, (_, i) => `Artist ${i} - Song ${i}`).join('\n'));
+    expect(read.songs).toHaveLength(MAX_INTAKE);
+    expect(read.skipped[0].raw).toBe('7 more');
+  });
+
+  it('reads nothing from nothing', () => {
+    expect(readIntake('')).toEqual({ songs: [], collections: [], skipped: [] });
+    expect(readIntake(' \n\n - \n').songs).toEqual([]);
+  });
+});
+
+describe('reading exports', () => {
+  it('reads a Spotify playlist exported as CSV', () => {
+    const { songs } = readIntake(`"Track URI","Track Name","Album Name","Artist Name(s)","Energy","Key","Mode","Tempo"
+"spotify:track:0VjIjW4GlUZAMYd2vXMi3b","Blinding Lights","After Hours","The Weeknd","0.73","1","1","171.005"
+"spotify:track:2Foc5Q5nqNiosCNqttzHof","Say ""Yes"", Please","Alb","Some One;Other Two","0.8","9","0","124.0"`);
+    expect(songs).toHaveLength(2);
+    expect(songs[0]).toMatchObject({ title: 'Blinding Lights', artist: 'The Weeknd', bpm: 171.005, key: { pc: 1, mode: 'major' }, energy: 7 });
+    expect(songs[0].link).toMatchObject({ service: 'spotify', id: '0VjIjW4GlUZAMYd2vXMi3b' });
+    expect(songs[1]).toMatchObject({ title: 'Say "Yes", Please', artist: 'Some One', key: { pc: 9, mode: 'minor' }, energy: 8 });
+  });
+
+  it('reads rekordbox text and XML exports', () => {
+    expect(readIntake(`#\tArtwork\tTrack Title\tArtist\tAlbum\tBPM\tTime\tKey\n1\t\tGlue\tBicep\tBicep\t129.98\t04:29\tDm`).songs[0]).toMatchObject({
+      title: 'Glue',
+      artist: 'Bicep',
+      bpm: 129.98,
+      key: { pc: 2, mode: 'minor' },
+    });
+    const xml = `<?xml version="1.0"?><DJ_PLAYLISTS Version="1.0.0"><COLLECTION Entries="1"><TRACK TrackID="1" Name="Rock &amp; Roll" Artist="A &quot;B&quot;" AverageBpm="124.00" Tonality="Am" Location="file://localhost/x.mp3"><TEMPO Inizio="0.1" Bpm="124.00"/></TRACK></COLLECTION><PLAYLISTS><NODE><TRACK Key="1"/></NODE></PLAYLISTS></DJ_PLAYLISTS>`;
+    const { songs } = readIntake(xml);
+    expect(songs).toHaveLength(1);
+    expect(songs[0]).toMatchObject({ title: 'Rock & Roll', artist: 'A "B"', bpm: 124, key: { pc: 9, mode: 'minor' } });
+  });
+
+  it('reads playlist files and cells copied from a spreadsheet', () => {
+    expect(names('#EXTM3U\n#EXTINF:269,Bicep - Glue\n/Music/bicep/glue.mp3\n/Music/Fisher - Losing It.mp3')).toEqual([
+      ['Bicep', 'Glue'],
+      ['Fisher', 'Losing It'],
+    ]);
+    expect(names('Get Lucky\tDaft Punk\nGlue\tBicep')).toEqual([
+      ['Daft Punk', 'Get Lucky'],
+      ['Bicep', 'Glue'],
+    ]);
+  });
+
+  it('reads keys in every common notation', () => {
+    const read = Object.fromEntries(['8A', '1m', '12d', 'Am', 'F#m', 'Db', 'Bbm', 'C# minor', 'A maj', 'B'].map((k) => [k, camelotLabel(readKey(k)!)]));
+    expect(read).toEqual({ '8A': '8A', '1m': '8A', '12d': '7B', Am: '8A', 'F#m': '11A', Db: '3B', Bbm: '3A', 'C# minor': '12A', 'A maj': '11B', B: '1B' });
+    expect(readKey('')).toBeUndefined();
+    expect(readKey('Off Key')).toBeUndefined();
+  });
+});
+
+describe('reading exports from more programs', () => {
+  it('keeps the link and the length whichever columns they are in', () => {
+    // Soundiiz puts an id column before the link.
+    const [a] = readIntake('title,artist,album,isrc,platform,trackId,duration,addedDate,addedBy,url\nGlue,Bicep,Bicep,GBCFB1700123,deezer,908604612,269,,,https://www.deezer.com/track/908604612').songs;
+    expect(a).toMatchObject({ title: 'Glue', artist: 'Bicep', isrc: 'GBCFB1700123', seconds: 269 });
+    expect(a.link?.url).toBe('https://www.deezer.com/track/908604612');
+    // TuneMyMusic has only a bare id.
+    const [b] = readIntake('Track name,Artist name,Album,Playlist name,Type,ISRC,Spotify - id\nGlue,Bicep,Bicep,Night,Playlist,,2aJDlirz6v2a4HREki98cP').songs;
+    expect(b.link).toMatchObject({ service: 'spotify', kind: 'song', id: '2aJDlirz6v2a4HREki98cP' });
+    // Exportify counts in milliseconds.
+    expect(readIntake('Track URI,Track Name,Artist Name(s),Track Duration (ms)\nspotify:track:2aJDlirz6v2a4HREki98cP,Glue,Bicep,269000').songs[0].seconds).toBe(269);
+    // The version has a column of its own in some.
+    expect(readIntake('Title,Mix Name,Artist\nLosing It,Extended Mix,FISHER\nGlue,,Bicep').songs.map((x) => x.title)).toEqual(['Losing It (Extended Mix)', 'Glue']);
+    expect(['4:29', '1:02:03', '269', '269000', '12', '', 'x', '0:05'].map((t) => readLength(t))).toEqual([269, 3723, 269, 269, undefined, undefined, undefined, undefined]);
+    expect(readIntake('A-ha - Take On Me 3:48').songs[0].seconds).toBe(228);
+  });
+
+  it('offers the playlists inside a rekordbox collection, in their own order', () => {
+    const track = (id: number, name: string) => `<TRACK TrackID="${id}" Name="${name}" Artist="Artist ${id}" AverageBpm="12${id}.00" Tonality="8A" TotalTime="24${id}" Location="file://localhost/${id}.mp3"/>`;
+    const xml = `<?xml version="1.0" encoding="UTF-8"?><DJ_PLAYLISTS Version="1.0.0"><PRODUCT Name="rekordbox"/><COLLECTION Entries="3">${track(1, 'One')}${track(2, 'Two')}${track(3, 'Three')}</COLLECTION>
+<PLAYLISTS><NODE Type="0" Name="ROOT" Count="2"><NODE Name="Gigs" Type="0" Count="1"><NODE Name="Friday &amp; Saturday" Type="1" KeyType="0" Entries="2"><TRACK Key="3"/><TRACK Key="1"/></NODE></NODE>
+<NODE Name="Empty" Type="1" KeyType="0" Entries="0"/><NODE Name="By file" Type="1" KeyType="1" Entries="1"><TRACK Key="file://localhost/2.mp3"/></NODE></NODE></PLAYLISTS></DJ_PLAYLISTS>`;
+    const read = readIntake(xml);
+    expect(read.songs.map((x) => x.title)).toEqual(['One', 'Two', 'Three']);
+    expect(read.songs[0]).toMatchObject({ bpm: 121, seconds: 241 });
+    expect(read.playlists?.map((l) => [l.name, l.songs.map((x) => x.title)])).toEqual([
+      ['Gigs / Friday & Saturday', ['Three', 'One']],
+      ['By file', ['Two']],
+    ]);
+  });
+
+  it('reads a Traktor collection', () => {
+    const nml = `<?xml version="1.0"?><NML VERSION="19"><COLLECTION ENTRIES="2"><ENTRY TITLE="Glue" ARTIST="Bicep"><LOCATION DIR="/:Music/:" FILE="glue.mp3"/><INFO PLAYTIME="269" KEY="4m"/><TEMPO BPM="129.999863" BPM_QUALITY="100"/><MUSICAL_KEY VALUE="14"/></ENTRY>
+<ENTRY TITLE="B&amp;B" ARTIST=""><INFO PLAYTIME="200"/></ENTRY></COLLECTION></NML>`;
+    const { songs } = readIntake(nml);
+    expect(songs[0]).toMatchObject({ title: 'Glue', artist: 'Bicep', bpm: 130, key: { pc: 2, mode: 'minor' }, seconds: 269 });
+    expect(songs[1]).toMatchObject({ title: 'B&B', artist: '', bpm: undefined, key: undefined });
+  });
+
+  it('puts songs copied from a playlist page back together', () => {
+    const row = (id: string, title: string, artist: string) =>
+      `<div role="row"><span>1</span><a href="https://open.spotify.com/track/${id}"><img src="x.jpg"></a><a tabindex="-1" href="https://open.spotify.com/track/${id}"><div dir="auto">${title}</div></a><span><a href="https://open.spotify.com/artist/abc">${artist}</a>, <a href="https://open.spotify.com/artist/def">Somebody Else</a></span><a href="https://open.spotify.com/album/x1">The Album</a><div>4:29</div></div>`;
+    const read = readCopiedPage(`<meta charset='utf-8'>${row('0VjIjW4GlUZAMYd2vXMi3b', 'Rock &amp; Roll', 'Bicep')}${row('2aJDlirz6v2a4HREki98cP', 'Losing It', 'FISHER')}`);
+    expect(read?.songs.map((x) => [x.artist, x.title, x.link?.id])).toEqual([
+      ['Bicep', 'Rock & Roll', '0VjIjW4GlUZAMYd2vXMi3b'],
+      ['FISHER', 'Losing It', '2aJDlirz6v2a4HREki98cP'],
+    ]);
+    // One link in a sentence, or links whose text is only an address, are better read as text.
+    expect(readCopiedPage('<p>Try <a href="https://youtu.be/5NV6Rdv1a3I">this one</a></p>')).toBeNull();
+    expect(readCopiedPage('<a href="https://youtu.be/5NV6Rdv1a3I">https://youtu.be/5NV6Rdv1a3I</a><a href="https://youtu.be/5NV6Rdv1a3J">https://youtu.be/5NV6Rdv1a3J</a>')).toBeNull();
+    expect(readCopiedPage('')).toBeNull();
+  });
+
+  it('decodes the encodings DJ programs write', () => {
+    const text = '#\tTrack Title\tArtist\nÜber\tKölsch';
+    const utf16 = (bom: boolean, big = false) => {
+      const out = new Uint8Array((text.length + (bom ? 1 : 0)) * 2);
+      const view = new DataView(out.buffer);
+      if (bom) view.setUint16(0, 0xfeff, !big);
+      for (let i = 0; i < text.length; i++) view.setUint16((i + (bom ? 1 : 0)) * 2, text.charCodeAt(i), !big);
+      return out.buffer;
+    };
+    expect(decodeText(utf16(true))).toBe(text);
+    expect(decodeText(utf16(true, true))).toBe(text);
+    expect(decodeText(utf16(false))).toBe(text);
+    expect(decodeText(new TextEncoder().encode(text).buffer as ArrayBuffer)).toBe(text);
+    // "Kölsch" in the old Windows encoding is not valid UTF-8.
+    expect(decodeText(new Uint8Array([0x4b, 0xf6, 0x6c, 0x73, 0x63, 0x68]).buffer)).toBe('Kölsch');
+  });
+});
+
+describe('reading links', () => {
+  it('keeps the secret part of a private SoundCloud link', () => {
+    expect(parseLink('https://soundcloud.com/someone/unreleased/s-AbC123?si=x')).toMatchObject({ id: 'someone/unreleased/s-AbC123', url: 'https://soundcloud.com/someone/unreleased/s-AbC123' });
+    expect(parseLink('https://soundcloud.com/forss/flickermood/recommended')?.id).toBe('forss/flickermood');
+  });
+
+  it('says what to do about links it cannot follow', () => {
+    const why = readIntake('https://spotify.link/abc123\nhttps://open.spotify.com/artist/abc\nhttps://example.com/x').skipped.map((s) => s.reason);
+    expect(why[0]).toMatch(/short link/i);
+    expect(why[1]).toMatch(/artist/i);
+    expect(why[2]).toMatch(/not a link to a song/i);
+  });
+
+  it('knows songs from playlists and albums', () => {
+    const kinds = [
+      'https://open.spotify.com/intl-de/track/2Foc5Q5nqNiosCNqttzHof',
+      'spotify:album:1ATL5GLyefJaxhQzSPVrLX',
+      'https://music.apple.com/us/album/blinding-lights/1488408555?i=1488408568',
+      'https://music.apple.com/us/album/after-hours/1499378108',
+      'https://www.deezer.com/en/track/908604612',
+      'https://www.deezer.com/us/playlist/1111143121',
+      'https://www.youtube.com/watch?v=4NRXx6U8ABQ&list=PLxyzxyz',
+      'https://music.youtube.com/playlist?list=PLabcdefghijk',
+      'https://soundcloud.com/forss/sets/soulhack',
+      'https://bicep.bandcamp.com/track/glue',
+    ].map((u) => {
+      const l = parseLink(u);
+      return l && `${l.service} ${l.kind} ${l.id}`;
+    });
+    expect(kinds).toEqual([
+      'spotify song 2Foc5Q5nqNiosCNqttzHof',
+      'spotify album 1ATL5GLyefJaxhQzSPVrLX',
+      'apple song 1488408568',
+      'apple album 1499378108',
+      'deezer song 908604612',
+      'deezer playlist 1111143121',
+      'youtube song 4NRXx6U8ABQ',
+      'youtube playlist PLabcdefghijk',
+      'soundcloud playlist forss/sets/soulhack',
+      'bandcamp song bicep.bandcamp.com/glue',
+    ]);
+  });
+
+  it('refuses everything else', () => {
+    for (const u of ['https://example.com/track/1', 'https://soundcloud.com/forss/likes', 'https://soundcloud.com/forss', 'https://open.spotify.com/artist/1', 'javascript:alert(1)', 'not a link', 'https://www.youtube.com/', 'https://evil.com/open.spotify.com/track/abc'])
+      expect(parseLink(u), u).toBeNull();
+  });
+});

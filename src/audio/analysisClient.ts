@@ -1,4 +1,4 @@
-import type { FrameFeatures, WaveformData } from '../lib/types';
+import type { FrameFeatures, TrackAnalysis, WaveformData } from '../lib/types';
 import type { WorkerRequest, WorkerResponse } from '../worker/analysis.worker';
 
 export interface AnalysedAudio {
@@ -9,13 +9,31 @@ export interface AnalysedAudio {
   sampleRate: number;
 }
 
+/** A short clip, analysed in one go. */
+export interface AnalysedClip {
+  features: FrameFeatures;
+  waveform: WaveformData;
+  analysis: TrackAnalysis;
+  /** First bar of a four-bar phrase, 0–3. */
+  phrase: number;
+}
+
+/**
+ * Who uses which worker. Stretching has its own, so playing a transition never
+ * waits behind an analysis; clips share the rest of the machine.
+ */
+const STRETCH_WORKER = 3;
+const FIRST_CLIP_WORKER = 4;
+const CLIP_WORKERS = Math.max(1, Math.min(3, (globalThis.navigator?.hardwareConcurrency ?? 4) - 1));
+
 type Pending = {
+  slot: number;
   resolve: (value: WorkerResponse) => void;
   reject: (reason: Error) => void;
   onProgress?: (stage: string, fraction: number) => void;
 };
 
-/** Promise wrapper around the analysis worker. Two workers, so both decks can analyse at once. */
+/** Promise wrapper around the analysis workers. Each is started the first time it is needed. */
 class AnalysisClient {
   private workers: Worker[] = [];
   private pending = new Map<number, Pending>();
@@ -38,6 +56,7 @@ class AnalysisClient {
       };
       w.onerror = (event) => {
         for (const [job, p] of this.pending) {
+          if (p.slot !== slot) continue;
           p.reject(new Error(event.message || 'The analysis worker stopped unexpectedly.'));
           this.pending.delete(job);
         }
@@ -50,13 +69,14 @@ class AnalysisClient {
   private send(slot: number, build: (job: number) => WorkerRequest, transfer: Transferable[], onProgress?: Pending['onProgress']): Promise<WorkerResponse> {
     const job = this.nextJob++;
     return new Promise((resolve, reject) => {
-      this.pending.set(job, { resolve, reject, onProgress });
+      this.pending.set(job, { slot, resolve, reject, onProgress });
       this.worker(slot).postMessage(build(job), transfer);
     });
   }
 
-  async demo(slot: number, id: string, sampleRate: number, onProgress?: Pending['onProgress']): Promise<AnalysedAudio> {
-    const r = await this.send(slot, (job) => ({ type: 'demo', job, id, sampleRate }), [], onProgress);
+  /** `slot` is a deck's own worker, or null to use whichever is free. */
+  async demo(slot: number | null, id: string, sampleRate: number, onProgress?: Pending['onProgress']): Promise<AnalysedAudio> {
+    const r = await this.send(slot ?? this.quietest(), (job) => ({ type: 'demo', job, id, sampleRate }), [], onProgress);
     if (r.type !== 'analysed') throw new Error('Unexpected worker reply');
     return r;
   }
@@ -67,8 +87,21 @@ class AnalysisClient {
     return r;
   }
 
+  /** The clip worker with least to do. */
+  private quietest(): number {
+    const load = Array.from({ length: CLIP_WORKERS }, () => 0);
+    for (const p of this.pending.values()) if (p.slot >= FIRST_CLIP_WORKER) load[p.slot - FIRST_CLIP_WORKER]++;
+    return FIRST_CLIP_WORKER + load.indexOf(Math.min(...load));
+  }
+
+  async clip(mono: Float32Array, sampleRate: number, bpmHint?: number): Promise<AnalysedClip> {
+    const r = await this.send(this.quietest(), (job) => ({ type: 'clip', job, mono, sampleRate, bpmHint }), [mono.buffer]);
+    if (r.type !== 'clip-analysed') throw new Error('Unexpected worker reply');
+    return r;
+  }
+
   async stretch(channels: Float32Array[], sampleRate: number, rate: number): Promise<Float32Array[]> {
-    const r = await this.send(1, (job) => ({ type: 'stretch', job, channels, sampleRate, rate }), channels.map((c) => c.buffer));
+    const r = await this.send(STRETCH_WORKER, (job) => ({ type: 'stretch', job, channels, sampleRate, rate }), channels.map((c) => c.buffer));
     if (r.type !== 'stretched') throw new Error('Unexpected worker reply');
     return r.channels;
   }

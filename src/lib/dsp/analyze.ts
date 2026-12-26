@@ -12,8 +12,9 @@ export function analyzeFeatures(f: FrameFeatures, options: AnalysisOptions = {})
   const opts: Required<AnalysisOptions> = {
     tempoMultiplier: options.tempoMultiplier ?? 1,
     downbeatShift: (((options.downbeatShift ?? 0) % 4) + 4) % 4,
+    bpmHint: options.bpmHint ?? 0,
   };
-  const grid = trackBeats(f, opts.tempoMultiplier);
+  const grid = trackBeats(f, opts.tempoMultiplier, opts.bpmHint);
   const phase = (findDownbeatPhase(f, grid.beats) + opts.downbeatShift) % 4;
   const structure = buildStructure(f, grid.beats, phase);
 

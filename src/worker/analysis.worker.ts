@@ -1,21 +1,28 @@
 /// <reference lib="webworker" />
+import { analyzeFeatures } from '../lib/dsp/analyze';
 import { buildWaveform, extractFeatures } from '../lib/dsp/features';
 import { stretchChannels } from '../lib/dsp/stretch';
+import { phraseOffset } from '../lib/pair';
+import { suggestTempoMultiplier } from '../lib/planner';
 import { DEMO_TRACKS, renderDemoTrack } from '../lib/synth';
-import type { FrameFeatures, WaveformData } from '../lib/types';
+import type { FrameFeatures, TrackAnalysis, WaveformData } from '../lib/types';
 
 export type WorkerRequest =
   | { type: 'demo'; job: number; id: string; sampleRate: number }
   | { type: 'file'; job: number; mono: Float32Array; sampleRate: number }
+  | { type: 'clip'; job: number; mono: Float32Array; sampleRate: number; bpmHint?: number }
   | { type: 'stretch'; job: number; channels: Float32Array[]; sampleRate: number; rate: number };
 
 export type WorkerResponse =
   | { type: 'progress'; job: number; stage: string; fraction: number }
   | { type: 'analysed'; job: number; features: FrameFeatures; waveform: WaveformData; audio?: Float32Array; sampleRate: number }
+  | { type: 'clip-analysed'; job: number; features: FrameFeatures; waveform: WaveformData; analysis: TrackAnalysis; phrase: number }
   | { type: 'stretched'; job: number; channels: Float32Array[] }
   | { type: 'error'; job: number; message: string };
 
 const WAVE_COLUMNS = 4000;
+/** A clip is drawn small, so its picture can be too. */
+const CLIP_COLUMNS = 480;
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 
 function featureBuffers(f: FrameFeatures, w: WaveformData): Transferable[] {
@@ -29,6 +36,16 @@ scope.onmessage = (event: MessageEvent<WorkerRequest>) => {
     if (msg.type === 'stretch') {
       const channels = stretchChannels(msg.channels, msg.sampleRate, msg.rate);
       post({ type: 'stretched', job: msg.job, channels }, channels.map((c) => c.buffer));
+      return;
+    }
+    if (msg.type === 'clip') {
+      const features = extractFeatures(msg.mono, msg.sampleRate);
+      let analysis = analyzeFeatures(features, { bpmHint: msg.bpmHint });
+      // A published tempo also settles whether to count at 85 or 170.
+      const multiplier = msg.bpmHint ? suggestTempoMultiplier(msg.bpmHint, analysis.bpm) : 1;
+      if (multiplier !== 1) analysis = analyzeFeatures(features, { bpmHint: msg.bpmHint, tempoMultiplier: multiplier });
+      const waveform = buildWaveform(features, CLIP_COLUMNS);
+      post({ type: 'clip-analysed', job: msg.job, features, waveform, analysis, phrase: phraseOffset(features, analysis) }, featureBuffers(features, waveform));
       return;
     }
     let mono: Float32Array;

@@ -19,9 +19,9 @@ const MAX_BPM = 200;
  * transients refuse to sit on a rigid grid (live drummers, tempo ramps), fall
  * back to dynamic-programming beat tracking that follows the drift.
  */
-export function trackBeats(f: FrameFeatures, tempoMultiplier: 0.5 | 1 | 2 = 1): BeatGrid {
+export function trackBeats(f: FrameFeatures, tempoMultiplier: 0.5 | 1 | 2 = 1, bpmHint = 0): BeatGrid {
   const env = onsetEnvelope(f);
-  const { period, confidence } = estimatePeriod(env, f.hop);
+  const { period, confidence } = estimatePeriod(env, f.hop, bpmHint);
   const rigid = fitRigidGrid(f, env, period);
 
   let beats: Float32Array;
@@ -35,7 +35,7 @@ export function trackBeats(f: FrameFeatures, tempoMultiplier: 0.5 | 1 | 2 = 1): 
     beats = new Float32Array(count);
     for (let i = 0; i < count; i++) beats[i] = first + i * rigid.period;
   } else {
-    beats = dynamicBeats(env, f.hop, period);
+    beats = onTheKick(f, dynamicBeats(env, f.hop, period));
     const gaps: number[] = [];
     for (let i = 1; i < beats.length; i++) gaps.push(beats[i] - beats[i - 1]);
     gaps.sort((a, b) => a - b);
@@ -93,7 +93,11 @@ export function onsetEnvelope(f: FrameFeatures): Float32Array {
   return out;
 }
 
-function estimatePeriod(env: Float32Array, hop: number): { period: number; confidence: number } {
+/** How much a published tempo counts for. Enough to settle a close call between two readings. */
+const HINT_WEIGHT = 1.5;
+const agrees = (bpm: number, hint: number): boolean => hint > 0 && [0.5, 1, 2].some((m) => Math.abs(bpm / (hint * m) - 1) < 0.025);
+
+function estimatePeriod(env: Float32Array, hop: number, bpmHint = 0): { period: number; confidence: number } {
   const n = env.length;
   const maxLag = Math.min(n - 1, Math.ceil((4 * 60) / (MIN_BPM * hop)) + 2);
   const acf = new Float32Array(maxLag + 1);
@@ -109,6 +113,7 @@ function estimatePeriod(env: Float32Array, hop: number): { period: number; confi
     const fr = lag - i;
     return (acf[i] * (1 - fr) + acf[i + 1] * fr) / zero;
   };
+  const near = (lag: number): number => Math.max(at(lag * 0.985), at(lag * 0.9925), at(lag), at(lag * 1.0075), at(lag * 1.015));
 
   let best = 0;
   let bestBpm = 120;
@@ -117,11 +122,15 @@ function estimatePeriod(env: Float32Array, hop: number): { period: number; confi
   for (let bpm = MIN_BPM; bpm <= MAX_BPM; bpm += 0.25) {
     const lag = 60 / (bpm * hop);
     // A true beat period also shows up at two and four beats.
-    const evidence = at(lag) + 0.5 * at(2 * lag) + 0.25 * at(4 * lag);
+    let evidence = at(lag) + 0.5 * at(2 * lag) + 0.25 * at(4 * lag);
+    // One and a half beats of a fast track repeats about as well as one beat does. What gives it away is
+    // that two thirds and four thirds of it, the real beats, repeat just as well: from a true beat they hardly do.
+    const rival = Math.max(near((lag * 2) / 3), near((lag * 4) / 3)) / Math.max(1e-6, near(lag));
+    evidence *= 1 - 0.6 * Math.min(1, Math.max(0, (rival - 0.9) / 0.1));
     // Which octave to count in cannot be settled from periodicity alone; lean towards dance tempos.
     const octaves = Math.log2(bpm / 125);
     const prior = Math.exp(-0.5 * (octaves / 0.55) ** 2);
-    const score = evidence * prior;
+    const score = evidence * prior * (agrees(bpm, bpmHint) ? HINT_WEIGHT : 1);
     total += score;
     countCandidates++;
     if (score > best) {
@@ -131,6 +140,67 @@ function estimatePeriod(env: Float32Array, hop: number): { period: number; confi
   }
   const mean = total / countCandidates || 1e-9;
   return { period: 60 / bestBpm, confidence: Math.min(1, Math.max(0, (best / mean - 1) / 6)) };
+}
+
+/**
+ * How hard the music hits at a set of times: the attack there times the low end just after it.
+ *
+ * Flux is measured on a log scale, where a hi-hat counts for as much as a kick. These two are
+ * linear, so they say where the weight of the beat is.
+ */
+function impact(f: FrameFeatures, times: ArrayLike<number>): number {
+  let attack = 0;
+  let thump = 0;
+  let count = 0;
+  const span = Math.round(0.02 / f.fineHop);
+  const lowFrames = Math.max(1, Math.round(0.07 / f.hop));
+  for (let k = 0; k < times.length; k++) {
+    const t = times[k];
+    if (t < 0 || t > f.duration - 0.1) continue;
+    const centre = Math.round(t / f.fineHop);
+    let peak = 0;
+    for (let j = Math.max(0, centre - span); j <= Math.min(f.fine.length - 1, centre + span); j++) if (f.fine[j] > peak) peak = f.fine[j];
+    const from = Math.max(0, Math.round((t - 0.01) / f.hop));
+    let level = 0;
+    for (let j = 0; j < lowFrames; j++) level += f.low[Math.min(f.low.length - 1, from + j)];
+    attack += peak;
+    thump += level / lowFrames;
+    count++;
+  }
+  return count ? (attack / count) * (thump / count) : 0;
+}
+
+/**
+ * Off-beat hats and basslines can outnumber the kicks and pull the count half a beat late.
+ * Returns how far to move the grid, as a fraction of a beat: 0 unless another position clearly hits harder.
+ */
+function kickOffset(f: FrameFeatures, beatAt: (k: number) => number, count: number): number {
+  const at = (fraction: number) => {
+    const times = new Float64Array(Math.max(0, count - 1));
+    for (let k = 0; k < times.length; k++) times[k] = beatAt(k) + fraction * (beatAt(k + 1) - beatAt(k));
+    return impact(f, times);
+  };
+  const here = at(0);
+  let best = 0;
+  let bestImpact = here * 1.15;
+  for (const fraction of [0.5, 0.25, 0.75]) {
+    const v = at(fraction);
+    if (v > bestImpact) {
+      bestImpact = v;
+      best = fraction;
+    }
+  }
+  return best;
+}
+
+/** Move tracked beats onto the kicks if they were following the off-beats. */
+function onTheKick(f: FrameFeatures, beats: Float32Array): Float32Array {
+  if (beats.length < 8) return beats;
+  const shift = kickOffset(f, (k) => beats[k], beats.length);
+  if (!shift) return beats;
+  const out = new Float32Array(beats.length - 1);
+  for (let i = 0; i < out.length; i++) out[i] = beats[i] + shift * (beats[i + 1] - beats[i]);
+  return out;
 }
 
 interface RigidFit {
@@ -180,8 +250,11 @@ function fitRigidGrid(f: FrameFeatures, env: Float32Array, roughPeriod: number):
   // The spectral-flux frame is centred half a window after its start; the fine envelope is not.
   let period = bestPeriod;
   let phase = bestPhase + 512 * (hop / 256) - 2 * fineHop;
+  const roughTotal = Math.floor((f.duration - phase) / period);
+  if (roughTotal < 8) return null;
+  phase += period * kickOffset(f, (k) => phase + k * period, roughTotal + 1);
+  phase -= Math.floor(phase / period) * period;
   const total = Math.floor((f.duration - phase) / period);
-  if (total < 8) return null;
 
   let strongest = 0;
   for (let i = 0; i < fine.length; i += 4) if (fine[i] > strongest) strongest = fine[i];

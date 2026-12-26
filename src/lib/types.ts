@@ -54,6 +54,8 @@ export interface AnalysisOptions {
   tempoMultiplier?: 0.5 | 1 | 2;
   /** Move the downbeat later by this many beats (0–3). */
   downbeatShift?: number;
+  /** A tempo published for this song, or 0. It tips a close call and never overrules the audio. */
+  bpmHint?: number;
 }
 
 export interface TrackAnalysis {

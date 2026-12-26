@@ -1,4 +1,5 @@
 import type { MusicalKey } from './camelot';
+import { parseLink } from './intake';
 
 /**
  * Song links.
@@ -19,39 +20,13 @@ export interface SongLink {
 
 export const PROVIDER_NAME: Record<LinkProvider, string> = { spotify: 'Spotify', youtube: 'YouTube', soundcloud: 'SoundCloud' };
 
-/** Recognise a pasted song link. Returns null for anything else, including plain search text. */
-export function parseSongLink(text: string): SongLink | null {
-  const trimmed = text.trim();
-  if (!/^https?:\/\//i.test(trimmed) || /\s/.test(trimmed)) return null;
-  let u: URL;
-  try {
-    u = new URL(trimmed);
-  } catch {
-    return null;
-  }
-  const host = u.hostname.toLowerCase().replace(/^(www|m|music)\./, '');
+/** Services that will say what a link is called. */
+const NAMES_LINKS = new Set<string>(['spotify', 'youtube', 'soundcloud']);
 
-  if (host === 'open.spotify.com') {
-    // /track/<id>, optionally behind a locale prefix such as /intl-de/.
-    const m = /\/track\/([A-Za-z0-9]+)/.exec(u.pathname);
-    return m ? { provider: 'spotify', url: `https://open.spotify.com/track/${m[1]}` } : null;
-  }
-  if (host === 'youtube.com') {
-    const id = u.pathname === '/watch' ? u.searchParams.get('v') : (/^\/(?:shorts|embed|live)\/([\w-]+)/.exec(u.pathname)?.[1] ?? null);
-    return id && /^[\w-]{6,}$/.test(id) ? { provider: 'youtube', url: `https://www.youtube.com/watch?v=${id}` } : null;
-  }
-  if (host === 'youtu.be') {
-    const id = u.pathname.slice(1).split('/')[0];
-    return /^[\w-]{6,}$/.test(id) ? { provider: 'youtube', url: `https://www.youtube.com/watch?v=${id}` } : null;
-  }
-  if (host === 'soundcloud.com') {
-    const parts = u.pathname.split('/').filter(Boolean);
-    // A track is /artist/track; /artist/sets/... is a playlist.
-    if (parts.length >= 2 && parts[1] !== 'sets') return { provider: 'soundcloud', url: `https://soundcloud.com/${parts[0]}/${parts[1]}` };
-    return null;
-  }
-  if (host === 'on.soundcloud.com') return { provider: 'soundcloud', url: `https://on.soundcloud.com${u.pathname}` };
-  return null;
+/** Recognise a pasted link to one song on a service that can be asked for its name. */
+export function parseSongLink(text: string): SongLink | null {
+  const link = parseLink(text);
+  return link?.kind === 'song' && NAMES_LINKS.has(link.service) ? { provider: link.service as LinkProvider, url: link.url } : null;
 }
 
 export function oembedUrl(link: SongLink): string {
@@ -65,6 +40,9 @@ export interface LinkInfo {
   title: string;
   /** Empty when the service does not say who the artist is. */
   artist: string;
+  /** The title and uploader exactly as the service gives them. */
+  raw?: string;
+  by?: string;
 }
 
 // Words in brackets that describe the upload rather than the song.
@@ -143,7 +121,8 @@ export async function resolveSongLink(link: SongLink, fetchImpl: typeof fetch = 
       throw new LinkError('rejected', `${service} sent a reply that could not be read`);
     }
     if (typeof data.title !== 'string' || !data.title.trim()) throw new LinkError('rejected', `${service} sent no title`);
-    return readLinkInfo(link.provider, data.title, typeof data.author_name === 'string' ? data.author_name : '');
+    const author = typeof data.author_name === 'string' ? data.author_name : '';
+    return { ...readLinkInfo(link.provider, data.title, author), raw: data.title.trim(), by: tidyChannel(author) };
   } finally {
     clearTimeout(timer);
   }

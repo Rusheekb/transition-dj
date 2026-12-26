@@ -32,70 +32,114 @@ function percentile(values: ArrayLike<number>, q: number): number {
  * Which of the four beats is the "one".
  *
  * Kick patterns alone cannot say (four-on-the-floor hits every beat), so this
- * looks at where the music *changes*: chords, basslines and arrangement layers
- * turn over at bar lines far more often than mid-bar.
+ * weighs the evidence a listener uses:
+ *  - chords change on the one far more often than anywhere else;
+ *  - basslines and arrangement layers turn over at bar lines;
+ *  - the clap or snare falls on two and four, never on the one;
+ *  - the kick is at least as strong on one and three.
  */
 export function findDownbeatPhase(f: FrameFeatures, beats: Float32Array): number {
   const n = beats.length - 1;
   if (n < 16) return 0;
-  const DIM = 16;
-  const feat = new Float32Array(n * DIM);
+
+  // Per beat: a unit-length chroma vector, and the band levels on a log scale.
+  const chroma = new Float32Array(n * 12);
+  const bands = new Float32Array(n * 4);
   const chromaFrames = f.chroma.length / 12;
   for (let i = 0; i < n; i++) {
     const t0 = beats[i];
     const t1 = beats[i + 1];
-    const base = i * DIM;
-    feat[base] = Math.log1p(40 * meanBetween(f.low, f.hop, t0, t1));
-    feat[base + 1] = Math.log1p(40 * meanBetween(f.mid, f.hop, t0, t1));
-    feat[base + 2] = Math.log1p(40 * meanBetween(f.high, f.hop, t0, t1));
-    feat[base + 3] = Math.log1p(40 * meanBetween(f.tonal, f.hop, t0, t1));
-    const c0 = Math.max(0, Math.min(chromaFrames - 1, Math.floor(t0 / f.chromaHop)));
+    bands[i * 4] = Math.log1p(40 * meanBetween(f.low, f.hop, t0, t1));
+    bands[i * 4 + 1] = Math.log1p(40 * meanBetween(f.mid, f.hop, t0, t1));
+    bands[i * 4 + 2] = Math.log1p(40 * meanBetween(f.high, f.hop, t0, t1));
+    bands[i * 4 + 3] = Math.log1p(40 * meanBetween(f.tonal, f.hop, t0, t1));
+    const c0 = Math.max(0, Math.min(chromaFrames - 1, Math.floor((t0 + 0.04) / f.chromaHop)));
     const c1 = Math.max(c0 + 1, Math.min(chromaFrames, Math.ceil(t1 / f.chromaHop)));
     let norm = 1e-9;
     for (let pc = 0; pc < 12; pc++) {
       let s = 0;
       for (let c = c0; c < c1; c++) s += f.chroma[c * 12 + pc];
-      feat[base + 4 + pc] = s;
+      chroma[i * 12 + pc] = s;
       norm += s * s;
     }
     norm = Math.sqrt(norm);
-    for (let pc = 0; pc < 12; pc++) feat[base + 4 + pc] /= norm;
+    for (let pc = 0; pc < 12; pc++) chroma[i * 12 + pc] /= norm;
   }
 
-  const score = [0, 0, 0, 0];
-  const before = new Float32Array(DIM);
-  const after = new Float32Array(DIM);
-  for (const span of [4, 16]) {
+  const total = [0, 0, 0, 0];
+  /** Add a cue as each phase's share of its total, so cues with different units can be summed. */
+  const vote = (cue: number[], weight: number) => {
+    const sum = cue[0] + cue[1] + cue[2] + cue[3];
+    if (sum > 0) for (let p = 0; p < 4; p++) total[p] += (weight * cue[p]) / sum;
+  };
+
+  // How different the harmony is across each beat line, over one, two, four and sixteen beats.
+  const before = new Float32Array(12);
+  const after = new Float32Array(12);
+  for (const [span, weight] of [
+    [1, 1],
+    [2, 1],
+    [4, 1],
+    [16, 0.5],
+  ]) {
+    const cue = [0, 0, 0, 0];
     for (let b = span; b + span <= n; b++) {
       before.fill(0);
       after.fill(0);
       for (let j = 0; j < span; j++) {
-        for (let d = 0; d < DIM; d++) {
-          before[d] += feat[(b - 1 - j) * DIM + d];
-          after[d] += feat[(b + j) * DIM + d];
+        for (let pc = 0; pc < 12; pc++) {
+          before[pc] += chroma[(b - 1 - j) * 12 + pc];
+          after[pc] += chroma[(b + j) * 12 + pc];
         }
       }
-      let dist = 0;
-      for (let d = 0; d < DIM; d++) dist += Math.abs(after[d] - before[d]) / span;
-      score[b % 4] += dist * (span === 16 ? 1.5 : 1);
+      let dot = 0;
+      let nb = 1e-9;
+      let na = 1e-9;
+      for (let pc = 0; pc < 12; pc++) {
+        dot += before[pc] * after[pc];
+        nb += before[pc] * before[pc];
+        na += after[pc] * after[pc];
+      }
+      cue[b % 4] += Math.max(0, 1 - dot / Math.sqrt(nb * na));
     }
+    vote(cue, weight);
   }
-  // Tie-breaker: kicks and bass notes favour beats one and three.
+
+  // Layers coming and going: the jump in band levels across each beat line.
+  for (const [span, weight] of [
+    [4, 0.35],
+    [16, 0.5],
+  ]) {
+    const cue = [0, 0, 0, 0];
+    for (let b = span; b + span <= n; b++) {
+      let dist = 0;
+      for (let d = 0; d < 4; d++) {
+        let was = 0;
+        let is = 0;
+        for (let j = 0; j < span; j++) {
+          was += bands[(b - 1 - j) * 4 + d];
+          is += bands[(b + j) * 4 + d];
+        }
+        dist += Math.abs(is - was) / span;
+      }
+      cue[b % 4] += dist;
+    }
+    vote(cue, weight);
+  }
+
+  // Drums: claps and snares mark two and four, kicks favour one and three.
+  const clap = [0, 0, 0, 0];
   const kick = [0, 0, 0, 0];
   for (let i = 0; i < n; i++) {
-    kick[i % 4] += f.lowFlux[Math.min(f.lowFlux.length - 1, Math.round(beats[i] / f.hop))];
+    const t = beats[i];
+    clap[i % 4] += meanBetween(f.mid, f.hop, t, t + 0.09) + meanBetween(f.high, f.hop, t, t + 0.09);
+    kick[i % 4] += meanBetween(f.low, f.hop, t, t + 0.07);
   }
-  const kickTotal = kick[0] + kick[1] + kick[2] + kick[3] || 1;
-  const scoreTotal = score[0] + score[1] + score[2] + score[3] || 1;
+  vote([clap[1] + clap[3], clap[0] + clap[2], clap[1] + clap[3], clap[0] + clap[2]], 0.6);
+  vote([kick[0] + kick[2], kick[1] + kick[3], kick[0] + kick[2], kick[1] + kick[3]], 0.25);
+
   let best = 0;
-  let bestValue = -Infinity;
-  for (let p = 0; p < 4; p++) {
-    const v = score[p] / scoreTotal + (0.25 * (kick[p] + kick[(p + 2) % 4])) / kickTotal;
-    if (v > bestValue) {
-      bestValue = v;
-      best = p;
-    }
-  }
+  for (let p = 1; p < 4; p++) if (total[p] > total[best]) best = p;
   return best;
 }
 

@@ -1,0 +1,231 @@
+/**
+ * Deciding which search result is the song someone meant.
+ *
+ * A music search for "Losing It - Fisher" also returns covers, karaoke tracks,
+ * sped-up copies and remixes. Playing the wrong one is worse than playing none,
+ * so each result is scored on title, artist and version, and the caller is told
+ * how sure the match is.
+ */
+
+export interface Wanted {
+  title: string;
+  /** Empty when unknown. */
+  artist: string;
+  /** Everything that was written about the song. */
+  text: string;
+  seconds?: number;
+  isrc?: string;
+}
+
+export interface Candidate {
+  title: string;
+  artist: string;
+  seconds?: number;
+  isrc?: string;
+  /** False when the service has the song but no audio clip for it. */
+  playable: boolean;
+}
+
+export interface Match<C> {
+  candidate: C;
+  /** 0–1. */
+  confidence: number;
+}
+
+/** At or above this the match is right nearly every time. */
+export const SURE = 0.78;
+/** Below this it is more likely a different song. */
+export const POSSIBLE = 0.5;
+
+/** Lower-case and unaccented, in any alphabet, with punctuation turned into spaces. */
+function words(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/\$/g, 's')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’`´]/g, '')
+    .replace(/&/g, ' and ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean);
+}
+
+// The same recording under a different label.
+const SAME_RECORDING = /^(original|extended|radio|club|album|single|main|full|mix|edit|version|remaster|remastered|explicit|clean|deluxe|bonus|track|digital|mono|stereo|official|audio|video|music|lyric|lyrics|visualizer|hd|hq|(19|20)\d\d)$/;
+const REMIX = /\b(remix|rmx|rework|bootleg|flip|vip|mashup|dub|re-?edit|refix)\b/i;
+const REMIX_WORD = /^(remix|rmx|rework|bootleg|flip|mashup|refix|by)$/;
+// A different performance, or a copy with the sound altered.
+const ALTERED =
+  /\b(live|acoustic|instrumental|karaoke|a ?cappella|acapella|sped ?up|speed ?up|slowed|reverb|nightcore|8d|cover|tribute|made famous|in the style of|originally performed|orchestral|piano version|lo-?fi|workout|ringtone|lullaby|demo)\b/i;
+const CREDIT = /\b(?:feat|ft|featuring)\b\.?\s*.*$/i;
+
+/** Tracklists end each line with the record label in square brackets, which no music service has in a title. */
+function withoutLabel(title: string): string {
+  return title.replace(/\s*\[([^\]]*)\]\s*$/, (whole, inner: string) => (REMIX.test(inner) || ALTERED.test(inner) || /\b(mix|edit|version|feat|ft|remaster(ed)?)\b/i.test(inner) ? whole : ''));
+}
+
+interface Reading {
+  /** The song's name without brackets or version. */
+  base: string[];
+  /** The name with a " - …" ending kept, which is sometimes part of it. */
+  long: string[];
+  /** Words that name a version: the remixer, "live", and so on. */
+  version: string[];
+  remix: boolean;
+  altered: boolean;
+}
+
+function read(title: string): Reading {
+  const inBrackets: string[] = [];
+  let rest = withoutLabel(title).replace(/[([{]([^)\]}]*)[)\]}]/g, (_whole, inner: string) => {
+    inBrackets.push(inner);
+    return ' ';
+  });
+  const long = words(rest.replace(CREDIT, ' '));
+  const dash = /\s[-–—]\s(.*)$/.exec(rest);
+  if (dash) {
+    inBrackets.push(dash[1]);
+    rest = rest.slice(0, dash.index);
+  }
+  const notes = inBrackets.map((n) => n.replace(CREDIT, ' ')).join(' ');
+  // "(It Goes Like) Nanana": brackets at the front belong to the name.
+  const base = words(rest.replace(CREDIT, ' '));
+  return {
+    base: base.length ? base : words(title),
+    long: long.length ? long : words(title),
+    // Who remixed it matters; that it is called a remix is recorded separately.
+    version: words(notes).filter((w) => !SAME_RECORDING.test(w) && !REMIX_WORD.test(w)),
+    remix: REMIX.test(notes),
+    altered: ALTERED.test(notes),
+  };
+}
+
+/** Similarity of two strings by the letter pairs they share, which forgives small typos. */
+function letterPairs(a: string, b: string): number {
+  if (a === b) return 1;
+  if (a.length < 2 || b.length < 2) return 0;
+  const seen = new Map<string, number>();
+  for (let i = 0; i + 2 <= a.length; i++) {
+    const p = a.slice(i, i + 2);
+    seen.set(p, (seen.get(p) ?? 0) + 1);
+  }
+  let shared = 0;
+  for (let i = 0; i + 2 <= b.length; i++) {
+    const p = b.slice(i, i + 2);
+    const n = seen.get(p) ?? 0;
+    if (n > 0) {
+      shared++;
+      seen.set(p, n - 1);
+    }
+  }
+  return (2 * shared) / (a.length + b.length - 2);
+}
+
+function similar(a: string[], b: string[]): number {
+  if (!a.length || !b.length) return 0;
+  const setB = new Set(b);
+  let shared = 0;
+  for (const w of new Set(a)) if (setB.has(w)) shared++;
+  const byWord = (2 * shared) / (new Set(a).size + setB.size);
+  // Steep on purpose: "Glue" and "Blue" share most of their letters and are different songs.
+  return Math.max(byWord, 0.95 * Math.pow(letterPairs(a.join(''), b.join('')), 1.5));
+}
+
+/** The names in an artist credit: "Disclosure feat. Sam Smith & Nile Rodgers" is three. */
+function people(credit: string): string[][] {
+  return credit
+    .split(/\s*(?:,|;|&|\/|\band\b|\bfeat\b\.?|\bft\b\.?|\bfeaturing\b|\bwith\b|\bvs\b\.?|\bx\b|\+)\s*/i)
+    .map(words)
+    .filter((w) => w.length > 0);
+}
+
+function sameArtist(want: string, have: string): number {
+  const whole = similar(words(want), words(have));
+  let best = whole;
+  // Any one name in common is enough: services disagree about who is credited.
+  for (const w of people(want)) for (const h of people(have)) best = Math.max(best, similar(w, h));
+  return best < 0.45 ? 0 : best;
+}
+
+function nameScore(want: Reading, have: Reading): number {
+  return Math.max(similar(want.base, have.base), similar(want.long, have.long), 0.97 * similar(want.long, have.base), 0.97 * similar(want.base, have.long));
+}
+
+/** Title and artist together. A shared artist cannot make up for a title that does not fit. */
+function together(title: number, artist: number): number {
+  const both = 0.6 * title + 0.4 * artist;
+  return title < 0.5 ? Math.min(both, 0.45) : both;
+}
+
+function score(want: Wanted, have: Candidate): number {
+  if (want.isrc && have.isrc && want.isrc.toUpperCase() === have.isrc.replace(/-/g, '').toUpperCase()) return 1;
+  const title = read(have.title);
+  let wanted = read(want.title);
+  let value: number;
+  if (want.artist) {
+    value = together(nameScore(wanted, title), sameArtist(want.artist, have.artist));
+    // "Song - Artist" is written about as often as the other way round.
+    const swapped = read(want.artist);
+    const other = together(nameScore(swapped, title), sameArtist(want.title, have.artist)) - 0.02;
+    if (other > value) {
+      value = other;
+      wanted = { ...swapped, version: [...swapped.version, ...wanted.version], remix: swapped.remix || wanted.remix, altered: swapped.altered || wanted.altered };
+    }
+    // The right name by somebody else entirely is a cover or another song.
+    if (sameArtist(want.artist, have.artist) === 0 && sameArtist(want.title, have.artist) === 0) value = Math.min(value, 0.45);
+  } else {
+    // No separator to go by: the words may be the title alone, or the title and artist in any order.
+    const all = read(want.text || want.title);
+    wanted = all;
+    const pool = new Set(all.base);
+    const inTitle = title.base.filter((w) => pool.has(w)).length / Math.max(1, title.base.length);
+    const left = all.base.filter((w) => !title.base.includes(w));
+    const by = words(have.artist);
+    const explained = left.length ? left.filter((w) => by.includes(w)).length / left.length : 1;
+    value = 0.6 * Math.max(inTitle * explained, left.length ? 0 : inTitle, 0.95 * letterPairs(all.base.join(''), title.base.join('')));
+    // Knowing only the title leaves the artist open, so such a match is never certain.
+    value += left.length ? 0.4 * explained : 0.2;
+  }
+
+  if (wanted.remix || title.remix) {
+    if (wanted.remix && title.remix) value -= 0.35 * (1 - similar(wanted.version, title.version));
+    else value -= 0.3;
+  }
+  if (title.altered && !wanted.altered) value -= 0.4;
+  if (wanted.altered && !title.altered) value -= 0.15;
+  if (ALTERED.test(have.artist) || /karaoke|tribute/i.test(`${have.artist} ${have.title}`)) value -= wanted.altered ? 0 : 0.3;
+  if (want.seconds && have.seconds) {
+    const gap = Math.abs(want.seconds - have.seconds);
+    value += gap <= 3 ? 0.06 : gap > 45 ? -0.06 : 0;
+  }
+  return value;
+}
+
+/** Rank search results against what was asked for, best first. Results that are clearly something else are left out. */
+export function rankMatches<C extends Candidate>(want: Wanted, results: C[]): Match<C>[] {
+  return results
+    .map((candidate, i) => {
+      const raw = score(want, candidate);
+      // Services list the best-known recording first, which settles ties.
+      const confidence = Math.max(0, Math.min(1, raw - Math.min(0.05, i * 0.005)));
+      return { candidate, confidence };
+    })
+    .filter((m) => m.confidence >= POSSIBLE)
+    .sort((x, y) => Number(y.candidate.playable) - Number(x.candidate.playable) || y.confidence - x.confidence);
+}
+
+/** What to type into a music search box for this song. */
+export function searchText(want: Wanted): string {
+  const title = withoutLabel(want.title || want.text);
+  // Upload notes and "feat." credits only make a search miss.
+  const clean = title
+    .replace(/[([{][^)\]}]*\b(official|video|audio|lyrics?|visuali[sz]er|hd|hq|4k|premiere|out now|free download|explicit|clean)\b[^)\]}]*[)\]}]/gi, ' ')
+    .replace(/[([{]\s*(?:feat|ft|featuring)\b[^)\]}]*[)\]}]/gi, ' ')
+    .replace(CREDIT, ' ')
+    .replace(/[[\](){}]/g, ' ');
+  // Tracklists tell artists of the same name apart by country: "FISHER (OZ)".
+  const by = people(want.artist)[0]?.length ? want.artist.replace(CREDIT, ' ').replace(/\s*\([A-Z]{2,3}\)/g, '').split(/\s*[,;]\s*/)[0] : '';
+  return `${by} ${clean}`.replace(/\s{2,}/g, ' ').trim().slice(0, 120);
+}
