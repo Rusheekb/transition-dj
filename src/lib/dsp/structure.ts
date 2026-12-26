@@ -38,9 +38,9 @@ function percentile(values: ArrayLike<number>, q: number): number {
  *  - the clap or snare falls on two and four, never on the one;
  *  - the kick is at least as strong on one and three.
  */
-export function findDownbeatPhase(f: FrameFeatures, beats: Float32Array): number {
+export function findDownbeat(f: FrameFeatures, beats: Float32Array): { phase: number; confidence: number } {
   const n = beats.length - 1;
-  if (n < 16) return 0;
+  if (n < 16) return { phase: 0, confidence: 0 };
 
   // Per beat: a unit-length chroma vector, and the band levels on a log scale.
   const chroma = new Float32Array(n * 12);
@@ -140,7 +140,8 @@ export function findDownbeatPhase(f: FrameFeatures, beats: Float32Array): number
 
   let best = 0;
   for (let p = 1; p < 4; p++) if (total[p] > total[best]) best = p;
-  return best;
+  const runnerUp = Math.max(...total.filter((_, p) => p !== best));
+  return { phase: best, confidence: Math.min(1, (total[best] - runnerUp) / (total[best] || 1) / 0.35) };
 }
 
 /** Group beats into bars, describe each bar, and find sections and phrase lines. */

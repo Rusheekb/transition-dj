@@ -19,6 +19,8 @@ export interface SongNumbers {
   key: MusicalKey;
   /** 1–10. */
   energy: number;
+  /** How far the key can be relied on, 0–1. Left out: fully. */
+  keyTrust?: number;
 }
 
 export type FitGrade = 'great' | 'good' | 'tricky' | 'hard';
@@ -35,6 +37,8 @@ export interface PairFit {
   /** False when the tempos are too far apart to overlap the beats. */
   beatMatch: boolean;
   relation: KeyRelation;
+  /** How far the keys can be relied on, 0–1: that of the less certain song. */
+  keyTrust: number;
   /** Incoming energy minus outgoing. */
   energyDelta: number;
   /** One line saying what helps or hurts this pair. */
@@ -42,6 +46,11 @@ export interface PairFit {
 }
 
 export const GRADE_NAME: Record<FitGrade, string> = { great: 'Great fit', good: 'Good fit', tricky: 'Tricky', hard: 'Hard to mix' };
+
+/** From here on a key is taken at its word. */
+export const KEY_SURE = 0.7;
+/** What a pair scores for harmony when nobody knows: a little better than two random keys would. */
+const UNKNOWN_KEY_SCORE = 0.6;
 
 /** Beyond this the incoming song has to be stretched so far that it sounds wrong. */
 export const MAX_STRETCH_PERCENT = 10;
@@ -62,7 +71,10 @@ export function pairFit(a: SongNumbers, b: SongNumbers, keyLock = true): PairFit
   const beatMatch = Math.abs(tempoPercent) <= MAX_STRETCH_PERCENT;
   const sounding = effectiveKey(b.key, beatMatch ? rate : 1, keyLock);
   const relation = keyRelation(a.key, sounding.key);
-  const keyScore = relation.score * (1 - 0.6 * Math.min(1, Math.abs(sounding.detune) / 0.5));
+  const heard = relation.score * (1 - 0.6 * Math.min(1, Math.abs(sounding.detune) / 0.5));
+  // A key taken from half a minute of sound is wrong about as often as not, so a doubtful one may neither make nor break a pair.
+  const keyTrust = clamp(Math.min(a.keyTrust ?? 1, b.keyTrust ?? 1));
+  const keyScore = keyTrust * heard + (1 - keyTrust) * UNKNOWN_KEY_SCORE;
   const tempoScore = tempoScoreFor(tempoPercent) * (metric === 'same' ? 1 : 0.86);
   const energyDelta = b.energy - a.energy;
   // A step or two either way is normal; a set only stumbles on a big jump, and a big drop is worse than a big lift.
@@ -71,7 +83,7 @@ export function pairFit(a: SongNumbers, b: SongNumbers, keyLock = true): PairFit
   let score = 100 * (0.42 * tempoScore + 0.38 * keyScore + 0.2 * energyScore);
   // One impossible ingredient cannot be averaged away by the others.
   if (!beatMatch) score = Math.min(score, 45);
-  else if (keyScore < 0.2) score = Math.min(score, 62);
+  else if (heard < 0.2 && keyTrust >= KEY_SURE) score = Math.min(score, 62);
   score = Math.round(clamp(score, 0, 100));
 
   const tempoText = !beatMatch
@@ -90,6 +102,7 @@ export function pairFit(a: SongNumbers, b: SongNumbers, keyLock = true): PairFit
     metric,
     beatMatch,
     relation,
+    keyTrust,
     energyDelta,
     summary: `${camelotLabel(a.key)} → ${camelotLabel(sounding.key)} ${relation.label.toLowerCase()} · ${tempoText} · ${energyText}`,
   };

@@ -48,7 +48,7 @@ function desk(songs: [name: string, bpm: number, key: string][], { auto = false,
       readied.push(...pairs.map(([a, b]) => title(a) + title(b)));
     },
   };
-  const finder = { subscribers: new Set<() => void>(), busy, phases: new Map<string, 'ready' | 'loading' | 'stuck'>() };
+  const finder = { subscribers: new Set<() => void>(), busy, phases: new Map<string, 'ready' | 'loading' | 'stuck'>(), certain: new Map<string, number>() };
   let clock = 0;
   const run = new Run({
     store,
@@ -60,6 +60,8 @@ function desk(songs: [name: string, bpm: number, key: string][], { auto = false,
         finder.subscribers.add(l);
         return () => finder.subscribers.delete(l);
       },
+      ready: (id) => ({ side: { analysis: { barConfidence: finder.certain.get(id) ?? 0.5 } } }) as never,
+      fix: (id, change) => store.learn((ws) => patchSong(ws, id, { fix: { ...ws.songs[id].fix, shift: (change.shift ?? 0) % 4 } })),
     },
     now: () => clock,
   });
@@ -279,6 +281,33 @@ describe('trying other songs in a place', () => {
     d.press('keep');
     expect(d.order()).toBe('ACBDE');
     expect(d.crate()).toBe('');
+  });
+});
+
+describe('when the beats do not line up', () => {
+  const shifts = (d: ReturnType<typeof desk>) => ['A', 'B', 'C'].map((n) => d.store.get().songs[d.id(n)].fix?.shift ?? 0);
+
+  it('moves the less certain song, and goes on with the same one', () => {
+    const d = desk(FIVE);
+    d.finder.certain.set(d.id('A'), 0.2);
+    d.run.start();
+    expect(d.run.shiftBeats()).toBe(d.id('A'));
+    d.finder.certain.set(d.id('A'), 0.9);
+    d.run.shiftBeats();
+    expect(shifts(d)).toEqual([2, 0, 0]);
+    expect(d.played).toEqual(['AB', 'AB']);
+    expect(d.run.get().said.text).toBe('Moved A by one beat.');
+  });
+
+  it('leaves a song alone that already goes well with another', () => {
+    const d = desk(FIVE);
+    d.finder.certain.set(d.id('B'), 0.1);
+    d.run.start();
+    d.run.play();
+    d.press('keep');
+    d.run.shiftBeats();
+    expect(d.at()).toBe('BC');
+    expect(shifts(d)).toEqual([0, 0, 1]);
   });
 });
 

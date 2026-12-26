@@ -14,6 +14,7 @@ import {
   setAside,
   setAuto,
   setOrder,
+  splitPair,
   type PairNote,
   type Workspace,
 } from './model';
@@ -58,7 +59,7 @@ export interface RunState {
 
 export interface RunDeps {
   store: SetStore;
-  finder: Pick<Finder, 'phase' | 'progress' | 'subscribe'>;
+  finder: Pick<Finder, 'phase' | 'progress' | 'subscribe' | 'ready' | 'fix'>;
   player: Pick<Player, 'playPair' | 'stop' | 'get' | 'anticipate' | 'onFinished' | 'isOn'>;
   now?: () => number;
 }
@@ -97,6 +98,8 @@ export class Run {
   /** Which way things go by themselves: on through the set, or on through the alternatives. */
   private heading: 'on' | 'other' = 'on';
   private stops: (() => void)[] = [];
+  /** The song whose bar lines are being moved, and where, so that pressing again goes on with the same one. */
+  private shifting: { from: string; to: string; id: string } | null = null;
 
   constructor(private deps: RunDeps) {
     const ws = deps.store.get();
@@ -504,6 +507,30 @@ export class Run {
     const spot = ((this.note(at.from, at.to)?.spot ?? 0) + 1) % spots;
     this.deps.store.act('Tried another spot', (ws) => notePair(ws, at.from, at.to, { spot: spot || undefined }), this.mark());
     this.play();
+  }
+
+  /**
+   * The beats do not line up: one of the two has its bar lines in the wrong
+   * place. Moves those of the less certain song on by a beat and plays again.
+   * Returns that song's id.
+   */
+  shiftBeats(): string | null {
+    const { at } = this.state;
+    if (!at) return null;
+    const { from, to } = at;
+    if (this.shifting?.from !== from || this.shifting.to !== to) {
+      // A song that already goes well with another has its bar lines where they belong.
+      const { pairs } = this.deps.store.get();
+      const proven = (id: string) => Object.entries(pairs).filter(([key, note]) => note.verdict === 'works' && key !== pairKey(from, to) && splitPair(key).includes(id)).length;
+      const certain = (id: string) => this.deps.finder.ready(id)?.side.analysis.barConfidence ?? 0;
+      const by = proven(from) - proven(to) || certain(from) - certain(to);
+      this.shifting = { from, to, id: by < 0 ? from : to };
+    }
+    const { id } = this.shifting;
+    this.deps.finder.fix(id, { shift: (this.deps.store.get().songs[id]?.fix?.shift ?? 0) + 1 });
+    this.say(`Moved ${this.name(id)} by one beat.`);
+    this.play(this.deps.player.get().length);
+    return id;
   }
 
   /** Choosing never starts sound. What is already playing starts again with the change. */

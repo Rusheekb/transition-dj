@@ -2,9 +2,11 @@ import type { MusicalKey } from '../camelot';
 import type { FrameFeatures, KeyEstimate } from '../types';
 
 // Tone profiles: how much each scale degree tends to sound in a piece in that key.
-// These are the dance-music-tuned profiles published by Ibrahim Sha'ath for KeyFinder.
-const MAJOR = [6.6, 2.0, 3.5, 2.3, 4.6, 4.0, 2.5, 5.2, 2.4, 3.7, 2.3, 3.4];
-const MINOR = [6.5, 2.7, 3.5, 5.4, 2.6, 3.5, 2.5, 5.2, 4.0, 2.7, 4.3, 3.2];
+// These were measured on electronic dance music by Ángel Faraldo ("bgate"), who left
+// out the degrees that only noise puts there. On short clips they name the exact key
+// more often than the KeyFinder profiles used here before.
+const MAJOR = [1, 0, 0.42, 0, 0.53, 0.37, 0, 0.77, 0, 0.38, 0.21, 0.3];
+const MINOR = [1, 0, 0.36, 0.39, 0, 0.38, 0, 0.74, 0.27, 0, 0.42, 0.23];
 
 function correlation(a: number[], b: number[]): number {
   let ma = 0;

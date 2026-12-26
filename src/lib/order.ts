@@ -15,7 +15,7 @@ export const ARC_NAME: Record<ArcId, string> = {
   build: 'Build up',
   peak: 'Build, peak, release',
   waves: 'Waves',
-  steady: 'Hold steady',
+  steady: 'Keep it level',
   'wind-down': 'Wind down',
 };
 
@@ -25,13 +25,14 @@ export function arcTarget(arc: ArcId, x: number): number {
     case 'build':
       return 0.1 + 0.9 * x;
     case 'peak':
-      // Climbs to a peak three quarters of the way through, then lets go.
-      return x < 0.75 ? 0.1 + 0.9 * Math.sin(((x / 0.75) * Math.PI) / 2) : 1 - 0.55 * ((x - 0.75) / 0.25);
+      // Climbs to a peak in the last quarter, then eases off a little. Sets that people
+      // have played end well above where they started.
+      return x < 0.8 ? 0.1 + 0.9 * Math.sin(((x / 0.8) * Math.PI) / 2) : 1 - 0.3 * ((x - 0.8) / 0.2);
     case 'waves':
       // Three swells on a rising floor.
       return 0.2 + 0.4 * x + 0.35 * (0.5 - 0.5 * Math.cos(x * 6 * Math.PI));
     case 'steady':
-      return 0.5;
+      return 0.5; // no shape at all: `orderSet` keeps the steps between songs small instead
     case 'wind-down':
       return 1 - 0.9 * x;
   }
@@ -122,6 +123,12 @@ export function orderSet(input: OrderInput): OrderResult {
   if (input.group) {
     for (let i = 0; i < n; i++)
       for (let j = 0; j < n; j++) if (i !== j && input.group[i] && input.group[i] === input.group[j]) costs[i * n + j] += 0.5;
+  }
+
+  if (arc === 'steady') {
+    // A flat target cannot tell one order from another, whatever the songs. What makes a set level is small steps.
+    for (let i = 0; i < n; i++)
+      for (let j = 0; j < n; j++) if (i !== j) costs[i * n + j] += 0.12 * Math.max(0, Math.abs(input.energy[j] - input.energy[i]) - 1);
   }
 
   // Energy relative to this pile of songs: the arc spans whatever range they have.

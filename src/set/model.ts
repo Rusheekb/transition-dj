@@ -1,3 +1,4 @@
+import type { Correction } from '../audio/shelf';
 import type { MusicalKey } from '../lib/camelot';
 import type { IntakeSong, ParsedLink } from '../lib/intake';
 import { plainWords } from '../lib/links';
@@ -39,11 +40,15 @@ export interface SetSong {
   energy?: number;
   /** Who says so: measured from the sound, or published by someone else. */
   numbers?: 'measured' | 'published';
+  /** How far the key can be relied on, 0–1. */
+  keyTrust?: number;
+  /** What the person put right by hand. */
+  fix?: Correction;
   /** The match may be another song or version, so a person should look. */
   check?: boolean;
   problem?: SongProblem;
   /** What was pasted, for finding the song again. */
-  asked: { text: string; title: string; artist: string; link?: ParsedLink; seconds?: number; isrc?: string };
+  asked: { text: string; title: string; artist: string; link?: ParsedLink; seconds?: number; isrc?: string; bpm?: number; key?: MusicalKey };
 }
 
 export type Verdict = 'works' | 'maybe' | 'no';
@@ -164,7 +169,7 @@ export function fromIntake(song: IntakeSong): NewSong {
     key: song.key,
     energy: song.energy,
     numbers: numbers ? 'published' : undefined,
-    asked: { text: song.text, title: song.title, artist: song.artist, link: song.link, seconds: song.seconds, isrc: song.isrc },
+    asked: { text: song.text, title: song.title, artist: song.artist, link: song.link, seconds: song.seconds, isrc: song.isrc, bpm: song.bpm, key: song.key },
   };
 }
 
@@ -421,7 +426,7 @@ export function changeRecording(ws: Workspace, id: string, found: FoundSong): Wo
     if (!splitPair(key).includes(id)) pairs[key] = note;
     else if (note.note) pairs[key] = { note: note.note };
   }
-  const next: SetSong = { ...song, ...fromFound(found), check: undefined, problem: found.playable ? undefined : 'no-clip', bpm: undefined, key: undefined, energy: undefined, numbers: undefined };
+  const next: SetSong = { ...song, ...fromFound(found), check: undefined, problem: found.playable ? undefined : 'no-clip', bpm: undefined, key: undefined, energy: undefined, numbers: undefined, keyTrust: undefined, fix: undefined };
   return { ...ws, pairs, songs: { ...ws.songs, [id]: next } };
 }
 
@@ -439,6 +444,9 @@ export function attachFile(ws: Workspace, id: string, file: { id: string; title:
     key: file.key,
     energy: file.energy,
     numbers: 'measured',
+    // The clip started somewhere else in the song, so what was put right about its bars says nothing about the file.
+    keyTrust: undefined,
+    fix: song.fix?.key ? { key: song.fix.key } : undefined,
     check: undefined,
     problem: undefined,
   };
@@ -482,6 +490,16 @@ function readAudio(v: unknown): SongAudio | null {
   return a.kind === 'file' || a.kind === 'demo' ? { kind: a.kind, id: a.id } : null;
 }
 
+function readFix(v: unknown): Correction | undefined {
+  const f = v as Correction | null;
+  if (!f || typeof f !== 'object') return undefined;
+  const fix: Correction = {};
+  if (f.count === 0.5 || f.count === 2) fix.count = f.count;
+  if (f.shift === 1 || f.shift === 2 || f.shift === 3) fix.shift = f.shift;
+  if (isKey(f.key)) fix.key = { pc: f.key.pc, mode: f.key.mode };
+  return Object.keys(fix).length ? fix : undefined;
+}
+
 function readSong(v: unknown, id: string): SetSong | null {
   const s = v as Partial<SetSong> | null;
   if (!s || typeof s !== 'object') return null;
@@ -500,6 +518,8 @@ function readSong(v: unknown, id: string): SetSong | null {
     key: isKey(s.key) ? { pc: s.key.pc, mode: s.key.mode } : undefined,
     energy: isNumber(s.energy, 1, 10) ? s.energy : undefined,
     numbers: s.numbers === 'measured' || s.numbers === 'published' ? s.numbers : undefined,
+    keyTrust: isNumber(s.keyTrust, 0, 1) ? s.keyTrust : undefined,
+    fix: readFix(s.fix),
     check: s.check === true || undefined,
     problem: s.problem && PROBLEMS.has(s.problem) ? s.problem : undefined,
     asked: {
@@ -509,6 +529,8 @@ function readSong(v: unknown, id: string): SetSong | null {
       link: link && typeof link === 'object' && isText(link.service) && isText(link.id) && webAddress(link.url) ? link : undefined,
       seconds: isNumber(asked.seconds, 1, 36000) ? asked.seconds : undefined,
       isrc: isText(asked.isrc) ? asked.isrc : undefined,
+      bpm: isNumber(asked.bpm, 30, 260) ? asked.bpm : undefined,
+      key: isKey(asked.key) ? { pc: asked.key.pc, mode: asked.key.mode } : undefined,
     },
   };
   return song.title || song.asked.text || song.asked.link || song.audio ? song : null;

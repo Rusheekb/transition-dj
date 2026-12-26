@@ -13,7 +13,7 @@ import { changeOvers, currentSet, pairKey, type SetSong, type Workspace } from '
 /** Tempo, key and energy, or null until they are known. */
 export function numbersOf(song: SetSong | undefined): SongNumbers | null {
   if (!song || song.bpm === undefined || !song.key) return null;
-  return { bpm: song.bpm, key: song.key, energy: song.energy ?? 5 };
+  return { bpm: song.bpm, key: song.key, energy: song.energy ?? 5, keyTrust: song.keyTrust };
 }
 
 /** How one song goes into another by the numbers alone, or null until both are known. */

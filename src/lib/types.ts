@@ -60,6 +60,8 @@ export interface AnalysisOptions {
 
 export interface TrackAnalysis {
   duration: number;
+  /** 0–1: how far the chosen first beat of the bar stands clear of the other three. */
+  barConfidence: number;
   bpm: number;
   /** True when one fixed tempo fits the whole track (most electronic music). */
   steadyTempo: boolean;

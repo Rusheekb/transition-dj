@@ -1,8 +1,9 @@
+import type { MusicalKey } from '../lib/camelot';
 import { analyzeFeatures } from '../lib/dsp/analyze';
 import type { TrackPayload } from '../lib/library';
 import { phraseOffset, type PairSide } from '../lib/pair';
 import { fetchPreview } from '../lib/sources/apple';
-import type { AnalysisOptions, FrameFeatures, WaveformData } from '../lib/types';
+import type { AnalysisOptions, FrameFeatures, TrackAnalysis, WaveformData } from '../lib/types';
 import { analysisClient } from './analysisClient';
 import { AudioCache } from './audioCache';
 import { bufferFromMono, decodeFile, monoMix } from './engine';
@@ -163,11 +164,39 @@ export class Shelf {
   }
 }
 
+/** Read a song's measurements again with other options. The key stays what it was decided to be. */
+function reread(song: ReadySong, options: AnalysisOptions): ReadySong {
+  const analysis: TrackAnalysis = { ...analyzeFeatures(song.features, options), key: song.side.analysis.key };
+  return { ...song, side: { ...song.side, analysis, phrase: song.side.clip ? phraseOffset(song.features, analysis) : 0 } };
+}
+
 /** Count a clip at half or double time, for a partner whose tempo is an octave away. */
 export function recount(song: ReadySong, multiplier: 0.5 | 1 | 2): ReadySong {
   const current = song.side.analysis.options;
   const combined = current.tempoMultiplier * multiplier;
   if (multiplier === 1 || (combined !== 0.5 && combined !== 1 && combined !== 2)) return song;
-  const analysis = analyzeFeatures(song.features, { ...current, tempoMultiplier: combined });
-  return { ...song, side: { ...song.side, analysis, phrase: song.side.clip ? phraseOffset(song.features, analysis) : 0 } };
+  return reread(song, { ...current, tempoMultiplier: combined });
+}
+
+export interface Correction {
+  /** Count it at half or double speed. */
+  count?: 0.5 | 2;
+  /** Move the bar lines later by this many beats. */
+  shift?: number;
+  key?: MusicalKey;
+}
+
+/** A song with what a person knows better put right. The song handed in is left as it was. */
+export function correct(song: ReadySong, { count, shift = 0, key }: Correction): ReadySong {
+  let out = song;
+  if (count || shift % 4) {
+    const { options } = song.side.analysis;
+    const tempoMultiplier = ([0.5, 1, 2] as const).find((m) => m === options.tempoMultiplier * (count ?? 1)) ?? options.tempoMultiplier;
+    out = reread(song, { ...options, tempoMultiplier, downbeatShift: options.downbeatShift + shift });
+  }
+  if (key && (key.pc !== out.side.analysis.key.pc || key.mode !== out.side.analysis.key.mode)) {
+    const { analysis } = out.side;
+    out = { ...out, side: { ...out.side, analysis: { ...analysis, key: { ...key, confidence: 1, alternative: { pc: analysis.key.pc, mode: analysis.key.mode } } } } };
+  }
+  return out;
 }

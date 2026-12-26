@@ -1,4 +1,5 @@
-import type { AudioRef, ReadySong, Shelf } from '../audio/shelf';
+import { correct, type AudioRef, type Correction, type ReadySong, type Shelf } from '../audio/shelf';
+import type { MusicalKey } from '../lib/camelot';
 import type { LibraryTrack } from '../lib/library';
 import { matchSongs, type SongIndex } from '../lib/links';
 import { SURE, rankMatches } from '../lib/match';
@@ -60,6 +61,24 @@ const PACE_SECONDS = 4.5;
 const RETRY_AFTER_MS = 45_000;
 
 const refKeyOf = (audio: SongAudio): string => `${audio.kind}:${audio.id}`;
+const sameKey = (a: MusicalKey | undefined, b: MusicalKey): boolean => a?.pc === b.pc && a?.mode === b.mode;
+
+/**
+ * Which key to believe. What a person says or brought along in their own list
+ * wins. Half a minute of sound and a published table are each wrong about as
+ * often as not, so they only count for much when they agree.
+ */
+export function decideKey(song: SetSong, heard: MusicalKey & { confidence: number }): { key: MusicalKey; trust: number } {
+  const own = song.fix?.key ?? song.asked.key;
+  if (own) return { key: own, trust: 1 };
+  const key: MusicalKey = { pc: heard.pc, mode: heard.mode };
+  const published = song.numbers === 'published' ? song.key : undefined;
+  if (sameKey(published, key)) return { key, trust: 1 };
+  if (published) return heard.confidence < 0.5 ? { key: published, trust: 0.45 } : { key, trust: 0.55 };
+  // Decided on an earlier visit, perhaps with the table to compare with.
+  if (song.numbers === 'measured' && song.key && song.keyTrust !== undefined && (sameKey(song.key, key) || song.keyTrust <= 0.45)) return { key: song.key, trust: song.keyTrust };
+  return { key, trust: Math.min(1, 0.3 + 0.9 * heard.confidence) };
+}
 
 export class Finder {
   private phases = new Map<string, Phase>();
@@ -69,6 +88,8 @@ export class Finder {
   private found = new Map<string, FoundSong[]>();
   /** Finished measurements, for planning without waiting. */
   private measured = new Map<string, ReadySong>();
+  /** The same with what people know better put right, made when first asked for. */
+  private corrected = new Map<string, { from: ReadySong; by: string; song: ReadySong }>();
   private wanted: string[] = [];
   private finding = new Set<string>();
   private measuring = new Set<string>();
@@ -90,10 +111,17 @@ export class Finder {
 
   phase = (id: string): Phase => this.phases.get(id) ?? 'waiting';
 
-  /** A measured song, or null while it is not ready. */
+  /** A measured song, with corrections applied, or null while it is not ready. */
   ready = (id: string): ReadySong | null => {
     const song = this.deps.store.get().songs[id];
-    return song?.audio ? (this.measured.get(refKeyOf(song.audio)) ?? null) : null;
+    const plain = song?.audio && this.measured.get(refKeyOf(song.audio));
+    if (!song || !plain) return null;
+    const by = JSON.stringify([song.fix, song.key]);
+    const known = this.corrected.get(id);
+    if (known?.from === plain && known.by === by) return known.song;
+    const done = correct(plain, { ...song.fix, key: song.key });
+    this.corrected.set(id, { from: plain, by, song: done });
+    return done;
   };
 
   /** Resolves once a song can be played, or with null when it turns out that it cannot. */
@@ -189,6 +217,22 @@ export class Finder {
     store.act(label, (ws) => changeRecording(ws, id, recording));
     this.phases.delete(id);
     this.prefer([id]);
+    this.tell();
+  }
+
+  /** Put right what was measured wrongly. Undoing it is choosing again, so it is not a step of its own. */
+  fix(id: string, change: Correction): void {
+    const { store } = this.deps;
+    const song = store.get().songs[id];
+    const plain = song?.audio && this.measured.get(refKeyOf(song.audio));
+    if (!song || !plain) return;
+    const fix: Correction = { ...song.fix, ...change };
+    fix.shift = ((((fix.shift ?? 0) % 4) + 4) % 4) || undefined;
+    for (const k of Object.keys(fix) as (keyof Correction)[]) if (fix[k] === undefined) delete fix[k];
+    const { analysis } = plain.side;
+    const next: SetSong = { ...song, fix: Object.keys(fix).length ? fix : undefined, numbers: undefined };
+    const heard = decideKey(next, analysis.key);
+    store.learn((ws) => patchSong(ws, id, { fix: next.fix, bpm: Math.round(analysis.bpm * (fix.count ?? 1) * 10) / 10, key: heard.key, keyTrust: heard.trust }));
     this.tell();
   }
 
@@ -321,11 +365,14 @@ export class Finder {
       if (!now?.audio || refKeyOf(now.audio) !== key) return;
       this.measured.set(key, ready);
       const { analysis } = ready.side;
+      const heard = decideKey(now, analysis.key);
+      const count = now.fix?.count ?? 1;
       this.phases.set(id, 'ready');
       store.learn((ws) =>
         patchSong(ws, id, {
-          bpm: Math.round(analysis.bpm * 10) / 10,
-          key: { pc: analysis.key.pc, mode: analysis.key.mode },
+          bpm: Math.round(analysis.bpm * count * 10) / 10,
+          key: heard.key,
+          keyTrust: heard.trust,
           energy: analysis.energy,
           numbers: 'measured',
           problem: undefined,
@@ -397,6 +444,7 @@ export class Finder {
     if (ref) this.deps.shelf.drop(ref);
     if (song.audio) {
       this.measured.delete(refKeyOf(song.audio));
+      this.corrected.delete(song.id);
       if (song.audio.kind === 'apple') this.previews.delete(song.audio.id);
     }
   }
