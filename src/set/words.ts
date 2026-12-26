@@ -4,7 +4,8 @@ import { KEY_SURE, type PairFit } from '../lib/pair';
 import type { FileReport } from './session';
 import type { Report } from './bring';
 import type { Phase, Progress } from './finder';
-import type { SetSong } from './model';
+import { currentSet, type PairNote, type SetSong, type Verdict, type Workspace } from './model';
+import type { PlayerState } from './player';
 
 /** Everything the set page says, so that the same thing is always called by the same name. */
 
@@ -72,7 +73,10 @@ export function songTag(song: SetSong, phase: Phase, reading = false): Tag {
   if (reading) return { text: 'Reading file…', tone: 'busy' };
   if (phase === 'stuck') return { text: problemTag(song), tone: song.problem === 'busy' ? 'busy' : 'bad' };
   if (song.check) return { text: 'Right song?', tone: 'ask' };
-  if (phase === 'ready') return { text: song.audio?.kind === 'file' ? 'Your file' : song.audio?.kind === 'demo' ? 'Example' : 'Clip', tone: 'quiet' };
+  // Its sound is fetched when it is about to be heard, which is nobody's concern.
+  if (phase === 'ready' || phase === 'resting' || (phase === 'loading' && song.numbers === 'measured')) {
+    return { text: song.audio?.kind === 'file' ? 'Your file' : song.audio?.kind === 'demo' ? 'Example' : 'Clip', tone: 'quiet' };
+  }
   if (phase === 'finding') return { text: 'Finding…', tone: 'busy' };
   return { text: song.audio ? 'Loading…' : 'In line', tone: 'busy' };
 }
@@ -120,6 +124,45 @@ export function problemWords(song: SetSong): string {
 /** What to call a song before it has been found. */
 export const songName = (song: SetSong | undefined): string => song?.title || song?.asked.text || (song?.asked.link ? `${SERVICE_NAME[song.asked.link.service]} link` : 'Unknown song');
 
+/** Why the page is not sure that it has found the right song. */
+export function doubtWords(song: SetSong): string {
+  if (song.standsInFor) return `You asked for “${song.standsInFor}”. This is the version that was found.`;
+  if (!song.asked.artist) return 'There was only a title to go by, so this may be another song with the same name.';
+  return 'The name is close, but not the same.';
+}
+
+// ── Listening ───────────────────────────────────────────────────────────────
+
+export const VERDICT_WORDS: Record<Verdict, string> = { works: 'Works', maybe: 'Maybe', no: 'Doesn’t work' };
+
+/** What was said about a pair. An answer given on clips is still to be confirmed once both songs are whole. */
+export function verdictWords(note: PairNote | undefined, ownFiles: boolean): string | null {
+  if (!note?.verdict) return null;
+  return note.clips && ownFiles ? `${VERDICT_WORDS[note.verdict]}, on clips` : VERDICT_WORDS[note.verdict];
+}
+
+export type Part = 'first' | 'both' | 'second';
+
+export function nowWords(part: Part, a: string, b: string): string {
+  return part === 'both' ? 'Now: both songs together' : `Now: only “${part === 'first' ? a : b}”`;
+}
+
+/** Why nothing is heard, when that needs saying. */
+export function silenceWords(state: PlayerState, songs: Record<string, SetSong>): string | null {
+  if (state.problem === 'blocked') return 'Your browser is holding the sound back. Press Play once more.';
+  if (state.problem === 'no-sound') {
+    const song = songs[state.about[0]];
+    return song ? `No sound for “${songName(song)}”. ${problemWords(song)}` : 'There is no sound for this song.';
+  }
+  return state.problem ? 'That did not play. Press Play to try again.' : null;
+}
+
+/** What to say when everything has been gone through. */
+export function endWords(works: number, total: number): string {
+  if (works === total) return total === 1 ? 'That one works.' : `All ${total} transitions work. Your set is ready.`;
+  return `That was the last one. ${works} of ${total} work.`;
+}
+
 // ── The whole set ───────────────────────────────────────────────────────────
 
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
@@ -139,11 +182,28 @@ export function statusLine(p: Progress, waitingForApple = false): string {
     return `${plural(p.total, 'song')}. ${p.busy === p.total ? 'Finding them' : `${p.busy} still being found`}${left}.${p.ready > 1 ? ' You can listen already.' : ''}`;
   }
   if (p.stuck) return `${plural(p.total, 'song')}, ${p.ready} ready to play.`;
-  return p.total === 1 ? '1 song, ready. Add one more to hear a change from one to the other.' : `${plural(p.total, 'song')}, all ready.`;
+  return p.total === 1 ? '1 song. Add one more to hear a transition.' : `${plural(p.total, 'song')}, all ready.`;
+}
+
+/** Two songs overlap for about this long when they are mixed. */
+const OVERLAP_SECONDS = 25;
+
+/** How long the set would last: "about 1 h 45 min". Null when too few songs say how long they are. */
+export function setLength(ws: Workspace): string | null {
+  const { order } = currentSet(ws);
+  const known = order.map((id) => ws.songs[id]?.seconds).filter((s): s is number => s !== undefined);
+  if (order.length < 2 || known.length < order.length * 0.6) return null;
+  const mean = known.reduce((sum, s) => sum + s, 0) / known.length;
+  const minutes = Math.round((mean * order.length - OVERLAP_SECONDS * (order.length - 1)) / 60);
+  if (minutes < 1) return null;
+  if (minutes < 60) return `about ${plural(minutes, 'minute')}`;
+  // Nobody plans to the minute at that length, and it is not known that well either.
+  const five = Math.round(minutes / 5) * 5;
+  return `about ${Math.floor(five / 60)} h${five % 60 ? ` ${five % 60} min` : ''}`;
 }
 
 /** What a play of a whole set would take. */
-export function listeningTime(changeOvers: number, each = 11.5): string {
+export function listeningTime(changeOvers: number, each = 13): string {
   const minutes = (changeOvers * each) / 60;
   return minutes < 1 ? 'under a minute' : `about ${plural(Math.round(minutes), 'minute')}`;
 }

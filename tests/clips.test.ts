@@ -119,7 +119,8 @@ describe('planning a transition between two clips', () => {
         const { plan, leadBars, tailBars } = planPair(a.side, b.side, { keyLock: true, style: 'auto', length: 'short' })!;
         const seconds = ((leadBars + plan.bars + tailBars) * 240) / a.side.analysis.bpm;
         const name = `${a.cut.spec.title} into ${b.cut.spec.title}: ${leadBars}+${plan.bars}+${tailBars}`;
-        expect(seconds, name).toBeLessThan(12.5);
+        expect(seconds, name).toBeLessThan(14.1);
+        expect(tailBars, name).toBeGreaterThanOrEqual(2);
         expect(seconds, name).toBeGreaterThan(7);
         // There is that much of each song in the clip.
         expect(plan.aStartBar, name).toBeGreaterThanOrEqual(leadBars);

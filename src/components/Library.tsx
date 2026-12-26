@@ -4,6 +4,7 @@ import { filesFromDrop } from '../lib/dropFiles';
 import { formatBpm, formatTime } from '../lib/format';
 import type { LibraryTrack } from '../lib/library';
 import { plainWords } from '../lib/links';
+import { fromTrack, type NewSong } from '../set/model';
 import type { LibraryState } from '../useLibrary';
 import { EnergyMeter, KeyChip } from './bits';
 
@@ -12,6 +13,8 @@ interface Props {
   /** Ids of the saved tracks on deck A and deck B right now. */
   onDeck: { a: string | null; b: string | null };
   onLoad: (id: string, deck: 'A' | 'B') => void;
+  /** Put songs into the set. Says how many are new there. */
+  onAddToSet: (songs: NewSong[]) => number;
   /** Use a saved song as the starting point for suggestions. */
   onSuggest: (track: LibraryTrack) => void;
 }
@@ -39,12 +42,17 @@ function sorted(tracks: LibraryTrack[], by: SortBy): LibraryTrack[] {
   return list;
 }
 
-export function Library({ library, onDeck, onLoad, onSuggest }: Props) {
+export function Library({ library, onDeck, onLoad, onAddToSet, onSuggest }: Props) {
   const { tracks, importing } = library;
   const [dragging, setDragging] = useState(false);
   const [filter, setFilter] = useState('');
   const [sortBy, setSortBy] = useState<SortBy>('added');
   const [confirmClear, setConfirmClear] = useState(false);
+  const [toSet, setToSet] = useState('');
+  const addToSet = (some: LibraryTrack[]) => {
+    const n = onAddToSet(some.map(fromTrack));
+    setToSet(n === 0 ? (some.length === 1 ? `“${some[0].title}” is in your set already.` : 'All of these are in your set already.') : n === 1 ? `“${some.length === 1 ? some[0].title : '1 track'}” is in your set now.` : `${n} tracks are in your set now.`);
+  };
 
   const shown = useMemo(() => {
     const words = plainWords(filter).split(' ').filter(Boolean);
@@ -162,7 +170,19 @@ export function Library({ library, onDeck, onLoad, onSuggest }: Props) {
                 <option value="key">Key, round the wheel</option>
               </select>
             </label>
+            {shown.length > 1 && (
+              <button type="button" className="button" onClick={() => addToSet(shown)}>
+                Add {shown.length === tracks.length ? 'all' : 'these'} {shown.length} to your set
+              </button>
+            )}
           </div>
+          <p className="fine" role="status">
+            {toSet && (
+              <>
+                {toSet} <a href="#set">Go to your set</a>
+              </>
+            )}
+          </p>
 
           {shown.length === 0 ? (
             <p className="fine">Nothing in your library matches “{filter.trim()}”.</p>
@@ -195,6 +215,9 @@ export function Library({ library, onDeck, onLoad, onSuggest }: Props) {
                     ) : (
                       <span className="pill pill-plain">No audio</span>
                     )}
+                    <button type="button" className="link-button" onClick={() => addToSet([t])}>
+                      Add to set<span className="visually-hidden">: {t.title}</span>
+                    </button>
                     <button type="button" className="link-button" onClick={() => onSuggest(t)}>
                       What’s next<span className="visually-hidden"> after {t.title}</span>
                     </button>

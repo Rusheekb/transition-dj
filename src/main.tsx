@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App, type SavedState } from './App';
 import './styles.css';
+import './set.css';
 
 function start(saved: SavedState) {
   createRoot(document.getElementById('root')!).render(

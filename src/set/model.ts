@@ -72,6 +72,8 @@ export interface PairNote {
   note?: string;
   /** True once the change-over has been played. */
   heard?: boolean;
+  /** True when the verdict was given on clips, or on one: with whole songs it has yet to be heard. */
+  clips?: boolean;
 }
 
 export interface DjSet {
@@ -182,6 +184,31 @@ export function fromIntake(song: IntakeSong): NewSong {
     asked: { text: song.text, title: song.title, artist: song.artist, link: song.link, seconds: song.seconds, isrc: song.isrc, bpm: song.bpm, key: song.key },
   };
 }
+
+/** A track of the person's own library. */
+export const fromTrack = (t: { id: string; title: string; artist: string; bpm: number; key: MusicalKey; energy: number; duration: number; hasAudio: boolean }): NewSong => ({
+  title: t.title,
+  artist: t.artist,
+  audio: t.hasAudio ? { kind: 'file', id: t.id } : null,
+  ...(t.hasAudio ? { seconds: t.duration } : {}),
+  bpm: t.bpm,
+  key: t.key,
+  energy: t.energy,
+  numbers: t.hasAudio ? 'measured' : 'published',
+  asked: { text: [t.artist, t.title].filter(Boolean).join(' - '), title: t.title, artist: t.artist },
+});
+
+/** One of the well-known songs that are suggested. It still has to be found. */
+export const fromCatalog = (s: { title: string; artist: string; bpm: number; key: MusicalKey; energy: number }): NewSong => ({
+  title: s.title,
+  artist: s.artist,
+  audio: null,
+  bpm: s.bpm,
+  key: s.key,
+  energy: s.energy,
+  numbers: 'published',
+  asked: { text: `${s.artist} - ${s.title}`, title: s.title, artist: s.artist },
+});
 
 export interface Added {
   ws: Workspace;
@@ -327,6 +354,16 @@ export function notePair(ws: Workspace, from: string, to: string, change: Partia
   else delete pairs[key];
   return { ...ws, pairs };
 }
+
+/** Whether both songs are the person's own files. */
+export const ownFiles = (ws: Workspace, from: string, to: string): boolean => ws.songs[from]?.audio?.kind === 'file' && ws.songs[to]?.audio?.kind === 'file';
+
+/** How a verdict given now is remembered. */
+export const verdictOn = (ws: Workspace, from: string, to: string, verdict: Verdict): Partial<PairNote> => ({
+  verdict,
+  heard: true,
+  clips: [from, to].some((id) => ws.songs[id]?.audio?.kind === 'apple') || undefined,
+});
 
 /** Neighbours marked as working. A suggested order keeps these together. */
 export function keptPairs(ws: Workspace, set = currentSet(ws)): [string, string][] {
@@ -593,6 +630,7 @@ export function readWorkspace(data: unknown): Workspace | null {
     if (!raw || typeof raw !== 'object' || !splitPair(key).every((id) => songs[id])) continue;
     const note: PairNote = {};
     if (isText(raw.verdict) && VERDICTS.has(raw.verdict)) note.verdict = raw.verdict;
+    if (raw.clips === true && note.verdict) note.clips = true;
     if (isText(raw.style) && STYLES.has(raw.style)) note.style = raw.style;
     if (isNumber(raw.spot, 0, 20)) note.spot = Math.round(raw.spot);
     if (isText(raw.note)) note.note = raw.note.slice(0, 500);

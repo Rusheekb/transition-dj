@@ -15,6 +15,7 @@ import {
   setAuto,
   setOrder,
   splitPair,
+  verdictOn,
   type PairNote,
   type Workspace,
 } from './model';
@@ -59,6 +60,8 @@ export interface RunState {
   over: boolean;
   /** Every song that could come next has been tried here. */
   exhausted: boolean;
+  /** The song that was last moved by hand, while the order below it may still be sorted. */
+  moved: string | null;
   /** For screen readers: what just happened. The number changes with every message. */
   said: { text: string; n: number };
 }
@@ -66,7 +69,7 @@ export interface RunState {
 export interface RunDeps {
   store: SetStore;
   finder: Pick<Finder, 'phase' | 'progress' | 'subscribe' | 'ready' | 'fix'>;
-  player: Pick<Player, 'playPair' | 'stop' | 'get' | 'anticipate' | 'onFinished' | 'isOn' | 'wake' | 'progress'>;
+  player: Pick<Player, 'playPair' | 'stop' | 'get' | 'anticipate' | 'onFinished' | 'isOn' | 'wake' | 'progress'> & Partial<Pick<Player, 'keyLock'>>;
   now?: () => number;
 }
 
@@ -75,7 +78,7 @@ interface Mark {
   tried: string[];
 }
 
-const START: RunState = { at: null, trying: false, tried: [], joins: [], joinCount: 0, starting: false, rolling: false, quiet: false, over: false, exhausted: false, said: { text: '', n: 0 } };
+const START: RunState = { at: null, trying: false, tried: [], joins: [], joinCount: 0, starting: false, rolling: false, quiet: false, over: false, exhausted: false, moved: null, said: { text: '', n: 0 } };
 /** A second press this soon is a slip of the finger, about something nobody has heard yet. */
 const DOUBLE_PRESS_MS = 400;
 /** The pause between two change-overs that play by themselves. */
@@ -273,7 +276,7 @@ export class Run {
       if (known >= ENOUGH || known === set.order.length || busy === 0 || waited >= FIRST_ORDER_AFTER_MS) {
         this.waitedFrom = null;
         this.firstOrder = true;
-        store.learn((w) => setOrder(w, growOrder(w, { settled: this.settled() })));
+        store.learn((w) => setOrder(w, growOrder(w, { settled: this.settled(), keyLock: this.deps.player.keyLock })));
         if (this.state.starting) this.play();
         else this.getFirstReady();
       } else {
@@ -294,7 +297,7 @@ export class Run {
     const { store } = this.deps;
     if (!currentSet(store.get()).auto) return;
     const settled = this.settled();
-    store.learn((ws) => setOrder(ws, bestOrder(ws, { settled: settled ? settled + 1 : 0 })));
+    store.learn((ws) => setOrder(ws, bestOrder(ws, { settled: settled ? settled + 1 : 0, keyLock: this.deps.player.keyLock })));
   }
 
   // ── Playing ───────────────────────────────────────────────────────────────
@@ -310,8 +313,13 @@ export class Run {
     return !this.touched && !this.firstOrder && currentSet(this.deps.store.get()).auto && currentSet(this.deps.store.get()).order.length > 2;
   }
 
+  /** The very first listen takes a little longer than those after it. */
+  usualLength(): AuditionLength {
+    return Object.values(this.deps.store.get().pairs).some((note) => note.heard) ? 'short' : 'first';
+  }
+
   /** Play what is on the player. Call it from a press. */
-  play(length: AuditionLength = 'short'): void {
+  play(length: AuditionLength = this.usualLength()): void {
     const { at } = this.state;
     this.hold();
     if (!at) return;
@@ -528,7 +536,7 @@ export class Run {
     const { from, to } = at;
     const label = `“${this.name(from)}” into “${this.name(to)}” works`;
     if (this.state.joins.length > 1 && !trying) {
-      store.act(label, (ws) => notePair(ws, from, to, { verdict: 'works', heard: true }), this.mark());
+      store.act(label, (ws) => notePair(ws, from, to, verdictOn(ws, from, to, 'works')), this.mark());
       return this.playJoin(this.state.joins.slice(1));
     }
     let next: Place | null = null;
@@ -536,12 +544,12 @@ export class Run {
       label,
       (ws) => {
         let changed = trying ? bringBehind(ws, from, to) : ws;
-        changed = notePair(changed, from, to, { verdict: 'works', heard: true });
+        changed = notePair(changed, from, to, verdictOn(ws, from, to, 'works'));
         const set = currentSet(changed);
         if (set.auto) {
           // Everything kept behind it stays, and the rest finds new places from there on.
           const settled = set.order.indexOf(from) + 1 + chainFrom(changed, to).length;
-          if (trying || !this.fullOrder) changed = setOrder(changed, growOrder(changed, { settled }));
+          if (trying || !this.fullOrder) changed = setOrder(changed, growOrder(changed, { settled, keyLock: this.deps.player.keyLock }));
         }
         return changed;
       },
@@ -576,7 +584,7 @@ export class Run {
     const at = this.meant();
     if (!at) return;
     const label = `“${this.name(at.from)}” into “${this.name(at.to)}” does not work`;
-    this.deps.store.act(label, (ws) => notePair(ws, at.from, at.to, { verdict: 'no', heard: true }), this.mark());
+    this.deps.store.act(label, (ws) => notePair(ws, at.from, at.to, verdictOn(ws, at.from, at.to, 'no')), this.mark());
     this.tryNext();
   }
 
@@ -586,7 +594,7 @@ export class Run {
     const at = this.meant();
     if (!at) return;
     const label = `“${this.name(at.from)}” into “${this.name(at.to)}” works too`;
-    this.deps.store.act(label, (ws) => notePair(ws, at.from, at.to, { verdict: 'works', heard: true }), this.mark());
+    this.deps.store.act(label, (ws) => notePair(ws, at.from, at.to, verdictOn(ws, at.from, at.to, 'works')), this.mark());
     this.say(`${label}. The set stays as it was.`);
   }
 
@@ -624,8 +632,9 @@ export class Run {
     const ws = this.deps.store.get();
     const { order, auto } = currentSet(ws);
     const there = order[order.indexOf(from) + 1];
-    const now = followUps(ws, from, { into: auto ? undefined : there });
-    const all = auto || !there ? now : [...now, ...followUps(ws, from).filter((f) => f.id === there)];
+    const { keyLock } = this.deps.player;
+    const now = followUps(ws, from, { into: auto ? undefined : there, keyLock });
+    const all = auto || !there ? now : [...now, ...followUps(ws, from, { keyLock }).filter((f) => f.id === there)];
     const known = all.filter((f) => f.fit).length;
     if (this.ranking?.from !== from || this.ranking.known !== known) this.ranking = { from, known, ids: all.sort((x, y) => y.rank - x.rank).map((f) => f.id) };
     const place = new Map(this.ranking.ids.map((id, i) => [id, i]));
@@ -650,7 +659,7 @@ export class Run {
 
   /** Take back that two songs belong together, or that they do not. */
   forget(from: string, to: string): void {
-    this.deps.store.act(`Cleared ${this.name(from)} into ${this.name(to)}`, (ws) => notePair(ws, from, to, { verdict: undefined }), this.mark());
+    this.deps.store.act(`Cleared ${this.name(from)} into ${this.name(to)}`, (ws) => notePair(ws, from, to, { verdict: undefined, clips: undefined }), this.mark());
   }
 
   // ── How it is mixed ───────────────────────────────────────────────────────
@@ -716,11 +725,37 @@ export class Run {
     const { store } = this.deps;
     const { order } = currentSet(store.get());
     const place = Math.max(0, Math.min(order.length - (order.includes(id) ? 1 : 0), index));
-    if (this.rearrangedByHand(`Moved ${this.name(id)} to ${place + 1}`, (ws) => placeSong(ws, id, place))) this.say(`${this.name(id)} is now number ${place + 1} of ${currentSet(store.get()).order.length}.`);
+    if (!this.rearrangedByHand(`Moved ${this.name(id)} to ${place + 1}`, (ws) => placeSong(ws, id, place))) return;
+    const total = currentSet(store.get()).order.length;
+    // With fewer than two songs below it there is nothing to sort.
+    this.set({ moved: total - place > 2 ? id : null });
+    this.say(`${this.name(id)} is now number ${place + 1} of ${total}.`);
+  }
+
+  /** Put everything below a song in the order that mixes best from there. What lies above it stays, and so does it. */
+  arrangeBelow(id: string): void {
+    const { store } = this.deps;
+    const i = currentSet(store.get()).order.indexOf(id);
+    if (i < 0) return;
+    this.stop();
+    store.act(`Sorted the songs below ${this.name(id)}`, (ws) => setOrder(ws, bestOrder(ws, { settled: i + 1, keyLock: this.deps.player.keyLock })), this.mark());
+    this.restart();
+    this.set({ moved: null });
+    this.say(`The songs below ${this.name(id)} are sorted.`);
   }
 
   aside(id: string): void {
     if (this.rearrangedByHand(`Set ${this.name(id)} aside`, (ws) => setAside(ws, id))) this.say(`${this.name(id)} is set aside.`);
+  }
+
+  /** Set several songs aside in one step. */
+  asideAll(ids: string[]): void {
+    const { store } = this.deps;
+    const left = currentSet(store.get()).order.filter((id) => !ids.includes(id));
+    this.stop();
+    store.act(`Set ${ids.length} songs aside`, (ws) => setOrder(ws, left), this.mark());
+    this.restart();
+    this.say(`${ids.length} songs are set aside. ${left.length} are left in the set.`);
   }
 
   /** Play the change-overs a move has made, one after another. */
@@ -745,7 +780,7 @@ export class Run {
       'Put the songs in order',
       (ws) => {
         const shaped = setAuto(arc ? setOrder(ws, currentSet(ws).order, arc) : ws, true);
-        return setOrder(shaped, bestOrder(shaped));
+        return setOrder(shaped, bestOrder(shaped, { keyLock: this.deps.player.keyLock }));
       },
       this.mark(),
     );
@@ -765,7 +800,7 @@ export class Run {
 
   private restart(): void {
     this.touched = false;
-    this.set({ at: this.top(), trying: false, tried: [], joins: [], joinCount: 0, over: false, exhausted: false });
+    this.set({ at: this.top(), trying: false, tried: [], joins: [], joinCount: 0, over: false, exhausted: false, moved: null });
   }
 
   /** From the end of the set: give everything that was not kept new neighbours, and play only what is new. */

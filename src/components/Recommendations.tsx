@@ -5,6 +5,7 @@ import { linkId, type LibraryTrack } from '../lib/library';
 import { loadSongIndex, type SongIndex } from '../lib/links';
 import { catalogFromLibrary, recommend, type Catalog, type Direction, type Seed } from '../lib/recommend';
 import type { TrackAnalysis } from '../lib/types';
+import { fromCatalog, fromTrack, type NewSong } from '../set/model';
 import { CamelotWheel } from './CamelotWheel';
 import { SongPicker, type SeedSong } from './SongPicker';
 import { EnergyMeter, KeyChip, Segmented } from './bits';
@@ -24,6 +25,8 @@ interface Props {
   keyLock: boolean;
   library: LibraryTrack[];
   onLoad: (id: string, deck: 'A' | 'B') => void;
+  /** Put songs into the set. Says how many are new there. */
+  onAddToSet: (songs: NewSong[]) => number;
   /** Keep a picked song in the library. Resolves to false if it could not be saved. */
   onSaveSong: (song: SeedSong) => Promise<boolean>;
   /** A song chosen elsewhere on the page to start from; a new nonce applies it. */
@@ -35,7 +38,7 @@ type Pool = 'catalog' | 'library';
 
 const GENRE_LABEL: Record<string, string> = { edm: 'EDM', latin: 'Latin', pop: 'Pop', 'r&b': 'R&B', rap: 'Rap', rock: 'Rock' };
 
-export function Recommendations({ catalog, catalogError, deckA, deckB, keyLock, library, onLoad, onSaveSong, seedRequest }: Props) {
+export function Recommendations({ catalog, catalogError, deckA, deckB, keyLock, library, onLoad, onAddToSet, onSaveSong, seedRequest }: Props) {
   const [source, setSource] = useState<SeedSource>('B');
   const [song, setSong] = useState<SeedSong | null>(null);
   const [pool, setPool] = useState<Pool>('catalog');
@@ -44,6 +47,7 @@ export function Recommendations({ catalog, catalogError, deckA, deckB, keyLock, 
   const [index, setIndex] = useState<SongIndex | null>(null);
   const [indexFailed, setIndexFailed] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
+  const [toSet, setToSet] = useState('');
 
   // Start the song picker on something recognisable rather than an empty box.
   useEffect(() => {
@@ -206,6 +210,14 @@ export function Recommendations({ catalog, catalogError, deckA, deckB, keyLock, 
                 : 'Nothing in the catalog is within 8% of this tempo for the genres selected. Widen the genres or change direction.'}
             </p>
           ) : (
+            <>
+            <p className="fine" role="status">
+              {toSet && (
+                <>
+                  {toSet} <a href="#set">Go to your set and hear it</a>
+                </>
+              )}
+            </p>
             <ol className={`recs ${pool === 'library' ? 'recs-library' : ''}`}>
               {results.map((r) => {
                 const saved = pool === 'library' ? library[r.song.id] : undefined;
@@ -230,20 +242,30 @@ export function Recommendations({ catalog, catalogError, deckA, deckB, keyLock, 
                       </span>
                       <em>{r.technique}</em>
                     </div>
-                    {saved?.hasAudio && (
-                      <div className="library-row-actions">
-                        <button type="button" className="deck-pick deck-pick-a" onClick={() => onLoad(saved.id, 'A')}>
-                          <span className="visually-hidden">Load {saved.title} on deck </span>A
-                        </button>
-                        <button type="button" className="deck-pick deck-pick-b" onClick={() => onLoad(saved.id, 'B')}>
-                          <span className="visually-hidden">Load {saved.title} on deck </span>B
-                        </button>
-                      </div>
-                    )}
+                    <div className="library-row-actions">
+                      {saved?.hasAudio && (
+                        <>
+                          <button type="button" className="deck-pick deck-pick-a" onClick={() => onLoad(saved.id, 'A')}>
+                            <span className="visually-hidden">Load {saved.title} on deck </span>A
+                          </button>
+                          <button type="button" className="deck-pick deck-pick-b" onClick={() => onLoad(saved.id, 'B')}>
+                            <span className="visually-hidden">Load {saved.title} on deck </span>B
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className="link-button"
+                        onClick={() => setToSet(`“${r.song.title}” is in your set ${onAddToSet([saved ? fromTrack(saved) : fromCatalog(r.song)]) ? 'now' : 'already'}.`)}
+                      >
+                        Add to set<span className="visually-hidden">: {r.song.title}</span>
+                      </button>
+                    </div>
                   </li>
                 );
               })}
             </ol>
+            </>
           )}
         </div>
 

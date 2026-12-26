@@ -201,8 +201,8 @@ export interface PairSide {
   clip: boolean;
 }
 
-/** 'short' is for telling whether two songs fit; 'long' is for enjoying how. */
-export type AuditionLength = 'short' | 'long';
+/** 'short' is for telling whether two songs fit; 'long' is for enjoying how. 'first' is a short one for somebody who has never heard one. */
+export type AuditionLength = 'first' | 'short' | 'long';
 
 export interface PairPlanOptions {
   keyLock: boolean;
@@ -221,16 +221,19 @@ export interface PairPlan {
   tailBars: number;
 }
 
-/** A short audition stays under this many seconds, so thirty change-overs take six minutes and not twenty. */
-const SHORT_SECONDS = 12;
-/** Bars of the first song alone, of both together, and of the second alone, best first. */
+/** A short audition stays under this many seconds, so thirty change-overs take seven minutes and not twenty. */
+const SHORT_SECONDS = 14;
+/**
+ * Bars of the first song alone, of both together, and of the second alone, best
+ * first. The first song has usually just been heard, so one bar of it will do.
+ * The second always gets two: that is where it shows whether it carries on well,
+ * and it leaves time to answer.
+ */
 const SHORT_SHAPES = [
   [2, 4, 2],
   [1, 4, 2],
-  [1, 4, 1],
   [2, 2, 2],
   [1, 2, 2],
-  [1, 2, 1],
 ] as const;
 
 /** The longest shape that fits, for bars of this many seconds. */
@@ -244,7 +247,7 @@ function around(overlap: number, barSeconds: number, length: AuditionLength): { 
   if (length === 'long') return { leadBars: 4, tailBars: overlap ? 4 : 5 };
   if (overlap === 2 || overlap === 4) {
     const [leadBars, , tailBars] = shortShape(barSeconds, overlap);
-    return { leadBars, tailBars };
+    return { leadBars: length === 'first' ? 2 : leadBars, tailBars };
   }
   // A cut has nothing to overlap, so both songs get a little longer to make themselves known.
   return overlap ? { leadBars: 2, tailBars: 2 } : { leadBars: barSeconds > 2.2 ? 2 : 3, tailBars: barSeconds > 2.2 ? 2 : 3 };
@@ -406,10 +409,10 @@ export function planPair(a: PairSide, b: PairSide, options: PairPlanOptions): Pa
   const overlap = style === 'auto' || style === 'blend' || style === 'quick';
   const lengths =
     style === 'quick'
-      ? [length === 'short' ? 2 : 4, 2]
+      ? [length === 'long' ? 4 : 2, 2]
       : style === 'blend'
         ? [8, 6, 4]
-        : length === 'short'
+        : length !== 'long'
           ? shortShape(barSeconds)[1] === 4
             ? [4, 2]
             : [2, 4]

@@ -86,7 +86,7 @@ describe('playing a change-over', () => {
     expect((req.bufferA as unknown as { name: string }).name).toBe('Song One');
     expect((req.bufferB as unknown as { name: string }).name).toBe('Song Two');
     expect(req).toMatchObject({ gainA: 2, gainB: 2, keyLock: true });
-    expect(((req.leadBars! + req.plan.bars + req.tailBars!) * 240) / req.a.bpm).toBeLessThan(12.5);
+    expect(((req.leadBars! + req.plan.bars + req.tailBars!) * 240) / req.a.bpm).toBeLessThan(14.1);
   });
 
   it('starts by itself once a song that is still being looked up arrives', async () => {
