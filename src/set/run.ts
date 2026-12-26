@@ -751,11 +751,12 @@ export class Run {
   /** Set several songs aside in one step. */
   asideAll(ids: string[]): void {
     const { store } = this.deps;
+    if (ids.length < 2) return ids.forEach((id) => this.aside(id));
     const left = currentSet(store.get()).order.filter((id) => !ids.includes(id));
     this.stop();
     store.act(`Set ${ids.length} songs aside`, (ws) => setOrder(ws, left), this.mark());
     this.restart();
-    this.say(`${ids.length} songs are set aside. ${left.length} are left in the set.`);
+    this.say(`${ids.length} songs are set aside. ${left.length} ${left.length === 1 ? 'is' : 'are'} left in the set.`);
   }
 
   /** Play the change-overs a move has made, one after another. */
