@@ -82,16 +82,21 @@ export function growOrder(ws: Workspace, { keyLock = true, settled = 0 }: Arrang
   const heads = () => [...left].filter((id) => !left.has(leader.get(id) ?? ''));
   if (set.opener && left.has(set.opener)) take(set.opener);
   if (!top.length && !out.length && left.size > 1) {
-    let start: string | null = null;
+    // The first change-over anyone hears decides whether they believe the rest, so its bars had better line up.
+    const steady = (id: string) => 0.8 + 0.2 * (ws.songs[id].barTrust ?? 0.5);
+    let start: string[] = [];
     let most = -1;
-    for (const id of heads()) {
-      const next = best(id, left);
-      if (next && next.pull > most) {
-        most = next.pull;
-        start = id;
+    for (const a of heads()) {
+      for (const b of left) {
+        if (a === b) continue;
+        const p = pull(ws, a, b, keyLock) * Math.min(steady(a), steady(b));
+        if (p > most) {
+          most = p;
+          start = [a, b];
+        }
       }
     }
-    if (start) take(start);
+    for (const id of start) if (heads().includes(id)) take(id);
   }
   while (left.size) {
     const from = out.at(-1) ?? top.at(-1);

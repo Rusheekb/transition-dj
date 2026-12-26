@@ -94,14 +94,30 @@ export function looksLikeAudio(file: { name: string; type: string }): boolean {
   return file.type.startsWith('audio/') || AUDIO_EXTENSIONS.test(file.name);
 }
 
-/** "03 - Artist - Song Name.mp3" → { artist: 'Artist', title: 'Song Name' }. */
+/**
+ * "03 - Artist - Song Name.mp3" → { artist: 'Artist', title: 'Song Name' }.
+ *
+ * Shops and DJ programs put more than that into a file name: a catalogue
+ * number, the tempo and key, the side of a record, the album.
+ */
 export function nameFromFile(fileName: string): { title: string; artist: string } {
-  const base = fileName
+  let base = fileName
     .replace(/\.[a-z0-9]{2,5}$/i, '')
     .replace(/_/g, ' ')
-    .replace(/^\s*\d{1,3}\s*[-.)]\s+/, '')
     .replace(/\s{2,}/g, ' ')
-    .trim();
+    .trim()
+    // "1234567 Glue Original Mix", the way Beatport names a download.
+    .replace(/^\d{5,}[\s-]+(?=\D)/, '')
+    .replace(/^\d{1,3}\s*[-.)]\s+(?=.*\s[-–—]\s)|^\d{1,3}\s*[.)]\s+|^0\d\s+/, '')
+    // The second copy of a download.
+    .replace(/\s*\(\d\)$/, '');
+  // "8A - 125 - Artist - Song", in either order, and the same at the end. "112 - Cupid" is a group called 112.
+  const numbers = /^(?:(?:\d{1,2}[AB]|\d{2,3}(?:\.\d+)?)\s*[-–—]\s*)+(?=.+\s[-–—]\s.+)/i;
+  base = base.replace(numbers, '').replace(/(?:\s[-–—]\s(?:\d{1,2}[AB]|\d{2,3}(?:\.\d+)?))+$/i, '');
+  // "A1 Artist - Song" from a record, and "Artist - Album - 01 Song" from a shop.
+  base = base.replace(/^[A-F]\d\s+(?=.+\s[-–—]\s.+)/, '').replace(/^(.{1,80}?)\s[-–—]\s.+?\s[-–—]\s\d{1,3}\s+(.+)$/, '$1 - $2');
+  // The version without its brackets.
+  base = base.replace(/\s+((?:original|extended|radio|club)\s+(?:mix|edit|version))$/i, ' ($1)').trim();
   const split = /^(.{1,80}?)\s+[-–—]\s+(.+)$/.exec(base);
   if (split) return { artist: split[1].trim(), title: split[2].trim() };
   return { title: base || fileName, artist: '' };

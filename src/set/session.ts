@@ -3,13 +3,13 @@ import { MixEngine } from '../audio/engine';
 import { Shelf } from '../audio/shelf';
 import { FEATURE_VERSION, fileId, nameFromFile, type LibraryTrack } from '../lib/library';
 import { loadSongIndex, matchSongs, type SongIndex } from '../lib/links';
-import { SURE, rankMatches } from '../lib/match';
+import { POSSIBLE, SURE, rankMatches } from '../lib/match';
 import { Resolver } from '../lib/resolve';
 import { AppleSource, likelyCountry } from '../lib/sources/apple';
 import type { ImportedFile, LibraryState } from '../useLibrary';
 import { bring, combine, putIn, readListFile, readPaste, sortFiles, type Report } from './bring';
 import { Finder } from './finder';
-import { currentSet, removeSong, type NewSong } from './model';
+import { attachFile, currentSet, removeSong, type NewSong } from './model';
 import { Player } from './player';
 import { SetStore, type Storage } from './store';
 
@@ -23,6 +23,15 @@ export interface FileReport extends Report {
   replacing: string[];
   /** Names of files that are neither music nor a list. */
   other: string[];
+}
+
+/** A dropped file that may or may not be a song of the set. It has come in as a song of its own until someone says. */
+export interface Doubt {
+  fileName: string;
+  /** The song that was made for the file. */
+  row: string;
+  /** The song it may belong to. */
+  song: string;
 }
 
 /** The parts of the saved library used here. */
@@ -47,8 +56,12 @@ export class Session {
 
   private library: LibraryPort | null = null;
   private tracks: LibraryTrack[] | null = null;
-  /** Dropped files on their way into the library, and the song each is for. */
-  private importing = new Map<string, string | null>();
+  /** Dropped files on their way into the library, the song each is for, and which drop it came with. */
+  private importing = new Map<string, { song: string | null; drop: string }>();
+  private drops = 0;
+  /** How many songs have got a file from the same drop so far. */
+  private given = new Map<string, number>();
+  private doubts: Doubt[] = [];
   /** What was wrong with dropped files, one line each. */
   private troubles: string[] = [];
   private listeners = new Set<() => void>();
@@ -81,6 +94,7 @@ export class Session {
       store: this.store,
       stretch: (channels, sampleRate, rate) => analysisClient.stretch(channels, sampleRate, rate),
     });
+    this.store.onSwitched = () => this.finder.recheck();
   }
 
   /** Begin working on what was saved. Returns a function that lets go of the page again. */
@@ -101,7 +115,12 @@ export class Session {
     return () => this.listeners.delete(listener);
   };
 
+  /** Goes up whenever something here has changed. */
+  version = (): number => this.changes;
+  private changes = 0;
+
   private tell(): void {
+    this.changes++;
     for (const l of [...this.listeners]) l();
   }
 
@@ -128,16 +147,25 @@ export class Session {
     for (const list of lists) reports.push(bring(this, await readListFile(list)));
     const replacing: string[] = [];
     if (audio.length && this.library) {
+      const drop = `files ${++this.drops}`;
       const fresh: NewSong[] = [];
+      const maybe = new Map<string, { fileName: string; song: string }>();
       for (const file of audio) {
         const id = fileId(file);
         const name = nameFromFile(file.name);
-        const song = onto !== undefined && audio.length === 1 ? onto : this.songNamed(name);
-        this.importing.set(id, song);
-        if (song) replacing.push(song);
-        else fresh.push({ ...name, audio: { kind: 'file', id }, asked: { text: [name.artist, name.title].filter(Boolean).join(' '), ...name } });
+        const its = onto !== undefined && audio.length === 1 ? { id: onto, sure: true } : this.songNamed(name, replacing);
+        this.importing.set(id, { song: its?.sure ? its.id : null, drop });
+        if (its?.sure) replacing.push(its.id);
+        else {
+          if (its) maybe.set(id, { fileName: file.name, song: its.id });
+          fresh.push({ ...name, audio: { kind: 'file', id }, asked: { text: [name.artist, name.title].filter(Boolean).join(' '), ...name } });
+        }
       }
       if (fresh.length) reports.push({ ...bring(this, { songs: [], collections: [], skipped: [] }), ...putIn(this, fresh) });
+      for (const song of Object.values(this.store.get().songs)) {
+        const doubt = song.audio?.kind === 'file' ? maybe.get(song.audio.id) : undefined;
+        if (doubt && doubt.song !== song.id) this.doubts = [...this.doubts, { ...doubt, row: song.id }];
+      }
       this.library.addFiles(audio, (done) => this.fileDone(done));
       this.finder.start();
       this.tell();
@@ -145,29 +173,63 @@ export class Session {
     return { ...combine(reports), replacing, other };
   }
 
-  /** The song of the current set that a file name belongs to. */
-  private songNamed(name: { title: string; artist: string }): string | null {
+  /** The song of the current set that a file name belongs to, leaving out those that have got a file already. */
+  private songNamed(name: { title: string; artist: string }, taken: string[]): { id: string; sure: boolean } | null {
     const ws = this.store.get();
     const set = currentSet(ws);
     const songs = [...set.order, ...set.crate]
       .map((id) => ws.songs[id])
-      .filter((s) => s.audio?.kind !== 'demo' && (s.title || s.asked.title))
-      .map((s) => ({ title: s.title || s.asked.title, artist: s.artist || s.asked.artist, playable: true, id: s.id }));
+      .filter((s) => s.audio?.kind !== 'demo' && !taken.includes(s.id) && (s.title || s.asked.title))
+      // What was asked for says which version is meant, even where the clip is of another.
+      .map((s) => ({ title: s.standsInFor || s.check ? s.asked.title || s.title : s.title || s.asked.title, artist: s.artist || s.asked.artist, playable: true, id: s.id }));
     const best = rankMatches({ ...name, text: `${name.artist} ${name.title}`.trim() }, songs)[0];
-    return best && best.confidence >= SURE ? best.candidate.id : null;
+    return best && best.confidence >= POSSIBLE ? { id: best.candidate.id, sure: best.confidence >= SURE } : null;
   }
 
   private fileDone({ file, track, problem }: ImportedFile): void {
     const id = fileId(file);
-    const song = this.importing.get(id);
+    const { song = null, drop = '' } = this.importing.get(id) ?? {};
     this.importing.delete(id);
     const { songs } = this.store.get();
     const its = Object.values(songs).filter((s) => s.id === song || (s.audio?.kind === 'file' && s.audio.id === id));
-    if (track) for (const s of its) this.finder.attach(s.id, track);
-    else {
+    if (track) {
+      for (const s of its) {
+        // A row made for the file came with it. A song that had a clip is changed, which can be undone.
+        if (s.id !== song) this.finder.attach(s.id, track);
+        else {
+          const n = (this.given.get(drop) ?? 0) + 1;
+          this.given.set(drop, n);
+          this.finder.attach(s.id, track, { label: n === 1 ? `Used your own file for “${s.title || track.title}”` : `Used your own files for ${n} songs`, group: drop });
+        }
+      }
+    } else {
       // A song that had a clip keeps it. A row that was only there for this file has nothing left to show.
       for (const s of its) if (s.audio?.kind === 'file' && s.audio.id === id) this.store.learn((ws) => removeSong(ws, s.id));
       this.troubles = [...this.troubles, `“${file.name}” ${problem ?? 'could not be read'}.`].slice(-20);
+      this.doubts = this.doubts.filter((d) => this.store.get().songs[d.row] && !its.some((s) => s.id === d.row));
+    }
+    this.tell();
+  }
+
+  /** Files that may be a song of the set, for a person to say. */
+  doubtful = (): Doubt[] => this.doubts;
+
+  /** Whether the file is that song after all. If it is, the song takes it over and the row made for the file goes. */
+  settleDoubt(doubt: Doubt, same: boolean): void {
+    this.doubts = this.doubts.filter((d) => d !== doubt);
+    const { songs } = this.store.get();
+    const audio = songs[doubt.row]?.audio;
+    if (same && audio?.kind === 'file' && songs[doubt.song]) {
+      const label = `Used your own file for “${songs[doubt.song].title}”`;
+      const track = this.library?.tracks.find((t) => t.id === audio.id);
+      const pending = this.importing.get(audio.id);
+      if (pending) {
+        this.importing.set(audio.id, { ...pending, song: doubt.song });
+        this.store.act(label, (ws) => removeSong(ws, doubt.row));
+      } else if (track) {
+        this.store.act(label, (ws) => removeSong(attachFile(ws, doubt.song, track), doubt.row));
+        this.finder.recheck();
+      }
     }
     this.tell();
   }
@@ -176,7 +238,7 @@ export class Session {
   reading = (): number => this.importing.size;
   /** Whether a file is being read for this song. */
   isReading = (songId: string): boolean => {
-    if ([...this.importing.values()].includes(songId)) return true;
+    if ([...this.importing.values()].some((i) => i.song === songId)) return true;
     const audio = this.store.get().songs[songId]?.audio;
     return audio?.kind === 'file' && this.importing.has(audio.id);
   };

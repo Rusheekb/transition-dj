@@ -40,7 +40,7 @@ function stage(known = 3) {
     engine,
     store,
     stretch: vi.fn(),
-    shelf: { sound: vi.fn(async (ref) => ({ name: 'url' in ref ? ref.url : ref.id }) as unknown as AudioBuffer) },
+    shelf: { part: vi.fn(async (ref) => ({ buffer: { name: 'url' in ref ? ref.url : ref.id } as unknown as AudioBuffer, from: 0 })) },
     finder: {
       ready: (id: string) => ready.get(id) ?? null,
       whenReady: (id: string, signal?: AbortSignal) =>

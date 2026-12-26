@@ -26,6 +26,10 @@ export interface FoundSong extends Candidate {
   /** The song's page on Apple Music. */
   page: string;
   explicit: boolean;
+  /** True for a version with words taken out. */
+  clean?: boolean;
+  /** Apple's id for the artist. */
+  artistId?: string;
   /** Two-letter storefront it was found in. */
   country: string;
 }
@@ -41,7 +45,17 @@ export class SourceError extends Error {
   }
 }
 
+/**
+ * The one switch for playing Apple's clips. Turned off, songs are still found
+ * and linked, and everything can be played from the person's own files.
+ */
+const PLAY_CLIPS: boolean = true;
+
 const HOST = 'https://itunes.apple.com';
+/** A song that is certainly there, to tell "no such song" from "no answers for you just now". */
+const KNOWN = '1613600188';
+/** An answer with something in it this recently means that Apple is answering. */
+const FRESH_MS = 15_000;
 /** Ids sent in one lookup. The service accepts about 200. */
 const BATCH = 150;
 /** Waits after being told to slow down, in milliseconds. */
@@ -60,6 +74,7 @@ interface RawSong {
   trackViewUrl?: unknown;
   trackExplicitness?: unknown;
   trackCount?: unknown;
+  artistId?: unknown;
 }
 
 const text = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -77,7 +92,7 @@ const appleUrl = (v: unknown): string | null => {
 
 export function readSong(raw: RawSong, country: string): FoundSong | null {
   if (raw.kind !== 'song' || (typeof raw.trackId !== 'number' && typeof raw.trackId !== 'string') || !text(raw.trackName)) return null;
-  const preview = appleUrl(raw.previewUrl);
+  const preview = PLAY_CLIPS ? appleUrl(raw.previewUrl) : null;
   const page = appleUrl(raw.trackViewUrl);
   return {
     id: String(raw.trackId),
@@ -90,6 +105,8 @@ export function readSong(raw: RawSong, country: string): FoundSong | null {
     playable: preview !== null,
     page: page ?? `https://music.apple.com/${country}/song/${String(raw.trackId)}`,
     explicit: raw.trackExplicitness === 'explicit',
+    clean: raw.trackExplicitness === 'cleaned' || undefined,
+    artistId: typeof raw.artistId === 'number' || typeof raw.artistId === 'string' ? String(raw.artistId) : undefined,
     country,
   };
 }
@@ -123,6 +140,8 @@ export class AppleSource {
   private sleep: (ms: number) => Promise<void>;
   /** Direct requests that failed in a row without any answer. */
   private refused = 0;
+  /** When an answer last had something in it. */
+  private lastFull = -Infinity;
   /** Called when requests are being held back, with the time until they resume. */
   onWait: ((ms: number) => void) | null = null;
 
@@ -156,6 +175,36 @@ export class AppleSource {
     return found;
   }
 
+  /**
+   * Songs by an artist, up to 200. The search is reported to leave out songs
+   * marked explicit; this list has them.
+   */
+  async songsBy(artistId: string, country: string, signal?: AbortSignal): Promise<FoundSong[]> {
+    if (!/^\d+$/.test(artistId)) return [];
+    const q = new URLSearchParams({ id: artistId, entity: 'song', limit: '200', country: country.toUpperCase() });
+    return readAnswer(await this.get(`/lookup?${q}`, false, signal), country);
+  }
+
+  /** Artists of a name, best known first. */
+  async artists(name: string, country: string, signal?: AbortSignal): Promise<{ id: string; name: string }[]> {
+    if (!name.trim()) return [];
+    const q = new URLSearchParams({ term: name, entity: 'musicArtist', limit: '5', country: country.toUpperCase() });
+    const results = (await this.get(`/search?${q}`, false, signal)) as { results?: RawSong[] } | null;
+    if (!Array.isArray(results?.results)) return [];
+    return results.results.filter((r) => r.artistId !== undefined && text(r.artistName)).map((r) => ({ id: String(r.artistId), name: text(r.artistName) }));
+  }
+
+  /**
+   * Whether Apple is answering this visitor at all. Someone who has asked too
+   * much may get an empty answer instead of a refusal, and that looks just like
+   * a song that does not exist.
+   */
+  async answering(signal?: AbortSignal): Promise<boolean> {
+    if (Date.now() - this.lastFull < FRESH_MS) return true;
+    await this.byIds([KNOWN], 'us', signal);
+    return Date.now() - this.lastFull < FRESH_MS;
+  }
+
   /** Every song on an album. */
   async album(id: string, country: string, signal?: AbortSignal): Promise<{ songs: FoundSong[]; total: number }> {
     if (!/^\d+$/.test(id)) return { songs: [], total: 0 };
@@ -170,7 +219,10 @@ export class AppleSource {
     for (let attempt = 0; ; attempt++) {
       await this.pace.turn(urgent, signal);
       const answer = await this.once(`${HOST}${path}`, signal);
-      if (answer !== 'busy') return answer;
+      if (answer !== 'busy') {
+        if ((answer as { results?: unknown[] } | null)?.results?.length) this.lastFull = Date.now();
+        return answer;
+      }
       if (attempt >= BACKOFF.length) throw new SourceError('busy', 'Apple is limiting searches from this connection right now');
       const wait = BACKOFF[attempt];
       this.pace.pause(wait);

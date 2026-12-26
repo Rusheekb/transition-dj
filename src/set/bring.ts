@@ -2,7 +2,7 @@ import { decodeText, readCopiedPage, readIntake, type Intake, type IntakeSong, t
 import { looksLikeAudio } from '../lib/library';
 import { SourceError, type AppleSource, type FoundSong } from '../lib/sources/apple';
 import type { Finder } from './finder';
-import { addSongs, currentSet, fromIntake, setOrder, type NewSong, type Workspace } from './model';
+import { addSongs, currentSet, fromIntake, setAuto, setOrder, type NewSong, type Workspace } from './model';
 import type { SetStore } from './store';
 
 /**
@@ -61,17 +61,24 @@ export function onlyExamples(ws: Workspace): boolean {
 function withoutExamples(ws: Workspace): Workspace {
   if (!onlyExamples(ws)) return ws;
   const emptied = setOrder(ws, []);
-  return { ...emptied, sets: emptied.sets.map((s) => (s.id === emptied.current ? { ...s, crate: [] } : s)) };
+  return { ...emptied, sets: emptied.sets.map((s) => (s.id === emptied.current ? { ...s, crate: [], pasted: [] } : s)) };
 }
+
+const isEmpty = (ws: Workspace): boolean => currentSet(ws).order.length + currentSet(ws).crate.length === 0;
 
 const songCount = (n: number): string => `${n} song${n === 1 ? '' : 's'}`;
 
-/** Put songs into the set as one step that can be undone. */
-export function putIn(deps: BringDeps, songs: NewSong[], where: 'order' | 'crate' = 'order', at?: number): Pick<Report, 'added' | 'repeats'> {
+/**
+ * Put songs into the set as one step that can be undone. The first songs of a
+ * set decide who orders it: a list with an order of its own keeps that, and a
+ * loose pile is put in order by the page.
+ */
+export function putIn(deps: BringDeps, songs: NewSong[], where: 'order' | 'crate' = 'order', { at, ordered = false }: { at?: number; ordered?: boolean } = {}): Pick<Report, 'added' | 'repeats'> {
   let added: string[] = [];
   let repeats = 0;
   deps.store.act(`Added ${songCount(songs.length)}`, (ws) => {
-    const done = addSongs(withoutExamples(ws), songs, where, at);
+    const before = withoutExamples(ws);
+    const done = addSongs(isEmpty(before) ? setAuto(before, !ordered) : before, songs, where, at);
     ({ added, repeats } = done);
     return done.added.length ? done.ws : ws;
   });
@@ -97,7 +104,7 @@ async function openAlbums(deps: BringDeps, albums: ParsedLink[], where: 'order' 
     try {
       const { songs } = await deps.apple.album(album.id, album.country ?? 'us');
       deps.finder.know(songs);
-      const { added, repeats } = putIn(deps, songs.map(fromFoundSong), where);
+      const { added, repeats } = putIn(deps, songs.map(fromFoundSong), where, { ordered: true });
       report.added.push(...added);
       report.repeats += repeats;
       if (!songs.length) report.skipped.push({ raw: album.url, reason: 'Apple Music does not have this album in your country' });
@@ -120,7 +127,7 @@ export function bring(deps: BringDeps, intake: Intake, where: 'order' | 'crate' 
   }
   const songs = playlists.length ? playlists[0].songs : intake.songs;
   if (playlists.length) report.ordered = true;
-  if (songs.length) Object.assign(report, putIn(deps, songs.map(fromIntake), where));
+  if (songs.length) Object.assign(report, putIn(deps, songs.map(fromIntake), where, { ordered: report.ordered }));
   for (const s of intake.skipped) {
     const extra = /^(\d+) more$/.exec(s.raw)?.[1];
     if (extra) report.over = Number(extra);

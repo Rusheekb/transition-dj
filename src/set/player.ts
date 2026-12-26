@@ -1,6 +1,7 @@
-import { SoundBlocked, type MixEngine, type MixTimeline, type PreviewRequest } from '../audio/engine';
+import { SoundBlocked, timing, type MixEngine, type MixTimeline, type PreviewRequest } from '../audio/engine';
 import { recount, type AudioRef, type ReadySong, type Shelf } from '../audio/shelf';
 import { matchTempo, planPair, type AuditionLength, type MixStyle, type PairPlan } from '../lib/pair';
+import type { FoundSong } from '../lib/sources/apple';
 import type { Finder } from './finder';
 import { currentSet, notePair, pairKey } from './model';
 import type { SetStore } from './store';
@@ -14,7 +15,11 @@ import type { SetStore } from './store';
  * by itself as soon as it can.
  */
 
-export type Playing = { kind: 'pair'; from: string; to: string } | { kind: 'song'; id: string };
+export type Playing =
+  | { kind: 'pair'; from: string; to: string }
+  | { kind: 'song'; id: string }
+  /** A search result, heard before it is chosen. */
+  | { kind: 'recording'; id: string };
 
 export type PlayProblem =
   /** The browser wants another press before it lets sound out. */
@@ -46,7 +51,7 @@ export interface Take {
 
 export interface PlayerDeps {
   engine: Pick<MixEngine, 'playTransition' | 'playDeck' | 'prepare' | 'stop' | 'wake' | 'progress' | 'position' | 'onEnded'>;
-  shelf: Pick<Shelf, 'sound'>;
+  shelf: Pick<Shelf, 'part'>;
   finder: Pick<Finder, 'ready' | 'whenReady' | 'prefer' | 'ref'>;
   store: SetStore;
   stretch: PreviewRequest['stretch'];
@@ -54,6 +59,8 @@ export interface PlayerDeps {
 
 const IDLE: PlayerState = { now: null, phase: 'idle', problem: null, about: [], length: 'short' };
 const TAKES_KEPT = 300;
+/** How much of a whole song is played when it is heard on its own. */
+const ALONE_SECONDS = 75;
 
 export class Player {
   private state: PlayerState = IDLE;
@@ -95,9 +102,9 @@ export class Player {
     return this.state.now?.kind === 'pair' ? this.deps.engine.progress() : null;
   }
 
-  /** Seconds into the song that is playing alone. */
-  songPosition(): number | null {
-    return this.state.now?.kind === 'song' ? (this.deps.engine.position()?.a ?? null) : null;
+  isOnSong(id: string): boolean {
+    const { now, phase } = this.state;
+    return phase !== 'idle' && now !== null && now.kind !== 'pair' && now.id === id;
   }
 
   // ── Planning ──────────────────────────────────────────────────────────────
@@ -135,20 +142,11 @@ export class Player {
     const refA = this.ref(take.from);
     const refB = this.ref(take.to);
     if (!refA || !refB) throw new Error('no sound');
-    const [bufferA, bufferB] = await Promise.all([this.deps.shelf.sound(refA), this.deps.shelf.sound(refB)]);
-    return {
-      bufferA,
-      bufferB,
-      a: take.a.side.analysis,
-      b: take.b.side.analysis,
-      plan: take.pair.plan,
-      keyLock: this.keyLock,
-      stretch: this.deps.stretch,
-      leadBars: take.pair.leadBars,
-      tailBars: take.pair.tailBars,
-      gainA: take.a.gain,
-      gainB: take.b.gain,
-    };
+    const { plan, leadBars, tailBars } = take.pair;
+    const what = { plan, a: take.a.side.analysis, b: take.b.side.analysis, leadBars, tailBars };
+    const { aOffset, bSpan } = timing(what);
+    const [a, b] = await Promise.all([this.deps.shelf.part(refA, aOffset, plan.aEnd + 0.2), this.deps.shelf.part(refB, plan.bStart, plan.bStart + bSpan + 0.1)]);
+    return { ...what, bufferA: a.buffer, fromA: a.from, bufferB: b.buffer, fromB: b.from, keyLock: this.keyLock, stretch: this.deps.stretch, gainA: take.a.gain, gainB: take.b.gain };
   }
 
   // ── Playing ───────────────────────────────────────────────────────────────
@@ -195,13 +193,31 @@ export class Player {
       if (turn !== this.turn) return;
       const ref = this.ref(id);
       if (!song || !ref) return this.fail('no-sound', [id]);
-      const buffer = await shelf.sound(ref);
+      const start = tellingMoment(song);
+      const { buffer, from } = await shelf.part(ref, start, start + ALONE_SECONDS);
       await awake;
       if (turn !== this.turn) return;
-      await engine.playDeck(buffer, tellingMoment(song), 'a', song.gain);
+      await engine.playDeck(buffer, start - from, 'a', song.gain);
       if (turn === this.turn) this.set({ ...this.state, phase: 'playing' });
     } catch (error) {
       if (turn === this.turn) this.fail(error instanceof SoundBlocked ? 'blocked' : 'failed', [id]);
+    }
+  }
+
+  /** Play a clip that belongs to no song of the set. */
+  async playRecording(recording: Pick<FoundSong, 'id' | 'preview'>): Promise<void> {
+    const { engine, shelf } = this.deps;
+    const turn = this.begin({ kind: 'recording', id: recording.id });
+    const awake = this.wake();
+    if (!recording.preview) return this.fail('no-sound', [recording.id]);
+    try {
+      const { buffer } = await shelf.part({ kind: 'preview', url: recording.preview }, 0, Infinity);
+      await awake;
+      if (turn !== this.turn) return;
+      await engine.playDeck(buffer, 0, 'a');
+      if (turn === this.turn) this.set({ ...this.state, phase: 'playing' });
+    } catch (error) {
+      if (turn === this.turn) this.fail(error instanceof SoundBlocked ? 'blocked' : 'failed', [recording.id]);
     }
   }
 
@@ -223,7 +239,8 @@ export class Player {
     return turn;
   }
 
-  private wake(): Promise<void> {
+  /** Get permission for sound inside a press, for something that starts a little later. */
+  wake(): Promise<void> {
     const awake = this.deps.engine.wake();
     // Looked at later, when the songs are here; until then a refusal is nobody's unhandled error.
     awake.catch(() => undefined);

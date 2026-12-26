@@ -18,7 +18,7 @@ function recording(id: string, title: string, artist: string, more: Partial<Foun
 function world(text: string, more: Partial<FinderDeps> = {}) {
   const store = new SetStore(null);
   store.act('Added', (ws) => addSongs(ws, readIntake(text).songs.map(fromIntake)).ws);
-  const lookups: { title: string; urgent: boolean; answer: (r: Partial<Resolution>) => void }[] = [];
+  const lookups: { title: string; urgent: boolean; deep: boolean; answer: (r: Partial<Resolution>) => void }[] = [];
   const measures: { url: string; done: (bpm?: number) => void; fail: () => void }[] = [];
   const dropped: string[] = [];
   const byIds = vi.fn(async (ids: string[]) => new Map(ids.map((id) => [id, recording(id, `Song ${id}`, 'Someone')])));
@@ -26,12 +26,13 @@ function world(text: string, more: Partial<FinderDeps> = {}) {
   const finder = new Finder({
     store,
     resolver: {
-      resolve: (song, { urgent = false } = {}) =>
+      resolve: (song, { urgent = false, deep = false } = {}) =>
         new Promise((resolve) => {
           const { title, artist } = song;
           lookups.push({
             title: title || song.link?.id || '',
             urgent,
+            deep,
             answer: (r) => resolve({ title, artist, match: recording(String(next++), title, artist), confidence: 1, check: false, others: [], problem: null, ...r }),
           });
         }),
@@ -93,6 +94,9 @@ describe('finding a whole pasted list', () => {
     w.lookups[1].answer({ match: recording('6', 'Title B', 'Artist B', { playable: false, preview: null }), problem: 'no-clip' });
     w.lookups[2].answer({ check: true });
     await settle();
+    // Looked for once more, further afield, now that every other song has had its turn.
+    expect(w.lookups[3]).toMatchObject({ title: 'Title A', deep: true });
+    w.lookups[3].answer({ match: null, problem: 'not-found', others: [recording('5', 'Title A (Live)', 'Artist A')] });
     w.measures[0].done();
     await settle();
     expect(w.order().map((x) => w.finder.phase(x))).toEqual(['stuck', 'stuck', 'ready']);
@@ -107,15 +111,34 @@ describe('finding a whole pasted list', () => {
     w.lookups[0].answer({ match: null, problem: 'offline' });
     w.lookups[1].answer({ match: null, problem: 'not-found' });
     await settle();
-    expect(w.lookups).toHaveLength(2);
+    w.lookups[2].answer({ match: null, problem: 'not-found' });
+    await settle();
+    expect(w.lookups.map((l) => l.title)).toEqual(['Title A', 'Title B', 'Title B']);
     await vi.advanceTimersByTimeAsync(46_000);
-    expect(w.lookups.slice(2).map((l) => l.title)).toEqual(['Title A']);
-    w.lookups[2].answer({});
+    expect(w.lookups.slice(3).map((l) => l.title)).toEqual(['Title A']);
+    w.lookups[3].answer({});
     await settle();
     w.measures[0].done();
     await settle();
     expect(w.finder.phase(w.order()[0])).toBe('ready');
     expect(w.store.get().songs[w.order()[0]].problem).toBeUndefined();
+  });
+
+  it('looks harder for what was not found only after everything else has had its turn', async () => {
+    const w = world(list(9));
+    w.finder.start();
+    w.lookups[0].answer({ match: null, problem: 'not-found' });
+    await settle();
+    expect(w.lookups.at(-1)).toMatchObject({ title: 'Title G', deep: false });
+    expect(w.finder.phase(w.id('Title A'))).toBe('waiting');
+    for (let i = 1; i < 9; i++) {
+      w.lookups[i].answer({});
+      await settle();
+    }
+    expect(w.lookups.at(-1)).toMatchObject({ title: 'Title A', deep: true });
+    w.lookups.at(-1)!.answer({});
+    await settle();
+    expect(w.store.get().songs[w.id('Title A')].audio).not.toBeNull();
   });
 
   it('asks for a fresh address when a clip will not download', async () => {
@@ -159,9 +182,48 @@ describe('finding a whole pasted list', () => {
     expect(w.store.get().pairs[pairKey(a, b)].verdict).toBe('works');
     expect(w.measures).toHaveLength(1);
   });
+
+  it('keeps two versions of a song apart when there is only one recording to play for both', async () => {
+    const w = world('Bicep - Glue\nBicep - Glue (Hammer Remix)\nBicep - Glue (Extended Mix)');
+    w.finder.start();
+    const glue = recording('9', 'Glue', 'Bicep');
+    w.lookups[0].answer({ match: glue });
+    w.lookups[1].answer({ match: glue, check: true, standsInFor: 'Hammer Remix' });
+    w.lookups[2].answer({ match: glue, standsInFor: 'Extended Mix' });
+    await settle();
+    expect(w.order()).toHaveLength(3);
+    expect(w.order().map((x) => w.store.get().songs[x].standsInFor)).toEqual([undefined, 'Hammer Remix', 'Extended Mix']);
+  });
 });
 
 describe('coming back another day', () => {
+  it('fetches no clip until one is about to be heard, though all are ready to be put in order', async () => {
+    const w = world(list(8));
+    w.finder.start();
+    for (let i = 0; i < 8; i++) {
+      w.lookups[i].answer({});
+      await settle();
+      w.measures[i].done();
+      await settle();
+    }
+    const saved = new SetStore({ getItem: () => JSON.stringify(w.store.get()), setItem: () => undefined, removeItem: () => undefined });
+    const again = world('', { store: saved });
+    again.finder.start();
+    await settle();
+    expect(again.finder.progress()).toMatchObject({ total: 8, ready: 8, busy: 0, stuck: 0 });
+    expect([again.lookups.length, again.byIds.mock.calls.length, again.measures.length]).toEqual([0, 0, 0]);
+    const { order } = currentSet(saved.get());
+    const waiting = again.finder.whenReady(order[2]);
+    again.finder.prefer([order[2]]);
+    await settle();
+    // One request tells where all of them are; only the one that is wanted is fetched.
+    expect(again.byIds.mock.calls.map(([ids]) => ids.length)).toEqual([8]);
+    expect(again.measures).toHaveLength(1);
+    again.measures[0].done();
+    expect(await waiting).not.toBeNull();
+    expect(order.map((id) => again.finder.phase(id))).toEqual(order.map((_, i) => (i === 2 ? 'ready' : 'resting')));
+  });
+
   it('asks where all the clips are in one request, and never searches again', async () => {
     const w = world(list(8));
     w.finder.start();
@@ -222,6 +284,58 @@ describe('songs the person owns', () => {
     expect(w.store.get().songs[w.order()[0]].audio).toEqual({ kind: 'file', id: 'a-Title A' });
     expect(w.measures.at(-1)!.url).toBe('file:a-Title A');
   });
+
+  it('leaves alone a recording that was chosen by hand', async () => {
+    const w = world('Artist A - Title A', { library: () => [] });
+    w.finder.start();
+    w.lookups[0].answer({});
+    await settle();
+    w.finder.choose(w.order()[0], recording('77', 'Title A (Live)', 'Artist A'), 'Changed the recording');
+    const tracks = [track('Title A', 'Artist A')];
+    const later = world('', { store: w.store, library: () => tracks });
+    later.finder.checkLibrary();
+    later.finder.start();
+    await settle();
+    expect(w.store.get().songs[w.order()[0]].audio).toMatchObject({ kind: 'apple', id: '77' });
+  });
+
+  it('goes back to the recording and the answers there were before, when that is undone', async () => {
+    const w = world('Artist A - Title A\nArtist B - Title B');
+    w.finder.start();
+    w.store.onSwitched = () => w.finder.recheck();
+    w.lookups[0].answer({});
+    w.lookups[1].answer({});
+    await settle();
+    w.measures.forEach((m) => m.done(124));
+    await settle();
+    const [a, b] = w.order();
+    w.store.act('Kept', (ws) => notePair(ws, a, b, { verdict: 'works' }));
+    w.finder.choose(a, recording('77', 'Title A (Live)', 'Artist A'), 'Changed the recording');
+    await settle();
+    w.measures.at(-1)!.done(150);
+    await settle();
+    expect(w.store.get().songs[a]).toMatchObject({ title: 'Title A (Live)', bpm: 150 });
+    expect(w.store.get().pairs[pairKey(a, b)]).toBeUndefined();
+    expect(w.store.undo()).toBe('Changed the recording');
+    await settle();
+    expect(w.store.get().songs[a]).toMatchObject({ title: 'Title A', bpm: 124, audio: { id: '100' } });
+    expect(w.store.get().pairs[pairKey(a, b)].verdict).toBe('works');
+    expect(w.finder.ready(a)).not.toBeNull();
+    expect(w.finder.phase(a)).toBe('ready');
+    w.store.redo();
+    await settle();
+    expect(w.store.get().songs[a]).toMatchObject({ title: 'Title A (Live)', bpm: 150 });
+    // Giving it a file is undone in the same way.
+    w.finder.attach(a, track('Title A', 'Artist A'), { label: 'Used your own file' });
+    await settle();
+    w.measures.at(-1)!.done(125);
+    await settle();
+    expect(w.finder.phase(a)).toBe('ready');
+    expect(w.store.undo()).toBe('Used your own file');
+    await settle();
+    expect(w.store.get().songs[a]).toMatchObject({ audio: { kind: 'apple', id: '77' }, bpm: 150 });
+    expect(w.finder.phase(a)).toBe('ready');
+  });
 });
 
 describe('waiting for a song', () => {
@@ -235,7 +349,7 @@ describe('waiting for a song', () => {
     void w.finder.whenReady(b).then((r) => (answers.b = r));
     void w.finder.whenReady(c, giveUp.signal).then((r) => (answers.c = r));
     w.lookups[0].answer({});
-    w.lookups[1].answer({ match: null, problem: 'not-found' });
+    w.lookups[1].answer({ match: null, problem: 'no-name' });
     await settle();
     expect(answers).toEqual({ b: null });
     w.measures[0].done();

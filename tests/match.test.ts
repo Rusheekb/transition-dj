@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SURE, rankMatches, searchText, type Candidate, type Wanted } from '../src/lib/match';
+import { SURE, rankMatches, searchText, standsInFor, type Candidate, type Wanted } from '../src/lib/match';
 
 const want = (artist: string, title: string, more: Partial<Wanted> = {}): Wanted => ({ artist, title, text: `${artist} ${title}`.trim(), ...more });
 const have = (artist: string, title: string, more: Partial<Candidate> = {}): Candidate => ({ artist, title, playable: true, ...more });
@@ -36,6 +36,66 @@ describe('choosing the song that was meant', () => {
     expect(best(want('RUFUS DU SOL', 'Innerbloom (Lane 8 Remix)'), results)).toEqual({ name: 'Rüfüs Du Sol – Innerbloom (Lane 8 Remix)', sure: true });
     // Only a different remix exists: offered, but not as a sure thing.
     expect(best(want('RUFUS DU SOL', 'Innerbloom (Solomun Remix)'), results)?.sure ?? false).toBe(false);
+  });
+
+  it('knows a named mix or edit from the plain song, though nobody calls it a remix', () => {
+    const plain = [have('Robin S', 'Show Me Love'), have('Robin S', 'Show Me Love (Radio Edit)')];
+    expect(best(want('Robin S', 'Show Me Love (Stonebridge Mix)'), plain)?.sure).toBe(false);
+    expect(best(want('Robin S', 'Show Me Love (Stonebridge Mix)'), [...plain, have('Robin S', 'Show Me Love (Stonebridge Mix)')])).toEqual({
+      name: 'Robin S – Show Me Love (Stonebridge Mix)',
+      sure: true,
+    });
+    expect(best(want('FISHER', 'Losing It (Chris Lake Edit)'), [have('FISHER', 'Losing It')])?.sure).toBe(false);
+    // Two remixers who share a first name.
+    expect(best(want('FISHER', 'Losing It (Chris Lake Remix)'), [have('FISHER', 'Losing It (Chris Lorenzo Remix)')])?.sure ?? false).toBe(false);
+    // These say how long it is, not whose it is.
+    for (const same of ['Original Mix', 'Extended Mix', 'Radio Edit', 'Club Version', 'Full Length Version', '12" Mix']) {
+      expect(best(want('Robin S', `Show Me Love (${same})`), plain.slice(0, 1)), same).toEqual({ name: 'Robin S – Show Me Love', sure: true });
+    }
+  });
+
+  it('is not put off by brackets that belong to the name', () => {
+    for (const [title, found] of [
+      ['(It Goes Like) Nanana - Edit', '(It Goes Like) Nanana - Edit'],
+      ['(It Goes Like) Nanana', '(It Goes Like) Nanana - Edit'],
+      ['B.O.T.A. (Baddest Of Them All) - Edit', 'B.O.T.A. (Baddest Of Them All)'],
+      ['BOTA (Chris Lake Remix)', 'B.O.T.A. (Baddest Of Them All) [Chris Lake Remix]'],
+    ])
+      expect(best(want('Eliza Rose', title), [have('Eliza Rose', found)]), title).toEqual({ name: `Eliza Rose – ${found}`, sure: true });
+  });
+
+  it('takes the length that was asked for when there are several', () => {
+    const both = [have('FISHER', 'Losing It'), have('FISHER', 'Losing It (Radio Edit)'), have('FISHER', 'Losing It (Extended Mix)')];
+    expect(best(want('FISHER', 'Losing It (Extended Mix)'), both)?.name).toBe('FISHER – Losing It (Extended Mix)');
+    expect(best(want('FISHER', 'Losing It (Radio Edit)'), both)?.name).toBe('FISHER – Losing It (Radio Edit)');
+    // Nothing said: the usual one, and not the long one, whose clip is often only its intro.
+    expect(best(want('FISHER', 'Losing It'), both)?.name).toBe('FISHER – Losing It');
+    expect(best(want('FISHER', 'Losing It'), [both[2], both[0]])?.name).toBe('FISHER – Losing It');
+  });
+
+  it('says which version was asked for when another one stands in', () => {
+    expect(standsInFor('Losing It (Extended Mix)', 'Losing It')).toBe('Extended Mix');
+    expect(standsInFor('Losing It - Extended Mix', 'Losing It (Extended Mix)')).toBeNull();
+    expect(standsInFor('Losing It (Original Mix)', 'Losing It')).toBeNull();
+    expect(standsInFor('Losing It', 'Losing It (Radio Edit)')).toBeNull();
+    expect(standsInFor('Glue (Hammer Remix)', 'Glue')).toBe('Hammer Remix');
+    expect(standsInFor('Glue (Hammer Remix)', 'Glue [Hammer Remix]')).toBeNull();
+    expect(standsInFor('Glue (Hammer Remix)', 'Glue (Sasha Remix)')).toBe('Hammer Remix');
+    expect(standsInFor('Starry Night (Live)', 'Starry Night')).toBe('Live');
+    expect(standsInFor('B.O.T.A. (Baddest Of Them All)', 'B.O.T.A.')).toBeNull();
+  });
+
+  it('asks when a live take or a cut from a DJ mix stands in for the song', () => {
+    expect(best(want('Peggy Gou', 'Starry Night (Live)'), [have('Peggy Gou', 'Starry Night')])?.sure).toBe(false);
+    expect(best(want('Peggy Gou', 'Starry Night'), [have('Peggy Gou', 'Starry Night (Mixed)')])?.sure ?? false).toBe(false);
+    expect(best(want('Peggy Gou', 'Starry Night'), [have('Peggy Gou', 'Starry Night (Mix Cut)'), have('Peggy Gou', 'Starry Night')])?.name).toBe('Peggy Gou – Starry Night');
+  });
+
+  it('takes a file without an artist for a possible match, and a sure one only when the length agrees', () => {
+    const file = (seconds: number) => [have('', 'Losing It', { seconds })];
+    expect(best(want('FISHER', 'Losing It', { seconds: 248 }), file(370))).toEqual({ name: ' – Losing It', sure: false });
+    expect(best(want('FISHER', 'Losing It', { seconds: 248 }), file(248))).toEqual({ name: ' – Losing It', sure: true });
+    expect(best(want('FISHER', 'Losing It', { seconds: 248 }), [have('', 'Stop It', { seconds: 248 })])?.sure ?? false).toBe(false);
   });
 
   it('reads artist credits written in different ways', () => {

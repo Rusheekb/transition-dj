@@ -1,11 +1,11 @@
-import { currentSet, emptyWorkspace, readWorkspace, tidy, type DjSet, type PairNote, type Workspace } from './model';
+import { currentSet, emptyWorkspace, readWorkspace, tidy, type DjSet, type PairNote, type SetSong, type Workspace } from './model';
 
 /**
  * Holds the workspace: tells the page when it changes, undoes and redoes what
  * the person did, and keeps it in this browser.
  *
- * Undo covers decisions (order, crate, verdicts, names) and not facts found out
- * meanwhile, so undoing a move never un-finds a song.
+ * Undo covers decisions (order, crate, verdicts, names, which recording to use)
+ * and not facts found out meanwhile, so undoing a move never un-finds a song.
  */
 
 const KEY = 'transition-dj:sets';
@@ -20,6 +20,16 @@ interface Step {
   sets: DjSet[];
   current: string;
   pairs: Record<string, PairNote>;
+  /** Songs the step itself changed, as they were before it. */
+  songs: Record<string, SetSong>;
+  /** Steps with the same group are undone together: twenty files dropped at once. */
+  group?: string;
+}
+
+/** Songs that are in both, and not the same any more. */
+function changedSongs(before: Workspace, after: Workspace): Record<string, SetSong> {
+  if (before.songs === after.songs) return {};
+  return Object.fromEntries(Object.entries(before.songs).filter(([id, song]) => after.songs[id] && after.songs[id] !== song));
 }
 
 /** The parts of localStorage used, so tests can hand in their own. */
@@ -45,6 +55,8 @@ export class SetStore {
   saved = true;
   /** The mark of the step that was last undone or redone. */
   returned: unknown = undefined;
+  /** Called when songs may have become others than they were: after undoing, and when another tab has saved. */
+  onSwitched: (() => void) | null = null;
 
   constructor(private storage: Storage | null = browserStorage()) {
     this.ws = this.load() ?? emptyWorkspace();
@@ -58,10 +70,15 @@ export class SetStore {
   };
 
   /** Something the person did. Can be undone. */
-  act(label: string, change: (ws: Workspace) => Workspace, mark?: unknown): boolean {
+  act(label: string, change: (ws: Workspace) => Workspace, mark?: unknown, group?: string): boolean {
     const next = change(this.ws);
     if (next === this.ws) return false;
-    this.past.push(this.snapshot(label, mark));
+    const songs = changedSongs(this.ws, next);
+    const last = this.past.at(-1);
+    if (group !== undefined && last?.group === group) {
+      last.songs = { ...songs, ...last.songs };
+      last.label = label;
+    } else this.past.push({ ...this.snapshot(label, mark), songs, group });
     if (this.past.length > UNDO_LIMIT) this.past.shift();
     this.future = [];
     this.replace(next);
@@ -84,6 +101,7 @@ export class SetStore {
         return { ...s, order, crate: swap(s.crate).filter((id) => !order.includes(id)), pasted: swap(s.pasted), opener: s.opener === from ? to : s.opener, closer: s.closer === from ? to : s.closer };
       });
       step.pairs = Object.fromEntries(Object.entries(step.pairs).map(([key, note]) => [key.split('>').map((id) => (id === from ? to : id)).join('>'), note]));
+      delete step.songs[from];
     }
   }
 
@@ -107,15 +125,17 @@ export class SetStore {
   private travel(from: Step[], to: Step[]): string | null {
     const step = from.pop();
     if (!step) return null;
-    to.push(this.snapshot(step.label, step.mark));
+    const now = Object.fromEntries(Object.keys(step.songs).flatMap((id) => (this.ws.songs[id] ? [[id, this.ws.songs[id]]] : [])));
+    to.push({ ...this.snapshot(step.label, step.mark), songs: now, group: step.group });
     this.returned = step.mark;
-    this.replace({ ...this.ws, sets: step.sets, current: step.current, pairs: step.pairs });
+    this.replace({ ...this.ws, sets: step.sets, current: step.current, pairs: step.pairs, songs: { ...this.ws.songs, ...step.songs } });
+    this.onSwitched?.();
     return step.label;
   }
 
   private snapshot(label: string, mark?: unknown): Step {
     const { sets, current, pairs } = this.ws;
-    return { label, mark, sets, current, pairs };
+    return { label, mark, sets, current, pairs, songs: {} };
   }
 
   private replace(next: Workspace): void {
@@ -173,6 +193,7 @@ export class SetStore {
     this.past = [];
     this.future = [];
     this.tell();
+    this.onSwitched?.();
   }
 
   /** Follow other tabs, and save before the page goes away. Returns a function that stops. */

@@ -24,9 +24,11 @@ import type { SetStore } from './store';
 /**
  * Going through a set one change-over at a time.
  *
- * There are two answers: keep the two songs together, or try another song after
- * the first. Either one plays the next thing at once. Trying changes nothing in
- * the set until something is kept, so nobody can lose their place by listening.
+ * The question is always whether two songs go together. "Works" keeps them
+ * together and goes on; "Try another" plays the next best song in the same
+ * place. Trying changes nothing in the set until something works, and says
+ * nothing about the song that was left: only what somebody actually said is
+ * remembered.
  *
  * While the page is the one putting songs in order, whatever lies below the
  * change-over on the player may still move; what lies above never does.
@@ -47,8 +49,12 @@ export interface RunState {
   /** Change-overs that a move has made, still to be played. */
   joins: [string, string][];
   joinCount: number;
+  /** Play was pressed before it was known what comes first; sound starts by itself. */
+  starting: boolean;
   /** Go on by itself when a change-over has ended. */
   rolling: boolean;
+  /** Never play anything but at a press of play: answers only move on. */
+  quiet: boolean;
   /** The end of the set was reached. */
   over: boolean;
   /** Every song that could come next has been tried here. */
@@ -60,7 +66,7 @@ export interface RunState {
 export interface RunDeps {
   store: SetStore;
   finder: Pick<Finder, 'phase' | 'progress' | 'subscribe' | 'ready' | 'fix'>;
-  player: Pick<Player, 'playPair' | 'stop' | 'get' | 'anticipate' | 'onFinished' | 'isOn'>;
+  player: Pick<Player, 'playPair' | 'stop' | 'get' | 'anticipate' | 'onFinished' | 'isOn' | 'wake' | 'progress'>;
   now?: () => number;
 }
 
@@ -69,7 +75,7 @@ interface Mark {
   tried: string[];
 }
 
-const START: RunState = { at: null, trying: false, tried: [], joins: [], joinCount: 0, rolling: false, over: false, exhausted: false, said: { text: '', n: 0 } };
+const START: RunState = { at: null, trying: false, tried: [], joins: [], joinCount: 0, starting: false, rolling: false, quiet: false, over: false, exhausted: false, said: { text: '', n: 0 } };
 /** A second press this soon is a slip of the finger, about something nobody has heard yet. */
 const DOUBLE_PRESS_MS = 400;
 /** The pause between two change-overs that play by themselves. */
@@ -93,6 +99,10 @@ export class Run {
   private orderTimer: ReturnType<typeof setTimeout> | null = null;
   private nextTimer: ReturnType<typeof setTimeout> | null = null;
   private lastAnswer = -Infinity;
+  /** The change-over that ended just before this one began by itself. People answer a moment late. */
+  private justEnded: Place | null = null;
+  /** Follow-ups in the order they had when this place was reached, so that the list does not move while it is used. */
+  private ranking: { from: string; known: number; ids: string[] } | null = null;
   /** Change-overs there were before a series of moves. */
   private before: Set<string> | null = null;
   /** Which way things go by themselves: on through the set, or on through the alternatives. */
@@ -117,6 +127,7 @@ export class Run {
     this.deps.player.onFinished = this.finished;
     this.check();
     this.tend();
+    this.getFirstReady();
     return () => {
       for (const stop of this.stops) stop();
       this.stops = [];
@@ -171,20 +182,26 @@ export class Run {
     });
   }
 
-  /** The first change-over from a place on that still wants an answer. */
+  /** Whether both songs have a sound, or may still get one. */
+  private playable(from: string, to: string): boolean {
+    return this.deps.finder.phase(from) !== 'stuck' && this.deps.finder.phase(to) !== 'stuck';
+  }
+
+  /** The first change-over from a place on that still wants an answer. Those with a silent song are passed over. */
   private open(start: number, fresh = false): Place | null {
     const pairs = changeOvers(currentSet(this.deps.store.get()));
     for (let i = Math.max(0, start); i < pairs.length; i++) {
       const [from, to] = pairs[i];
       const note = this.note(from, to);
-      if (!note?.verdict && !(fresh && note?.heard)) return { from, to };
+      if (!note?.verdict && !(fresh && note?.heard) && this.playable(from, to)) return { from, to };
     }
     return null;
   }
 
   private top(): Place | null {
     const pairs = changeOvers(currentSet(this.deps.store.get()));
-    return this.open(0) ?? (pairs.length ? { from: pairs[0][0], to: pairs[0][1] } : null);
+    const first = pairs.find(([a, b]) => this.playable(a, b)) ?? pairs[0];
+    return this.open(0) ?? (first ? { from: first[0], to: first[1] } : null);
   }
 
   /** Keep what is on the player in step with the set, however the set was changed. */
@@ -198,7 +215,7 @@ export class Run {
       this.firstOrder = this.fullOrder = set.order.length > 1 && this.decided(ws);
       this.hold();
       this.deps.player.stop();
-      this.set({ ...START, rolling: this.state.rolling, said: this.state.said, at: this.top() });
+      this.set({ ...START, rolling: this.state.rolling, quiet: this.state.quiet, said: this.state.said, at: this.top() });
       return;
     }
     if (set.order.length > this.size) {
@@ -242,6 +259,8 @@ export class Run {
   /** Called whenever the search has found something out. */
   private tend = (): void => {
     const { store, finder } = this.deps;
+    // The song at the top may just have turned out to have no sound.
+    if (!this.touched && this.state.at && !this.playable(this.state.at.from, this.state.at.to)) this.check();
     const ws = store.get();
     const set = currentSet(ws);
     if (!set.auto || set.order.length < 3 || (this.firstOrder && this.fullOrder)) return;
@@ -255,6 +274,8 @@ export class Run {
         this.waitedFrom = null;
         this.firstOrder = true;
         store.learn((w) => setOrder(w, growOrder(w, { settled: this.settled() })));
+        if (this.state.starting) this.play();
+        else this.getFirstReady();
       } else {
         this.orderTimer ??= setTimeout(() => {
           this.orderTimer = null;
@@ -284,24 +305,72 @@ export class Run {
     this.nextTimer = null;
   }
 
-  /** Play what is on the player. */
+  /** True while it is still open which two songs come first. */
+  private undecided(): boolean {
+    return !this.touched && !this.firstOrder && currentSet(this.deps.store.get()).auto && currentSet(this.deps.store.get()).order.length > 2;
+  }
+
+  /** Play what is on the player. Call it from a press. */
   play(length: AuditionLength = 'short'): void {
     const { at } = this.state;
     this.hold();
     if (!at) return;
+    if (this.undecided()) {
+      // Whichever two songs were pasted first seldom go together. In a moment it will be known which do.
+      void this.deps.player.wake();
+      this.set({ starting: true });
+      return this.tend();
+    }
     this.touched = true;
     this.before = null;
-    if (this.state.over) this.set({ over: false });
-    void this.deps.player.playPair(at.from, at.to, length).then(() => this.getNextReady());
+    this.justEnded = null;
+    if (this.state.over || this.state.starting) this.set({ over: false, starting: false });
+    // Settles the order in which others are offered here, before any answer can change it.
+    this.followers(at.from);
+    void this.deps.player.playPair(at.from, at.to, length).then(() => {
+      if (!this.passOver(at)) this.getNextReady();
+    });
+  }
+
+  /** A song that was still being looked for turned out to have no sound: go on to one that has. */
+  private passOver({ from, to }: Place): boolean {
+    const { at, trying, joins } = this.state;
+    const { now, problem } = this.deps.player.get();
+    if (problem !== 'no-sound' || now?.kind !== 'pair' || now.from !== from || now.to !== to || at?.from !== from || at.to !== to) return false;
+    const { phase } = this.deps.finder;
+    // With the network gone, everything is stuck, and going on would only run to the end.
+    if (joins.length || !currentSet(this.deps.store.get()).order.some((id) => phase(id) !== 'stuck' && id !== from && id !== to)) return false;
+    const silent = phase(to) === 'stuck' ? to : from;
+    if (trying && silent === to) this.tryNext();
+    else {
+      const next = this.open(this.index() + 1);
+      if (!next) return false;
+      this.look(next.from, next.to);
+      this.play();
+    }
+    this.say(`There is no sound for ${this.name(silent)}. Going on to the next.`);
+    return true;
+  }
+
+  /** What an answer leads to: the next sound, or silence for those who want to press play themselves. */
+  private playOn(): void {
+    const { at, quiet } = this.state;
+    if (quiet) {
+      this.stop();
+      if (at) void this.deps.player.anticipate([[at.from, at.to]]);
+    }
+    // A late answer about the one before: this one is playing already.
+    else if (!at || !this.deps.player.isOn(at.from, at.to)) this.play();
   }
 
   stop(): void {
     this.hold();
+    if (this.state.starting) this.set({ starting: false });
     this.deps.player.stop();
   }
 
   toggle(): void {
-    if (this.sounding() || this.nextTimer) this.stop();
+    if (this.sounding() || this.nextTimer || this.state.starting) this.stop();
     else this.play();
   }
 
@@ -318,14 +387,17 @@ export class Run {
     if (i < 0 || from === to) return;
     this.hold();
     this.touched = true;
+    this.justEnded = null;
     const trying = order[i + 1] !== to;
-    const same = this.state.at?.from === from;
-    const tried = same ? this.state.tried : order[i + 1] ? [order[i + 1]] : [];
+    const { at } = this.state;
+    const tried = at?.from === from ? [...new Set([...this.state.tried, at.to])] : order[i + 1] ? [order[i + 1]] : [];
     this.heading = trying ? 'other' : 'on';
-    this.set({ at: { from, to }, trying, tried: tried.includes(to) ? tried : [...tried, to], joins: [], joinCount: 0, over: false, exhausted: false });
+    this.set({ starting: false, at: { from, to }, trying, tried: tried.includes(to) ? tried : [...tried, to], joins: [], joinCount: 0, over: false, exhausted: false });
   }
 
+  /** Play this one. Asking for it again takes back that it does not work. */
   playAt(from: string, to: string): void {
+    if (this.note(from, to)?.verdict === 'no') this.deps.store.learn((ws) => notePair(ws, from, to, { verdict: undefined }));
     this.look(from, to);
     this.play();
   }
@@ -335,7 +407,8 @@ export class Run {
     const pairs = changeOvers(currentSet(this.deps.store.get()));
     const i = this.index();
     // Leaving a song that was only being tried puts back the one whose place it is.
-    const j = this.state.trying && by < 0 ? i : i + by;
+    let j = this.state.trying && by < 0 ? i : i + by;
+    while (j >= 0 && j < pairs.length && !this.playable(...pairs[j])) j += by;
     if (j < 0) return;
     if (j >= pairs.length) return this.finish();
     this.heading = 'on';
@@ -344,12 +417,35 @@ export class Run {
     else this.deps.player.stop();
   }
 
+  /** Leave this place as it is, without an answer, and go on to the next that wants one. */
+  skip(): void {
+    if (!this.state.at || this.state.over || this.slip()) return;
+    const next = this.open(this.index() + 1);
+    this.touched = true;
+    if (!next) return this.finish();
+    this.heading = 'on';
+    this.look(next.from, next.to);
+    this.sayNext('Skipped.');
+    this.playOn();
+  }
+
+  private sayNext(what: string): void {
+    const { at } = this.state;
+    this.say(at ? `${what} Next: ${this.name(at.from)} into ${this.name(at.to)}.` : what);
+  }
+
   private finish(): void {
     this.stop();
     this.set({ over: true, joins: [], joinCount: 0 });
   }
 
-  /** Have both next sounds ready: the one for "keep" and the one for "another". */
+  /** Have the first sound ready, so that it starts at the press. */
+  private getFirstReady(): void {
+    const { at } = this.state;
+    if (at && !this.touched && !this.undecided()) void this.deps.player.anticipate([[at.from, at.to]]);
+  }
+
+  /** Have both next sounds ready: the one for "works" and the one for "another". */
   private getNextReady(): void {
     const { at, trying, joins } = this.state;
     if (!at || !this.sounding()) return;
@@ -370,16 +466,15 @@ export class Run {
       this.hold();
       this.nextTimer = setTimeout(() => {
         this.nextTimer = null;
-        // A press that comes just now was about the one before.
-        this.lastAnswer = this.now();
         go();
+        this.justEnded = at;
       }, BREATH_MS);
     };
     if (joins.length) {
       const [, ...rest] = joins;
       if (rest.length) later(() => this.playJoin(rest));
       else this.set({ joins: [], joinCount: 0 });
-    } else if (rolling) {
+    } else if (rolling && !this.state.quiet) {
       if (this.heading === 'on') later(() => this.step(1, true));
       else if (tried.length < TRIES_ALONE) later(() => this.tryNext());
     }
@@ -390,7 +485,27 @@ export class Run {
     this.set({ rolling });
   }
 
-  // ── The two answers ───────────────────────────────────────────────────────
+  setQuiet(quiet: boolean): void {
+    if (quiet) this.hold();
+    this.set({ quiet });
+  }
+
+  // ── Answers ───────────────────────────────────────────────────────────────
+
+  /**
+   * Which change-over an answer is about: the one on the player, or the one
+   * before it while this one has only just begun by itself. Until its second song
+   * has come in there is nothing to say about it yet.
+   */
+  private meant(): Place | null {
+    const { at } = this.state;
+    const before = this.justEnded;
+    if (!before || !at || !this.sounding()) return at;
+    const p = this.deps.player.progress();
+    if (p && p.elapsed >= p.inAt) return at;
+    this.look(before.from, before.to);
+    return this.state.at;
+  }
 
   private slip(): boolean {
     const now = this.now();
@@ -403,19 +518,22 @@ export class Run {
     return { at: this.state.at, tried: this.state.tried };
   }
 
-  /** These two stay together. Goes on to the next change-over that wants an answer. */
+  /** These two go together, and stay together. Goes on to the next change-over that wants an answer. */
   keep(): void {
     const { store } = this.deps;
-    const { at, trying } = this.state;
-    if (!at || this.state.over || this.slip()) return;
+    if (!this.state.at || this.state.over || this.slip()) return;
+    const at = this.meant();
+    if (!at) return;
+    const { trying } = this.state;
     const { from, to } = at;
+    const label = `“${this.name(from)}” into “${this.name(to)}” works`;
     if (this.state.joins.length > 1 && !trying) {
-      store.act(`Kept ${this.name(from)} into ${this.name(to)}`, (ws) => notePair(ws, from, to, { verdict: 'works', heard: true }), this.mark());
+      store.act(label, (ws) => notePair(ws, from, to, { verdict: 'works', heard: true }), this.mark());
       return this.playJoin(this.state.joins.slice(1));
     }
     let next: Place | null = null;
     store.act(
-      `Kept ${this.name(from)} into ${this.name(to)}`,
+      label,
       (ws) => {
         let changed = trying ? bringBehind(ws, from, to) : ws;
         changed = notePair(changed, from, to, { verdict: 'works', heard: true });
@@ -432,50 +550,86 @@ export class Run {
     this.touched = true;
     const i = currentSet(store.get()).order.indexOf(to);
     next = this.open(i);
-    const kept = changeOvers(currentSet(store.get())).filter(([a, b]) => this.note(a, b)?.verdict === 'works').length;
-    this.say(`Kept. ${kept} of ${currentSet(store.get()).order.length - 1}.`);
-    if (!next) return this.finish();
+    const pairs = changeOvers(currentSet(store.get()));
+    const kept = pairs.filter(([a, b]) => this.note(a, b)?.verdict === 'works').length;
+    const count = `${kept} of ${pairs.length} ${kept === 1 ? 'works' : 'work'}.`;
+    if (!next) {
+      this.say(`Works. ${count}`);
+      return this.finish();
+    }
     this.heading = 'on';
     this.look(next.from, next.to);
-    this.play();
+    this.sayNext(`Works. ${count}`);
+    this.playOn();
     if (trying && this.fullOrder) setTimeout(() => this.refine(), 200);
   }
 
-  /** Not these two: hear the next best song after the first one. */
+  /** Hear the next best song in this place. Says nothing about the one that was heard. */
   another(): void {
-    const { store } = this.deps;
-    const { at } = this.state;
-    if (!at || this.state.over || this.slip()) return;
-    // Only what has been heard can have been turned down.
-    const note = this.note(at.from, at.to);
-    if (note?.heard && note.verdict !== 'works' && note.verdict !== 'no') {
-      store.act(`Passed ${this.name(at.from)} into ${this.name(at.to)}`, (ws) => notePair(ws, at.from, at.to, { verdict: 'no' }), this.mark());
-    }
+    if (!this.state.at || this.state.over || this.slip()) return;
+    if (this.meant()) this.tryNext();
+  }
+
+  /** These two do not go together, which is remembered. Then as `another`. */
+  reject(): void {
+    if (!this.state.at || this.state.over || this.slip()) return;
+    const at = this.meant();
+    if (!at) return;
+    const label = `“${this.name(at.from)}” into “${this.name(at.to)}” does not work`;
+    this.deps.store.act(label, (ws) => notePair(ws, at.from, at.to, { verdict: 'no', heard: true }), this.mark());
     this.tryNext();
+  }
+
+  /** A good second choice for this place. It is remembered, and the set stays as it is. */
+  alsoWorks(): void {
+    if (!this.state.at || !this.state.trying || this.slip()) return;
+    const at = this.meant();
+    if (!at) return;
+    const label = `“${this.name(at.from)}” into “${this.name(at.to)}” works too`;
+    this.deps.store.act(label, (ws) => notePair(ws, at.from, at.to, { verdict: 'works', heard: true }), this.mark());
+    this.say(`${label}. The set stays as it was.`);
   }
 
   private tryNext(): void {
     const id = this.nextToTry();
     this.touched = true;
-    if (id) return this.tryOut(id);
+    if (id) {
+      this.tryLook(id);
+      return this.playOn();
+    }
     this.stop();
     this.set({ exhausted: true });
+    this.say('No other song left to try here.');
   }
 
-  /** Hear a particular song in this place. */
-  tryOut(id: string): void {
+  private tryLook(id: string): void {
     const { at } = this.state;
     if (!at) return;
     this.look(at.from, id);
     this.heading = 'other';
-    const { tried } = this.state;
-    this.say(`Trying ${this.name(id)}, number ${tried.indexOf(id) + 1}.`);
+    this.say(`Trying ${this.name(id)}, number ${this.state.tried.indexOf(id) + 1}.`);
+  }
+
+  /** Hear a particular song in this place. */
+  tryOut(id: string): void {
+    this.tryLook(id);
     this.play();
   }
 
-  /** What could follow the song on the player, best first, without those already tied to another place. */
+  /**
+   * What could follow a song, best first. In an order of the person's own it
+   * would stand before the song that is there now, so it has to lead on to that.
+   */
   followers(from: string): FollowUp[] {
-    return followUps(this.deps.store.get(), from);
+    const ws = this.deps.store.get();
+    const { order, auto } = currentSet(ws);
+    const there = order[order.indexOf(from) + 1];
+    const now = followUps(ws, from, { into: auto ? undefined : there });
+    const all = auto || !there ? now : [...now, ...followUps(ws, from).filter((f) => f.id === there)];
+    const known = all.filter((f) => f.fit).length;
+    if (this.ranking?.from !== from || this.ranking.known !== known) this.ranking = { from, known, ids: all.sort((x, y) => y.rank - x.rank).map((f) => f.id) };
+    const place = new Map(this.ranking.ids.map((id, i) => [id, i]));
+    return all.sort((x, y) => (place.get(x.id) ?? Infinity) - (place.get(y.id) ?? Infinity) || y.rank - x.rank);
   }
 
   private nextToTry(): string | null {
@@ -489,8 +643,9 @@ export class Run {
       return (leader !== undefined && leader !== at.from && ws.pairs[pairKey(leader, id)]?.verdict === 'works') || chainFrom(ws, id).includes(at.from);
     };
     const free = this.followers(at.from).filter((f) => !tried.includes(f.id) && f.id !== at.to && f.rank > -1 && !tied(f.id));
-    // One that is ready now beats a slightly better one that is not.
-    return (free.find((f) => this.deps.finder.phase(f.id) === 'ready') ?? free.find((f) => this.deps.finder.phase(f.id) !== 'stuck'))?.id ?? null;
+    // One that can play now beats a slightly better one that cannot yet.
+    const soon = free.find((f) => ['ready', 'resting'].includes(this.deps.finder.phase(f.id)));
+    return (soon ?? free.find((f) => this.deps.finder.phase(f.id) !== 'stuck'))?.id ?? null;
   }
 
   /** Take back that two songs belong together, or that they do not. */
@@ -622,11 +777,22 @@ export class Run {
     this.play();
   }
 
-  /** From the end of the set: hear what was not kept once more. */
+  /** From the end of the set: hear once more what does not work yet, all of it open again. */
   hearRest(): void {
-    const pairs = changeOvers(currentSet(this.deps.store.get()));
-    const next = pairs.find(([a, b]) => this.note(a, b)?.verdict !== 'works');
-    if (next) this.playAt(next[0], next[1]);
+    this.deps.store.learn((ws) => changeOvers(currentSet(ws)).reduce((w, [a, b]) => (w.pairs[pairKey(a, b)]?.verdict === 'no' ? notePair(w, a, b, { verdict: undefined }) : w), ws));
+    const next = this.open(0);
+    if (next) this.playAt(next.from, next.to);
+  }
+
+  /** The set is long enough: everything below a place is set aside. */
+  endAt(id: string): void {
+    const { store } = this.deps;
+    const { order } = currentSet(store.get());
+    const i = order.indexOf(id);
+    if (i < 0 || i === order.length - 1) return;
+    this.stop();
+    store.act(`Ended the set with “${this.name(id)}”`, (ws) => setOrder(ws, order.slice(0, i + 1)), this.mark());
+    this.say(`The set ends with ${this.name(id)}. ${order.length - 1 - i} songs are set aside.`);
   }
 
   // ── Undo ──────────────────────────────────────────────────────────────────

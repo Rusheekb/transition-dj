@@ -28,6 +28,13 @@ export interface ReadySong {
   gain: number;
 }
 
+/** Part of a song's sound. */
+export interface SoundPart {
+  buffer: AudioBuffer;
+  /** Where in the song it begins, in seconds. */
+  from: number;
+}
+
 export interface ShelfDeps {
   /** A saved library file with its analysis. Null when it is gone. */
   openFile: (id: string) => Promise<{ audio: Blob; payload: TrackPayload; options: AnalysisOptions } | null>;
@@ -36,7 +43,7 @@ export interface ShelfDeps {
 const DEMO_RATE = 44100;
 /** Loudness everything is brought to, in dBFS measured over the loud parts. */
 const TARGET_DB = -13;
-/** Songs being downloaded or decoded at the same time. */
+/** Clips being downloaded or decoded at the same time. */
 const AT_ONCE = 4;
 const MB = 1024 * 1024;
 /** Phones have less to spare, and a tab that uses too much is closed without warning. */
@@ -63,12 +70,14 @@ function peakOf(samples: Float32Array): number {
 /** Every song in use: its measurements, and its sound when wanted. */
 export class Shelf {
   private measured = new Map<string, Promise<ReadySong>>();
+  /**
+   * About ten clips on a phone and thirty on a computer. Clips may be streamed
+   * but not kept, so one that is dropped from here is simply fetched again.
+   */
   private decoded = new AudioCache((smallDevice ? 110 : 320) * MB);
-  /** Undecoded clips, about 1 MB each, so a song dropped from `decoded` need not be downloaded again. */
-  private bytes = new Map<string, ArrayBuffer>();
-  private bytesHeld = 0;
-  private busy = 0;
-  private line: (() => void)[] = [];
+  private clips = new Turns(AT_ONCE);
+  /** A whole song takes about 100 MB while it is being decoded, so these go one at a time where memory is short. */
+  private files = new Turns(smallDevice ? 1 : 2);
 
   constructor(private deps: ShelfDeps) {}
 
@@ -89,14 +98,24 @@ export class Shelf {
     return this.decoded.get(refKey(ref), () => this.decode(ref));
   }
 
+  /**
+   * The sound from one moment of a song to another. A clip comes whole; of a
+   * file only that part is kept, because three whole songs are more than a phone
+   * has to spare.
+   */
+  async part(ref: AudioRef, from: number, to: number): Promise<SoundPart> {
+    if (ref.kind !== 'file') return { buffer: await this.sound(ref), from: 0 };
+    const start = Math.max(0, Math.floor(from * 10) / 10);
+    const end = Math.ceil(to * 10) / 10;
+    const buffer = await this.decoded.get(`${refKey(ref)}@${start}-${end}`, async () => cut(await this.decode(ref), start, end));
+    return { buffer, from: start };
+  }
+
   /** Forget a song, for example when its preview address has stopped working. */
   drop(ref: AudioRef): void {
     const key = refKey(ref);
     this.measured.delete(key);
     this.decoded.drop(key);
-    const held = this.bytes.get(key);
-    if (held) this.bytesHeld -= held.byteLength;
-    this.bytes.delete(key);
   }
 
   private async measureNow(ref: AudioRef, bpmHint?: number): Promise<ReadySong> {
@@ -125,43 +144,45 @@ export class Shelf {
       if (!audio) throw new Error('The demo track could not be built.');
       return bufferFromMono(audio, DEMO_RATE);
     }
-    return this.inTurn(async () => {
-      if (ref.kind === 'file') {
+    if (ref.kind === 'file') {
+      return this.files.take(async () => {
         const file = await this.deps.openFile(ref.id);
         if (!file) throw new Error('That file is no longer in your library.');
         return decodeFile(file.audio);
-      }
-      const key = refKey(ref);
-      let clip = this.bytes.get(key);
-      if (!clip) {
-        clip = await fetchPreview(ref.url);
-        this.hold(key, clip);
-      }
-      return decodeFile(new Blob([clip]));
-    });
-  }
-
-  private hold(key: string, clip: ArrayBuffer): void {
-    this.bytes.set(key, clip);
-    this.bytesHeld += clip.byteLength;
-    const budget = (smallDevice ? 48 : 160) * MB;
-    for (const [oldest, held] of this.bytes) {
-      if (this.bytesHeld <= budget || oldest === key) break;
-      this.bytes.delete(oldest);
-      this.bytesHeld -= held.byteLength;
+      });
     }
+    return this.clips.take(async () => decodeFile(new Blob([await fetchPreview(ref.url)])));
+  }
+}
+
+/** Lets so many jobs run at a time; the others wait in line. */
+class Turns {
+  private free: number;
+  private line: (() => void)[] = [];
+
+  constructor(atOnce: number) {
+    this.free = atOnce;
   }
 
-  private async inTurn<T>(work: () => Promise<T>): Promise<T> {
-    if (this.busy >= AT_ONCE) await new Promise<void>((go) => this.line.push(go));
-    this.busy++;
+  async take<T>(work: () => Promise<T>): Promise<T> {
+    if (this.free > 0) this.free--;
+    else await new Promise<void>((go) => this.line.push(go));
     try {
       return await work();
     } finally {
-      this.busy--;
-      this.line.shift()?.();
+      const next = this.line.shift();
+      if (next) next();
+      else this.free++;
     }
   }
+}
+
+function cut(whole: AudioBuffer, from: number, to: number): AudioBuffer {
+  const start = Math.min(whole.length - 1, Math.round(from * whole.sampleRate));
+  const end = Math.max(start + 1, Math.min(whole.length, Math.round(to * whole.sampleRate)));
+  const out = new AudioBuffer({ length: end - start, numberOfChannels: whole.numberOfChannels, sampleRate: whole.sampleRate });
+  for (let c = 0; c < whole.numberOfChannels; c++) out.copyToChannel(whole.getChannelData(c).subarray(start, end), c);
+  return out;
 }
 
 /** Read a song's measurements again with other options. The key stays what it was decided to be. */

@@ -53,12 +53,15 @@ function words(text: string): string[] {
 }
 
 // The same recording under a different label.
-const SAME_RECORDING = /^(original|extended|radio|club|album|single|main|full|mix|edit|version|remaster|remastered|explicit|clean|deluxe|bonus|track|digital|mono|stereo|official|audio|video|music|lyric|lyrics|visualizer|hd|hq|(19|20)\d\d)$/;
+const SAME_RECORDING =
+  /^(original|extended|short|long|radio|club|album|single|main|full|length|7|12|inch|mix|edit|version|remaster|remastered|explicit|clean|deluxe|bonus|track|digital|mono|stereo|official|audio|video|music|lyric|lyrics|visualizer|hd|hq|(19|20)\d\d)$/;
 const REMIX = /\b(remix|rmx|rework|bootleg|flip|vip|mashup|dub|re-?edit|refix)\b/i;
 const REMIX_WORD = /^(remix|rmx|rework|bootleg|flip|mashup|refix|by)$/;
-// A different performance, or a copy with the sound altered.
+// "(Stonebridge Mix)" and "(Chris Lake Edit)" are records of their own, although nobody calls them remixes.
+const MIX = /\b(mix|edit|version)\b/i;
+// A different performance, or a copy with the sound altered. "(Mixed)" is cut from somebody's DJ mix, with other songs running into it.
 const ALTERED =
-  /\b(live|acoustic|instrumental|karaoke|a ?cappella|acapella|sped ?up|speed ?up|slowed|reverb|nightcore|8d|cover|tribute|made famous|in the style of|originally performed|orchestral|piano version|lo-?fi|workout|ringtone|lullaby|demo)\b/i;
+  /\b(live|mixed|mix cut|acoustic|instrumental|karaoke|a ?cappella|acapella|sped ?up|speed ?up|slowed|reverb|nightcore|8d|cover|tribute|made famous|in the style of|originally performed|orchestral|piano version|lo-?fi|workout|ringtone|lullaby|demo)\b/i;
 const CREDIT = /\b(?:feat|ft|featuring)\b\.?\s*.*$/i;
 
 /** Tracklists end each line with the record label in square brackets, which no music service has in a title. */
@@ -73,8 +76,13 @@ interface Reading {
   long: string[];
   /** Words that name a version: the remixer, "live", and so on. */
   version: string[];
+  /** Somebody's remix, mix or edit, and so a different record from the plain title. */
   remix: boolean;
   altered: boolean;
+  /** The same recording cut to another length, for the clubs or for the radio. */
+  cut: 'extended' | 'short' | null;
+  /** The version as it was written: "Extended Mix". */
+  label: string;
 }
 
 function read(title: string): Reading {
@@ -92,13 +100,22 @@ function read(title: string): Reading {
   const notes = inBrackets.map((n) => n.replace(CREDIT, ' ')).join(' ');
   // "(It Goes Like) Nanana": brackets at the front belong to the name.
   const base = words(rest.replace(CREDIT, ' '));
+  // Who remixed it matters; that it is called a remix is recorded separately.
+  const names = (note: string) => words(note.replace(CREDIT, ' ')).filter((w) => !SAME_RECORDING.test(w) && !REMIX_WORD.test(w));
+  const altered = ALTERED.test(notes);
+  // Songs have brackets of their own, so each is judged by itself: "B.O.T.A. (Baddest Of Them All) [Edit]" is nobody's edit.
+  const versions = inBrackets.filter((note) => MIX.test(note) || REMIX.test(note) || ALTERED.test(note));
+  // "(Chris Lake Edit)" names somebody, "(Radio Edit)" does not.
+  const named = versions.some((note) => MIX.test(note) && names(note).length > 0);
+  const label = versions.map((note) => note.replace(CREDIT, ' ').trim()).join(', ');
   return {
     base: base.length ? base : words(title),
     long: long.length ? long : words(title),
-    // Who remixed it matters; that it is called a remix is recorded separately.
-    version: words(notes).filter((w) => !SAME_RECORDING.test(w) && !REMIX_WORD.test(w)),
-    remix: REMIX.test(notes),
-    altered: ALTERED.test(notes),
+    version: (versions.length ? versions : inBrackets).flatMap(names),
+    remix: REMIX.test(notes) || (named && !altered),
+    altered,
+    cut: /\b(extended|12|club)\b/i.test(label) ? 'extended' : /\b(radio|short|7)\b/i.test(label) ? 'short' : null,
+    label,
   };
 }
 
@@ -173,8 +190,13 @@ function score(want: Wanted, have: Candidate): number {
       value = other;
       wanted = { ...swapped, version: [...swapped.version, ...wanted.version], remix: swapped.remix || wanted.remix, altered: swapped.altered || wanted.altered };
     }
-    // The right name by somebody else entirely is a cover or another song.
-    if (sameArtist(want.artist, have.artist) === 0 && sameArtist(want.title, have.artist) === 0) value = Math.min(value, 0.45);
+    if (!have.artist) {
+      // A file called "Losing It.mp3" may well be the one, but does not say so.
+      value = 0.72 * nameScore(wanted, title);
+    } else if (sameArtist(want.artist, have.artist) === 0 && sameArtist(want.title, have.artist) === 0) {
+      // The right name by somebody else entirely is a cover or another song.
+      value = Math.min(value, 0.45);
+    }
   } else {
     // No separator to go by: the words may be the title alone, or the title and artist in any order.
     const all = read(want.text || want.title);
@@ -190,11 +212,15 @@ function score(want: Wanted, have: Candidate): number {
   }
 
   if (wanted.remix || title.remix) {
-    if (wanted.remix && title.remix) value -= 0.35 * (1 - similar(wanted.version, title.version));
+    // Chris Lake and Chris Lorenzo share a name and nothing else.
+    if (wanted.remix && title.remix) value -= Math.min(0.35, 0.6 * (1 - similar(wanted.version, title.version)));
     else value -= 0.3;
   }
+  // Of two lengths of one recording, the one that was asked for; a plain name means the usual one.
+  if (wanted.cut) value += wanted.cut === title.cut ? 0.03 : -0.03;
+  else if (title.cut === 'extended') value -= 0.02;
   if (title.altered && !wanted.altered) value -= 0.4;
-  if (wanted.altered && !title.altered) value -= 0.15;
+  if (wanted.altered && !title.altered) value -= 0.25;
   if (ALTERED.test(have.artist) || /karaoke|tribute/i.test(`${have.artist} ${have.title}`)) value -= wanted.altered ? 0 : 0.3;
   if (want.seconds && have.seconds) {
     const gap = Math.abs(want.seconds - have.seconds);
@@ -207,13 +233,28 @@ function score(want: Wanted, have: Candidate): number {
 export function rankMatches<C extends Candidate>(want: Wanted, results: C[]): Match<C>[] {
   return results
     .map((candidate, i) => {
-      const raw = score(want, candidate);
       // Services list the best-known recording first, which settles ties.
-      const confidence = Math.max(0, Math.min(1, raw - Math.min(0.05, i * 0.005)));
-      return { candidate, confidence };
+      const raw = score(want, candidate) - Math.min(0.05, i * 0.005);
+      return { candidate, raw, confidence: Math.max(0, Math.min(1, raw)) };
     })
     .filter((m) => m.confidence >= POSSIBLE)
-    .sort((x, y) => Number(y.candidate.playable) - Number(x.candidate.playable) || y.confidence - x.confidence);
+    .sort((x, y) => Number(y.candidate.playable) - Number(x.candidate.playable) || y.raw - x.raw)
+    .map(({ candidate, confidence }) => ({ candidate, confidence }));
+}
+
+/** Whether two credits have an artist in common. */
+export const sharesArtist = (a: string, b: string): boolean => sameArtist(a, b) >= 0.8;
+
+/**
+ * The version that was asked for, when a recording is not that one: "Extended
+ * Mix" for a plain "Losing It". Null when it is, or when no version was named.
+ */
+export function standsInFor(askedTitle: string, foundTitle: string): string | null {
+  const asked = read(askedTitle);
+  const found = read(foundTitle);
+  if (!asked.label) return null;
+  const same = asked.cut === found.cut && asked.remix === found.remix && asked.altered === found.altered && (!(asked.remix || asked.altered) || similar(asked.version, found.version) >= 0.75 || !asked.version.length);
+  return same ? null : asked.label;
 }
 
 /** What to type into a music search box for this song. */

@@ -10,6 +10,9 @@ import type { TrackAnalysis } from '../lib/types';
 export interface PreviewRequest {
   bufferA: AudioBuffer;
   bufferB: AudioBuffer;
+  /** Where in its song each buffer begins, in seconds, when it holds only a part. */
+  fromA?: number;
+  fromB?: number;
   a: TrackAnalysis;
   b: TrackAnalysis;
   plan: TransitionPlan;
@@ -77,8 +80,8 @@ export class SoundBlocked extends Error {
   }
 }
 
-/** How long each part of a transition lasts. */
-function timing(req: PreviewRequest) {
+/** How long each part of a transition lasts, in seconds. Also used to draw it. */
+export function timing(req: Pick<PreviewRequest, 'plan' | 'a' | 'b' | 'leadBars' | 'tailBars'>) {
   const { plan, a, b } = req;
   const barA = 240 / a.bpm;
   const leadBar = Math.max(0, plan.aStartBar - (req.leadBars ?? LEAD_BARS));
@@ -133,12 +136,13 @@ export class MixEngine {
    */
   prepare(req: PreviewRequest): Promise<PreparedB> {
     const { plan, bufferB } = req;
+    const start = Math.max(0, plan.bStart - (req.fromB ?? 0));
     if (!req.keyLock || Math.abs(plan.rate - 1) <= 0.002) {
-      return Promise.resolve({ buffer: bufferB, offset: plan.bStart, playbackRate: plan.rate });
+      return Promise.resolve({ buffer: bufferB, offset: start, playbackRate: plan.rate });
     }
     const { bSpan } = timing(req);
-    const from = Math.floor(plan.bStart * bufferB.sampleRate);
-    const to = Math.min(bufferB.length, Math.ceil((plan.bStart + bSpan) * bufferB.sampleRate));
+    const from = Math.round(start * bufferB.sampleRate);
+    const to = Math.min(bufferB.length, Math.ceil((start + bSpan) * bufferB.sampleRate));
     let id = this.bufferIds.get(bufferB);
     if (id === undefined) {
       id = this.nextBufferId++;
@@ -379,7 +383,7 @@ export class MixEngine {
     out.gain.setValueAtTime(0.9, tEnd - fade);
     out.gain.linearRampToValueAtTime(0, tEnd);
 
-    srcA.start(t0, aOffset);
+    srcA.start(t0, Math.max(0, aOffset - (req.fromA ?? 0)));
     srcA.stop(tOut + 0.1);
     srcB.start(tIn, bOffset);
     srcB.stop(tEnd + 0.05);

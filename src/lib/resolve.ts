@@ -1,6 +1,6 @@
 import type { IntakeSong, ParsedLink } from './intake';
 import { LinkError, readLinkInfo, resolveSongLink, stripUploadNoise, type LinkInfo, type LinkProvider } from './links';
-import { SURE, rankMatches, searchText, type Match, type Wanted } from './match';
+import { SURE, rankMatches, searchText, sharesArtist, standsInFor, type Match, type Wanted } from './match';
 import { SourceError, type AppleSource, type FoundSong } from './sources/apple';
 
 /**
@@ -38,6 +38,8 @@ export interface Resolution {
   /** Other candidates, best first, for picking by hand. */
   others: FoundSong[];
   problem: Problem | null;
+  /** The version that was asked for, when the match is another one: "Extended Mix". */
+  standsInFor?: string;
 }
 
 /** Services that will tell a web page what a link is called. */
@@ -47,7 +49,7 @@ const OTHERS_KEPT = 8;
 type NameLookup = (link: { provider: LinkProvider; url: string }) => Promise<LinkInfo & { raw?: string; by?: string }>;
 
 export interface ResolverOptions {
-  apple: Pick<AppleSource, 'search' | 'byIds'>;
+  apple: Pick<AppleSource, 'search' | 'byIds'> & Partial<Pick<AppleSource, 'songsBy' | 'artists' | 'answering'>>;
   country: string;
   nameOf?: NameLookup;
   /** The best-known artist for a title, when only the title is known. */
@@ -120,6 +122,7 @@ export class Resolver {
   private named: NameLookup;
   private nameGate = gate(5);
   private searches = new Map<string, Promise<FoundSong[]>>();
+  private artistSongs = new Map<string, Promise<FoundSong[]>>();
   private idBatch: { ids: Map<string, Set<string>>; answer: Promise<Map<string, FoundSong>> } | null = null;
   private sleep: (ms: number) => Promise<void>;
 
@@ -128,8 +131,14 @@ export class Resolver {
     this.sleep = options.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   }
 
-  /** Find the song that was meant. Never rejects unless `signal` is aborted. */
-  async resolve(song: IntakeSong, { urgent = false, signal }: { urgent?: boolean; signal?: AbortSignal } = {}): Promise<Resolution> {
+  /**
+   * Find the song that was meant. Never rejects unless `signal` is aborted.
+   *
+   * `deep` goes to more trouble over one that was not found: the artist's whole
+   * list, and another country. It takes several requests, so it is best left
+   * until the other songs have had their turn.
+   */
+  async resolve(song: IntakeSong, { urgent = false, deep = false, signal }: { urgent?: boolean; deep?: boolean; signal?: AbortSignal } = {}): Promise<Resolution> {
     const name = { title: song.title, artist: song.artist };
     try {
       if (song.link?.service === 'apple') {
@@ -157,13 +166,18 @@ export class Resolver {
         }
       }
       if (!ways.length) return this.nothing(name, 'no-name');
-      return await this.find(ways, name, urgent, signal);
+      return await this.find(ways, name, urgent, deep, signal);
     } catch (err) {
       if (signal?.aborted) throw err;
       if (err instanceof LinkError) return this.nothing(name, err.reason === 'rejected' ? 'bad-link' : 'offline');
       if (err instanceof SourceError) return this.nothing(name, err.reason);
       return this.nothing(name, 'offline');
     }
+  }
+
+  /** Different searches made so far. */
+  get asked(): number {
+    return this.searches.size;
   }
 
   /** Look for a song again by words the person typed. Every result is offered. */
@@ -195,32 +209,77 @@ export class Resolver {
     };
   }
 
-  private async find(ways: Wanted[], name: { title: string; artist: string }, urgent: boolean, signal?: AbortSignal): Promise<Resolution> {
+  private async find(ways: Wanted[], name: { title: string; artist: string }, urgent: boolean, deep: boolean, signal?: AbortSignal): Promise<Resolution> {
     const pool = new Map<string, FoundSong>();
     let best: Match<FoundSong>[] = [];
+    let meant = ways[0];
     const asked = new Set<string>();
+    const sure = () => best.length > 0 && best[0].confidence >= SURE;
+    const consider = (songs: FoundSong[]) => {
+      for (const s of songs) if (!pool.has(s.id)) pool.set(s.id, s);
+      const results = [...pool.values()];
+      for (const way of ways) {
+        const ranked = rankMatches(way, results);
+        if (ranked.length && (!best.length || ranked[0].confidence > best[0].confidence)) {
+          best = ranked;
+          meant = way;
+        }
+      }
+    };
+    const artist = ways.find((w) => w.artist)?.artist ?? '';
+    /** The search leaves out songs marked explicit, so look through everything the artist has. */
+    const lookByArtist = async (id: string | undefined) => {
+      if (id && this.options.apple.songsBy) consider(await this.songsBy(id, signal));
+    };
+    const idInPool = () => (artist ? [...pool.values()].find((s) => s.artistId && sharesArtist(artist, s.artist))?.artistId : undefined);
+
     // The full name first, then other readings of it, then fewer words. Each search costs part of a small allowance, so stop as soon as one fits.
     const tries = [...ways.map((want) => ({ want, text: searchText(want) })), { want: ways[0], text: shorter(ways[0]) }].slice(0, 3);
+    let known: string | undefined;
     for (const { want, text } of tries) {
       const key = text.toLowerCase();
       if (!text || asked.has(key)) continue;
       asked.add(key);
-      for (const s of await this.ask(text, urgent, want.artist ? 12 : 25, signal)) if (!pool.has(s.id)) pool.set(s.id, s);
-      const results = [...pool.values()];
-      for (const way of ways) {
-        const ranked = rankMatches(way, results);
-        if (ranked.length && (!best.length || ranked[0].confidence > best[0].confidence)) best = ranked;
+      consider(await this.ask(text, urgent, want.artist ? 12 : 25, signal));
+      if (sure()) break;
+      if (!known && (known = idInPool())) await lookByArtist(known);
+      if (sure()) break;
+    }
+    if (deep && !best.length) {
+      if (artist && !known && this.options.apple.artists) {
+        const named = (await this.options.apple.artists(artist, this.options.country, signal)).find((a) => sharesArtist(artist, a.name));
+        await lookByArtist(named?.id);
       }
-      if (best.length && best[0].confidence >= SURE) break;
+      // Not sold here, perhaps, though it is elsewhere.
+      if (!best.length) consider(await this.options.apple.search(searchText(ways[0]), this.options.country === 'us' ? 'gb' : 'us', { urgent, limit: 12, signal }));
     }
     const rest = [...pool.values()];
-    if (!best.length) return { ...this.nothing(name, 'not-found'), others: rest.slice(0, OTHERS_KEPT) };
+    if (!best.length) {
+      if (!pool.size && this.options.apple.answering && !(await this.options.apple.answering(signal))) {
+        // Nothing for a song that is certainly there either: this is a refusal, so nothing was learnt about the song.
+        for (const text of asked) for (const limit of [12, 25]) this.searches.delete(`${limit}|${text}`);
+        return this.nothing(name, 'busy');
+      }
+      return { ...this.nothing(name, 'not-found'), others: rest.slice(0, OTHERS_KEPT) };
+    }
 
     const artistKnown = ways.some((w) => w.artist);
     if (!artistKnown) best = this.preferKnownArtist(best, ways[0].title);
     // With only a title to go on, several artists may have a song called that.
     const rivals = new Set(best.filter((m) => m.confidence >= best[0].confidence - 0.06).map((m) => m.candidate.artist.toLowerCase()));
-    return this.settle(best, name, best[0].confidence < SURE || (!artistKnown && best[0].confidence < 0.9 && rivals.size > 1), rest);
+    const settled = this.settle(best, name, best[0].confidence < SURE || (!artistKnown && best[0].confidence < 0.9 && rivals.size > 1), rest);
+    const other = standsInFor(meant.title || meant.text, settled.title);
+    return other ? { ...settled, standsInFor: other } : settled;
+  }
+
+  private songsBy(artistId: string, signal?: AbortSignal): Promise<FoundSong[]> {
+    let known = this.artistSongs.get(artistId);
+    if (!known) {
+      known = this.options.apple.songsBy!(artistId, this.options.country, signal);
+      this.artistSongs.set(artistId, known);
+      known.catch(() => this.artistSongs.delete(artistId));
+    }
+    return known;
   }
 
   private preferKnownArtist(ranked: Match<FoundSong>[], title: string): Match<FoundSong>[] {

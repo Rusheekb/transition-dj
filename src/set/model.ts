@@ -42,11 +42,21 @@ export interface SetSong {
   numbers?: 'measured' | 'published';
   /** How far the key can be relied on, 0–1. */
   keyTrust?: number;
+  /** How plainly the sound shows where its bars begin, 0–1. */
+  barTrust?: number;
   /** What the person put right by hand. */
   fix?: Correction;
   /** The match may be another song or version, so a person should look. */
   check?: boolean;
+  /** The recording was chosen by the person, so the page may not put another in its place by itself. */
+  byHand?: boolean;
+  /** The version that was asked for, when this recording is another one: "Extended Mix". */
+  standsInFor?: string;
+  /** A version with words taken out. */
+  clean?: boolean;
   problem?: SongProblem;
+  /** The day it was last looked for in vain, in days since 1970. */
+  askedOn?: number;
   /** What was pasted, for finding the song again. */
   asked: { text: string; title: string; artist: string; link?: ParsedLink; seconds?: number; isrc?: string; bpm?: number; key?: MusicalKey };
 }
@@ -368,6 +378,7 @@ function fromFound(found: FoundSong): Partial<SetSong> {
     artwork: found.artwork ?? undefined,
     page: found.page,
     seconds: found.seconds,
+    clean: found.clean,
     audio: found.playable ? { kind: 'apple', id: found.id, country: found.country } : null,
   };
 }
@@ -407,9 +418,12 @@ export function settleSong(ws: Workspace, id: string, found: Resolution): { ws: 
     artist: found.artist || song.artist,
     check: found.check || undefined,
     problem: found.problem ?? undefined,
+    standsInFor: found.standsInFor,
     ...(found.match ? fromFound(found.match) : {}),
   };
-  const twin = base.audio && Object.values(ws.songs).find((s) => s.id !== id && audioKey(s.audio) === audioKey(base.audio));
+  // Two versions may both be played by the one recording there is, and are two songs all the same.
+  const certain = (s: SetSong) => !s.check && !s.standsInFor && !s.byHand;
+  const twin = base.audio && certain(base) ? Object.values(ws.songs).find((s) => s.id !== id && certain(s) && audioKey(s.audio) === audioKey(base.audio)) : undefined;
   const next = { ...ws, songs: { ...ws.songs, [id]: base } };
   return twin ? { ws: mergeSongs(next, twin.id, id), id: twin.id } : { ws: next, id };
 }
@@ -426,7 +440,7 @@ export function changeRecording(ws: Workspace, id: string, found: FoundSong): Wo
     if (!splitPair(key).includes(id)) pairs[key] = note;
     else if (note.note) pairs[key] = { note: note.note };
   }
-  const next: SetSong = { ...song, ...fromFound(found), check: undefined, problem: found.playable ? undefined : 'no-clip', bpm: undefined, key: undefined, energy: undefined, numbers: undefined, keyTrust: undefined, fix: undefined };
+  const next: SetSong = { ...song, ...fromFound(found), byHand: true, check: undefined, standsInFor: undefined, problem: found.playable ? undefined : 'no-clip', bpm: undefined, key: undefined, energy: undefined, numbers: undefined, keyTrust: undefined, barTrust: undefined, fix: undefined };
   return { ...ws, pairs, songs: { ...ws.songs, [id]: next } };
 }
 
@@ -446,8 +460,11 @@ export function attachFile(ws: Workspace, id: string, file: { id: string; title:
     numbers: 'measured',
     // The clip started somewhere else in the song, so what was put right about its bars says nothing about the file.
     keyTrust: undefined,
+    barTrust: undefined,
     fix: song.fix?.key ? { key: song.fix.key } : undefined,
     check: undefined,
+    standsInFor: undefined,
+    clean: undefined,
     problem: undefined,
   };
   return { ...ws, songs: { ...ws.songs, [id]: next } };
@@ -521,7 +538,12 @@ function readSong(v: unknown, id: string): SetSong | null {
     keyTrust: isNumber(s.keyTrust, 0, 1) ? s.keyTrust : undefined,
     fix: readFix(s.fix),
     check: s.check === true || undefined,
+    byHand: s.byHand === true || undefined,
+    standsInFor: isText(s.standsInFor) && s.standsInFor ? s.standsInFor.slice(0, 120) : undefined,
+    clean: s.clean === true || undefined,
     problem: s.problem && PROBLEMS.has(s.problem) ? s.problem : undefined,
+    askedOn: isNumber(s.askedOn, 0, 1e6) ? s.askedOn : undefined,
+    barTrust: isNumber(s.barTrust, 0, 1) ? s.barTrust : undefined,
     asked: {
       text: isText(asked.text) ? asked.text : '',
       title: isText(asked.title) ? asked.title : '',
