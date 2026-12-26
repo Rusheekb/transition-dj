@@ -222,7 +222,7 @@ export interface PairPlan {
 }
 
 /** A short audition stays under this many seconds, so thirty change-overs take seven minutes and not twenty. */
-const SHORT_SECONDS = 14;
+const SHORT_SECONDS = 14.5;
 /**
  * Bars of the first song alone, of both together, and of the second alone, best
  * first. The first song has usually just been heard, so one bar of it will do.

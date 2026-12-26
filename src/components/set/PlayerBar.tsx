@@ -181,7 +181,7 @@ function Listening({ wide, example, onOwn }: Props) {
       </div>
 
       <div className="player-side">
-        <button type="button" className="side-button" onClick={() => run.skip()} title="Leave this one open and go on">
+        <button type="button" className="side-button" onClick={() => run.step(1)} title="Leave this one open and go on">
           Skip <Icon name="down" size={13} />
         </button>
         <button type="button" className="side-button" aria-pressed={note?.verdict === 'no'} onClick={() => run.reject()} title="Remember that these two do not go together, and hear the next song here">

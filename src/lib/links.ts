@@ -146,8 +146,12 @@ export interface SongIndex {
   /** Normalised title and artist of each song, for matching. */
   titles: string[];
   artists: string[];
-  /** Title and artist in full, lower-case and unaccented, for word search. */
-  haystack: string[];
+  /** Which titles a word is in, so that a name is only compared with titles it has something in common with. */
+  byWord: Map<string, number[]>;
+  /** How many different words each title has. */
+  titleWords: number[];
+  /** Title and artist in full, lower-case and unaccented, for word search. Made when it is first needed. */
+  haystack: string[] | null;
 }
 
 interface RawIndex {
@@ -180,27 +184,51 @@ export function normalise(text: string): string {
     .trim();
 }
 
-export function parseSongIndex(raw: RawIndex): SongIndex {
-  const songs: KnownSong[] = raw.songs.map((s) => ({
-    title: s[0],
-    artist: s[1],
-    bpm: s[2],
-    key: { pc: s[3], mode: s[4] === 1 ? 'major' : 'minor' },
-    energy: Math.min(10, Math.max(1, Math.round(s[5] / 10))),
-    popularity: s[6],
-  }));
-  return {
-    source: raw.source,
-    songs,
-    titles: songs.map((s) => normalise(s.title)),
-    artists: songs.map((s) => normalise(s.artist)),
-    haystack: songs.map((s) => plainWords(`${s.title} ${s.artist}`)),
-  };
+const emptyIndex = (raw: RawIndex): SongIndex => ({ source: raw.source, songs: [], titles: [], artists: [], byWord: new Map(), titleWords: [], haystack: null });
+
+/** Read the next rows of the table into the index. */
+function readRows(raw: RawIndex, index: SongIndex, count: number): void {
+  const from = index.songs.length;
+  for (let i = from; i < Math.min(raw.songs.length, from + count); i++) {
+    const s = raw.songs[i];
+    index.songs.push({
+      title: s[0],
+      artist: s[1],
+      bpm: s[2],
+      key: { pc: s[3], mode: s[4] === 1 ? 'major' : 'minor' },
+      energy: Math.min(10, Math.max(1, Math.round(s[5] / 10))),
+      popularity: s[6],
+    });
+    const title = normalise(s[0]);
+    const words = new Set(title.split(' '));
+    index.titles.push(title);
+    index.artists.push(normalise(s[1]));
+    index.titleWords.push(words.size);
+    for (const word of words) {
+      const titles = index.byWord.get(word);
+      if (titles) titles.push(i);
+      else index.byWord.set(word, [i]);
+    }
+  }
 }
+
+export function parseSongIndex(raw: RawIndex): SongIndex {
+  const index = emptyIndex(raw);
+  readRows(raw, index, raw.songs.length);
+  return index;
+}
+
+/** Read in slices, with room between them for taps and drawing: all at once would hold a phone up for half a second. */
+const ROWS_AT_ONCE = 2500;
 
 export async function loadSongIndex(): Promise<SongIndex> {
   const raw = (await import('../data/lookup.json')).default as unknown as RawIndex;
-  return parseSongIndex(raw);
+  const index = emptyIndex(raw);
+  while (index.songs.length < raw.songs.length) {
+    readRows(raw, index, ROWS_AT_ONCE);
+    await new Promise((resume) => setTimeout(resume));
+  }
+  return index;
 }
 
 export interface SongMatch {
@@ -218,12 +246,12 @@ function wordOverlap(a: string, b: string): number {
   return shared / Math.max(wa.size, wb.size);
 }
 
-function titleScore(want: string, have: string): number {
+/** `overlap` is the share of words the two titles have in common, 0–1. */
+function titleScore(want: string, have: string, overlap: number): number {
   if (want === have) return 1;
-  if (!want || !have) return 0;
   // "song name remastered 2011" against "song name".
   if (want.startsWith(`${have} `) || have.startsWith(`${want} `)) return 0.85;
-  return 0.8 * wordOverlap(want, have);
+  return 0.8 * overlap;
 }
 
 function artistScore(want: string, have: string): number {
@@ -242,17 +270,21 @@ export function matchSongs(index: SongIndex, title: string, artist: string, limi
   const wantTitle = normalise(title);
   const wantArtist = normalise(artist);
   if (!wantTitle) return [];
-  const out: SongMatch[] = [];
-  for (let i = 0; i < index.songs.length; i++) {
-    const t = titleScore(wantTitle, index.titles[i]);
+  // Titles without a word in common cannot be the same, and those are nearly all of them.
+  const words = new Set(wantTitle.split(' '));
+  const shared = new Map<number, number>();
+  for (const word of words) for (const i of index.byWord.get(word) ?? []) shared.set(i, (shared.get(i) ?? 0) + 1);
+  const out: (SongMatch & { row: number })[] = [];
+  for (const [i, n] of shared) {
+    const t = titleScore(wantTitle, index.titles[i], n / Math.max(words.size, index.titleWords[i]));
     if (t < 0.6) continue;
     const a = artistScore(wantArtist, index.artists[i]);
     // A matching title by a clearly different artist is a different song.
     if (wantArtist && a < 0.3) continue;
-    out.push({ song: index.songs[i], confidence: wantArtist ? 0.6 * t + 0.4 * a : 0.75 * t });
+    out.push({ song: index.songs[i], confidence: wantArtist ? 0.6 * t + 0.4 * a : 0.75 * t, row: i });
   }
-  out.sort((x, y) => y.confidence - x.confidence || y.song.popularity - x.song.popularity);
-  return out.slice(0, limit);
+  out.sort((x, y) => y.confidence - x.confidence || y.song.popularity - x.song.popularity || x.row - y.row);
+  return out.slice(0, limit).map(({ song, confidence }) => ({ song, confidence }));
 }
 
 /** Free-text search of the index by words in the title or artist, most popular first. */
@@ -260,6 +292,7 @@ export function searchSongs(index: SongIndex, query: string, limit = 8): KnownSo
   const words = plainWords(query).split(' ').filter(Boolean);
   if (!words.length) return [];
   const hits: KnownSong[] = [];
+  index.haystack ??= index.songs.map((s) => plainWords(`${s.title} ${s.artist}`));
   for (let i = 0; i < index.songs.length && hits.length < limit; i++) {
     const hay = index.haystack[i];
     if (words.every((w) => hay.includes(w))) hits.push(index.songs[i]);

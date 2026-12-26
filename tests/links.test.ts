@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LinkError, matchSongs, normalise, oembedUrl, parseSongIndex, parseSongLink, readLinkInfo, resolveSongLink, searchSongs, stripUploadNoise } from '../src/lib/links';
+import { LinkError, loadSongIndex, matchSongs, normalise, oembedUrl, parseSongIndex, parseSongLink, readLinkInfo, resolveSongLink, searchSongs, stripUploadNoise } from '../src/lib/links';
 
 describe('song links', () => {
   it('recognises track links and tidies them', () => {
@@ -119,6 +119,35 @@ describe('song database lookup', () => {
   it('finds nothing for a song that is not in the table', () => {
     expect(matchSongs(index, 'A Song Released In 2025', 'New Artist')).toEqual([]);
     expect(matchSongs(index, '', '')).toEqual([]);
+  });
+
+  it('finds in the whole table exactly what comparing with every song would find', async () => {
+    const whole = await loadSongIndex();
+    expect(whole.songs.length).toBeGreaterThan(20_000);
+    const overlap = (a: string, b: string) => {
+      const [x, y] = [new Set(a.split(' ')), new Set(b.split(' '))];
+      return [...x].filter((w) => y.has(w)).length / Math.max(x.size, y.size);
+    };
+    const title = (want: string, have: string) => (want === have ? 1 : !want || !have ? 0 : want.startsWith(`${have} `) || have.startsWith(`${want} `) ? 0.85 : 0.8 * overlap(want, have));
+    const artist = (want: string, have: string) => (!want ? 0.5 : want === have ? 1 : have.includes(want) || want.includes(have) ? 0.85 : !have ? 0 : overlap(want, have));
+    const slowly = (t: string, a: string) => {
+      const [wantTitle, wantArtist] = [normalise(t), normalise(a)];
+      if (!wantTitle) return [];
+      return whole.songs
+        .map((song, i) => ({ song, t: title(wantTitle, whole.titles[i]), a: artist(wantArtist, whole.artists[i]) }))
+        .filter((m) => m.t >= 0.6 && (!wantArtist || m.a >= 0.3))
+        .map(({ song, t, a }) => ({ song, confidence: wantArtist ? 0.6 * t + 0.4 * a : 0.75 * t }))
+        .sort((x, y) => y.confidence - x.confidence || y.song.popularity - x.song.popularity)
+        .slice(0, 5);
+    };
+    const asked: [string, string][] = [];
+    for (let i = 7; i < whole.songs.length; i += 1301) {
+      const s = whole.songs[i];
+      const words = s.title.split(' ');
+      asked.push([s.title, s.artist], [s.title, ''], [`${s.title} (Extended Mix)`, `${s.artist} & Somebody`], [`${s.title} Live 2011`, s.artist], [words.slice(0, -1).join(' '), s.artist], [words.reverse().join(' '), s.artist]);
+    }
+    asked.push(['The', ''], ['You', 'Drake'], ['I Love You', ''], ['*', ''], ['Nothing Like This At All Anywhere', 'Nobody']);
+    for (const [t, a] of asked) expect(matchSongs(whole, t, a), `${t} / ${a}`).toEqual(slowly(t, a));
   });
 
   it('searches by words in the title or artist, ignoring accents and case', () => {

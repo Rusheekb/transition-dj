@@ -277,7 +277,8 @@ function SetHead({ example }: { example: boolean }) {
   const progress = finder.progress();
   const ids = [...set.order, ...set.crate];
   const waiting = ids.some((id) => ws.songs[id]?.problem === 'busy' && finder.phase(id) === 'stuck');
-  const look = ids.filter((id) => ws.songs[id]?.check || (finder.phase(id) === 'stuck' && ws.songs[id]?.problem !== 'busy'));
+  const failed = ids.filter((id) => finder.phase(id) === 'stuck' && ws.songs[id]?.problem === 'offline');
+  const look = ids.filter((id) => ws.songs[id]?.check || (finder.phase(id) === 'stuck' && ws.songs[id]?.problem !== 'busy' && !failed.includes(id)));
   const reading = news.reading();
   const length = progress.busy ? null : setLength(ws);
   const known = set.pasted.filter((id) => set.order.includes(id));
@@ -315,6 +316,14 @@ function SetHead({ example }: { example: boolean }) {
           {statusLine(progress, waiting)}
           {length && !example && ` ${length[0].toUpperCase()}${length.slice(1)} of music.`}
         </p>
+        {failed.length > 0 && (
+          <p className="set-look">
+            {failed.length === 1 ? '1 song did not load.' : `${failed.length} songs did not load.`} Check your connection.{' '}
+            <button type="button" className="link-button" onClick={() => finder.retry(failed[0])}>
+              Try again
+            </button>
+          </p>
+        )}
         {look.length > 0 && (
           <p className="set-look">
             {look.length === 1 ? '1 song needs a look.' : `${look.length} songs need a look.`}{' '}

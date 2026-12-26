@@ -9,17 +9,18 @@ import { SetStore } from '../src/set/store';
 const code = (c: string) => fromCamelot({ n: Number(c.slice(0, -1)), letter: c.at(-1) as 'A' | 'B' });
 
 /** Songs named by letter, with numbers that make the wanted order of fit plain. */
-function desk(songs: [name: string, bpm: number, key: string][], { auto = false, busy = 0, pasted = false } = {}) {
+function desk(songs: [name: string, bpm: number, key: string][], { auto = false, busy = 0, pasted = false, unfound = '' } = {}) {
   const store = new SetStore(null);
   const paste = () => store.learn((ws) => {
     const list: NewSong[] = songs.map(([title, bpm, key]) => ({
       title,
       artist: `by ${title}`,
-      audio: { kind: 'apple', id: String(title.charCodeAt(0)), country: 'us' },
+      // A song that is still being looked for may be in the table of known tempos and keys all the same.
+      audio: unfound.includes(title) ? null : { kind: 'apple', id: String(title.charCodeAt(0)), country: 'us' },
       bpm: bpm || undefined,
       key: bpm ? code(key) : undefined,
       energy: 5,
-      numbers: bpm ? 'measured' : undefined,
+      numbers: bpm ? (unfound.includes(title) ? 'published' : 'measured') : undefined,
       asked: { text: title, title, artist: `by ${title}` },
     }));
     const next = addSongs(ws, list).ws;
@@ -110,9 +111,15 @@ function desk(songs: [name: string, bpm: number, key: string][], { auto = false,
     },
     wait: (ms: number) => (clock += ms),
     /** An answer, after having listened for a while. */
-    press: (what: 'keep' | 'another' | 'reject' | 'skip' | 'alsoWorks') => {
+    press: (what: 'keep' | 'another' | 'reject' | 'alsoWorks') => {
       clock += 5000;
       run[what]();
+    },
+    /** A song that was being looked for has been found. */
+    find: (name: string) => {
+      const song = Object.values(store.get().songs).find((s) => s.title === name)!;
+      store.learn((ws) => patchSong(ws, song.id, { audio: { kind: 'apple', id: `found-${name}`, country: 'us' } }));
+      for (const l of finder.subscribers) l();
     },
     news: () => {
       for (const l of finder.subscribers) l();
@@ -218,7 +225,7 @@ describe('going through a set', () => {
     expect(d.run.get().over).toBe(false);
   });
 
-  it('steps without answering, and only makes sound when something was playing', () => {
+  it('steps without answering, and plays from a press of play until Stop', () => {
     const d = desk(FIVE);
     d.run.start();
     d.run.step(1);
@@ -227,27 +234,68 @@ describe('going through a set', () => {
     d.run.play();
     d.run.step(1);
     expect(d.played).toEqual(['BC', 'CD']);
+    // It has ended by itself, and the person goes on listening.
+    d.end();
     d.run.step(-1);
-    expect(d.at()).toBe('BC');
+    expect(d.played).toEqual(['BC', 'CD', 'BC']);
+    d.run.stop();
     d.run.step(-1);
     d.run.step(-1);
     expect(d.at()).toBe('AB');
+    expect(d.played).toEqual(['BC', 'CD', 'BC', 'stop']);
+    expect(d.run.get().said.text).toBe('Back to A into B.');
   });
 
-  it('leaves a place without an answer when it is skipped, and passes over songs without sound', () => {
+  it('steps exactly one on, answered or not, and to the end after the last', () => {
+    const d = desk(FIVE.slice(0, 4));
+    d.store.learn((ws) => notePair(ws, d.id('B'), d.id('C'), { verdict: 'works' }));
+    d.run.start();
+    d.run.play();
+    d.run.step(1);
+    expect(d.at()).toBe('BC');
+    expect(d.says('AB')).toBeUndefined();
+    d.run.step(1);
+    expect(d.at()).toBe('CD');
+    d.run.step(1);
+    expect(d.run.get().over).toBe(true);
+    expect(d.run.get().said.text).toBe('That was the last one. 1 of 3 work.');
+    // Back from there is the last one again.
+    d.run.step(-1);
+    expect(d.at()).toBe('CD');
+    expect(d.run.get().over).toBe(false);
+  });
+
+  it('passes over songs without sound, and says so', () => {
     const d = desk(FIVE);
     d.finder.phases.set(d.id('C'), 'stuck');
     d.run.start();
     d.run.play();
-    d.press('skip');
+    d.run.step(1);
     expect(d.at()).toBe('DE');
-    expect(d.says('AB')).toBeUndefined();
-    expect(d.run.get().said.text).toBe('Skipped. Next: D into E.');
+    expect(d.run.get().said.text).toBe('There is no sound for C. Next: D into E.');
     d.run.step(-1);
     expect(d.at()).toBe('AB');
-    d.press('keep');
-    d.press('skip');
+  });
+
+  it('goes on to the next when two do not work together', () => {
+    const d = desk(FIVE);
+    d.run.start();
+    d.run.play();
+    d.press('reject');
+    expect(d.says('AB')).toBe('no');
+    expect(d.at()).toBe('BC');
+    expect(d.played).toEqual(['AB', 'BC']);
+    expect(d.run.get().said.text).toBe('Doesn’t work. Next: B into C.');
+  });
+
+  it('goes through all of a set with an answer each', () => {
+    const d = desk(FIVE);
+    d.run.start();
+    d.run.play();
+    for (const what of ['keep', 'reject', 'keep', 'reject'] as const) d.press(what);
+    expect(['AB', 'BC', 'CD', 'DE'].map(d.says)).toEqual(['works', 'no', 'works', 'no']);
     expect(d.run.get().over).toBe(true);
+    expect(d.run.get().said.text).toBe('Doesn’t work. That was the last one. 2 of 4 work.');
   });
 
   it('goes on when a song turns out to have no sound while it is waited for', async () => {
@@ -257,12 +305,32 @@ describe('going through a set', () => {
     d.finder.phases.set(d.id('C'), 'loading');
     d.press('keep');
     expect(d.at()).toBe('BC');
-    // It is asked for again later, and fails.
-    d.finder.phases.set(d.id('C'), 'stuck');
-    d.run.play();
+    // Listening comes to the next one, and it fails.
+    d.finder.phases.set(d.id('D'), 'stuck');
+    d.press('keep');
     await vi.advanceTimersByTimeAsync(0);
-    expect(d.played.slice(-2)).toEqual(['BC silent', 'DE']);
-    expect(d.run.get().said.text).toBe('There is no sound for C. Going on to the next.');
+    expect(d.run.get().over).toBe(true);
+  });
+
+  it('goes on by itself from a song that turns out silent, but not from one that was asked for', async () => {
+    const d = desk([...FIVE, ['F', 126, '9A']]);
+    const { playPair } = d.player;
+    d.run.start();
+    d.run.play();
+    // It looks as if it had a sound until it is about to be played.
+    d.player.playPair = async (from, to, length) => {
+      if (from === d.id('C') || to === d.id('C')) d.finder.phases.set(d.id('C'), 'stuck');
+      return playPair(from, to, length);
+    };
+    d.press('keep');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(d.played).toEqual(['AB', 'BC silent', 'DE']);
+    expect(d.at()).toBe('DE');
+    expect(d.run.get().said.text).toBe('There is no sound for C. Next: D into E.');
+    d.run.playAt(d.id('B'), d.id('C'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(d.at()).toBe('BC');
+    expect(d.played.at(-1)).toBe('BC silent');
   });
 
   it('stays where it is when nothing at all can be played', async () => {
@@ -306,8 +374,9 @@ describe('going through a set', () => {
     d.run.start();
     d.run.endAt(d.id('C'));
     expect([d.order(), d.crate()]).toEqual(['ABC', 'DE']);
-    expect(d.run.get().said.text).toBe('The set ends with C. 2 songs are set aside.');
+    expect(d.run.get().news).toEqual({ kind: 'aside', lines: ['The set ends with “C” now.', '2 songs are set aside.'] });
     d.run.undo();
+    expect(d.run.get().news).toBeNull();
     expect([d.order(), d.crate()]).toEqual(['ABCDE', '']);
   });
 });
@@ -331,29 +400,68 @@ describe('trying other songs in a place', () => {
     expect(d.played.at(-1)).toBe('stop');
   });
 
-  it('remembers what does not work, until it is asked for again', () => {
-    const d = desk(FIVE);
-    d.run.start();
-    d.run.play();
-    d.press('reject');
-    expect(d.says('AB')).toBe('no');
-    expect(d.at()).toBe('AC');
-    expect(d.played).toEqual(['AB', 'AC']);
-    expect(d.run.followers(d.id('A')).map((f) => d.store.get().songs[f.id].title)).toEqual(['B', 'C', 'D', 'E']);
-    d.run.playAt(d.id('A'), d.id('B'));
-    expect(d.says('AB')).toBeUndefined();
-  });
-
-  it('keeps a second choice without changing the set', () => {
+  it('remembers what does not work until something else is said, and plays the next song for this place', () => {
     const d = desk(FIVE);
     d.run.start();
     d.run.play();
     d.press('another');
+    d.press('reject');
+    expect(d.says('AC')).toBe('no');
+    expect(d.at()).toBe('AD');
+    expect(d.played).toEqual(['AB', 'AC', 'AD']);
+    expect(d.run.get().said.text).toMatch(/^Doesn’t work\. Trying D, number 3 of 4\. /);
+    // Listening to it once more is no answer.
+    d.run.playAt(d.id('A'), d.id('C'));
+    expect(d.says('AC')).toBe('no');
+    d.press('keep');
+    expect(d.says('AC')).toBe('works');
+  });
+
+  it('keeps a second choice without changing the set, and plays the next song for this place', () => {
+    const d = desk(FIVE);
+    d.run.start();
+    d.run.play();
+    // Only a song that is being tried can be a second choice.
+    d.press('alsoWorks');
+    expect(d.at()).toBe('AB');
+    d.press('another');
     d.press('alsoWorks');
     expect(d.says('AC')).toBe('works');
     expect(d.order()).toBe('ABCDE');
+    expect(d.at()).toBe('AD');
+    expect(d.run.get().trying).toBe(true);
+    expect(d.run.get().said.text).toMatch(/^Also works\. Trying D/);
+  });
+
+  it('goes back through the songs that were tried, to the one whose place it is', () => {
+    const d = desk(FIVE);
+    d.run.start();
+    d.run.play();
+    d.press('another');
+    d.press('another');
+    expect(d.at()).toBe('AD');
+    d.run.step(-1);
     expect(d.at()).toBe('AC');
-    expect(d.run.get()).toMatchObject({ trying: true, said: { text: '“A” into “C” works too. The set stays as it was.' } });
+    d.run.step(-1);
+    expect(d.at()).toBe('AB');
+    expect(d.run.get().trying).toBe(false);
+    expect(d.played).toEqual(['AB', 'AC', 'AD', 'AC', 'AB']);
+    expect(d.order()).toBe('ABCDE');
+    // What was tried is not offered again.
+    d.press('another');
+    expect(d.at()).toBe('AE');
+  });
+
+  it('says where a song was kept that finds its place here', () => {
+    const d = desk(FIVE);
+    d.store.learn((ws) => notePair(ws, d.id('B'), d.id('C'), { verdict: 'works' }));
+    d.run.start();
+    expect(d.run.keptAfter(d.id('C'), d.id('A'))).toBe(d.id('B'));
+    // Kept songs are not offered one by one, but they can be asked for.
+    d.run.playAt(d.id('A'), d.id('C'));
+    d.press('keep');
+    expect(d.order()).toBe('ACBDE');
+    expect(d.run.get().said.text).toMatch(/^Works\. C comes after A now\. It was kept after B, and that place is open again\./);
   });
 
   it('keeps the list of follow-ups still while it is used, and sorts it anew elsewhere', () => {
@@ -365,6 +473,7 @@ describe('trying other songs in a place', () => {
     d.press('another');
     d.press('reject');
     expect(names()).toBe('BCDE');
+    d.run.stop();
     d.run.followers(d.id('B'));
     expect(names()).toBe('BDEC');
   });
@@ -461,6 +570,11 @@ describe('when the beats do not line up', () => {
     expect(shifts(d)).toEqual([2, 0, 0]);
     expect(d.played).toEqual(['AB', 'AB']);
     expect(d.run.get().said.text).toBe('Moved A by one beat.');
+    expect(d.run.get().remark?.text).toBe('Moved “A” by one beat. Press again if it still clashes.');
+    d.run.shiftBeats();
+    d.run.shiftBeats();
+    expect(shifts(d)).toEqual([0, 0, 0]);
+    expect(d.run.get().remark?.text).toBe('“A” is back where it started.');
   });
 
   it('leaves a song alone that already goes well with another', () => {
@@ -552,7 +666,7 @@ describe('moving songs', () => {
     // C goes with B; D and F go together, and so do E and G.
     expect(d.order()).toMatch(/^ABC(DF|FD|EG|GE)(DF|FD|EG|GE)$/);
     expect(d.run.get().moved).toBeNull();
-    expect(d.run.get().said.text).toBe('The songs below B are sorted.');
+    expect(d.run.get().said.text).toBe('The songs below “B” are arranged. What works stayed together.');
     expect(d.played).toEqual([]);
     // It is still the person's order, so songs that come later do not shuffle it.
     expect(currentSet(d.store.get()).auto).toBe(false);
@@ -584,7 +698,7 @@ describe('moving songs', () => {
     d.run.undo();
     expect(d.order()).toBe('ABCDE');
     d.run.asideAll([d.id('B')]);
-    expect(d.run.get().said.text).toBe('B is set aside.');
+    expect(d.run.get().said.text).toBe('“B” is set aside. 1 new transition.');
     expect(d.order()).toBe('ACDE');
   });
 
@@ -594,7 +708,54 @@ describe('moving songs', () => {
     d.run.aside(d.id('B'));
     expect(d.at()).toBe('AC');
     expect(d.run.get().joins).toHaveLength(1);
-    expect(d.run.get().said.text).toBe('B is set aside.');
+    expect(d.run.get().said.text).toBe('“B” is set aside. 1 new transition.');
+  });
+
+  it('says what has changed until something is played', () => {
+    const d = desk(FIVE);
+    d.run.start();
+    d.run.play();
+    d.run.move(d.id('E'), 1);
+    expect(d.run.get().listening).toBe(false);
+    expect(d.run.get().news).toEqual({ kind: 'moved', lines: ['“E” is number 2 now.', '2 new transitions.'] });
+    expect(d.run.get().said.text).toBe('E is now number 2 of 5. 2 new transitions.');
+    // Play is about what is new.
+    d.run.toggle();
+    expect(d.at()).toBe('AE');
+    expect(d.run.get().news).toBeNull();
+    expect(d.run.get().joinCount).toBe(2);
+    d.run.step(1);
+    expect(d.at()).toBe('EB');
+    d.run.move(d.id('E'), 4);
+    expect(d.run.get().news?.lines[0]).toBe('“E” is number 5 now.');
+  });
+
+  it('says when two songs that work together are parted by a move', () => {
+    const d = desk(FIVE);
+    d.store.learn((ws) => notePair(ws, d.id('A'), d.id('B'), { verdict: 'works' }));
+    d.run.start();
+    d.run.move(d.id('E'), 1);
+    expect(d.run.get().news?.lines).toEqual(['“E” is number 2 now.', '2 new transitions.', '“A” and “B” worked together. They are apart now.']);
+    // Putting them together again is no news about them.
+    d.run.move(d.id('E'), 4);
+    expect(d.run.get().news?.lines).toEqual(['“E” is number 5 now.']);
+  });
+
+  it('shows the transition with a song whose recording was changed', () => {
+    const d = desk(FIVE);
+    d.run.start();
+    const news = { kind: 'recording' as const, lines: ['Now “D” by someone else.'] };
+    d.run.tellOf(d.id('D'), news);
+    expect(d.at()).toBe('CD');
+    expect(d.run.get().news).toEqual(news);
+    expect(d.readied).toEqual(['CD']);
+    // The one it was on stays, when that song is part of it.
+    d.run.playAt(d.id('D'), d.id('E'));
+    d.run.tellOf(d.id('D'), news);
+    expect(d.at()).toBe('DE');
+    d.run.tellOf(d.id('A'), news);
+    expect(d.at()).toBe('AB');
+    expect(d.played).toEqual(['DE', 'stop']);
   });
 });
 
@@ -668,10 +829,28 @@ describe('going on by itself', () => {
     d.end();
     vi.advanceTimersByTime(500);
     d.player.elapsed = 1.2;
-    d.press('reject');
-    expect([d.says('AB'), d.says('BC')]).toEqual(['no', undefined]);
+    d.press('another');
     expect(d.at()).toBe('AC');
     expect(d.played).toEqual(['AB', 'BC', 'AC']);
+    expect(d.run.get().remark?.text).toBe('That was about “A” into “B”.');
+  });
+
+  it('takes a late answer for the first of several new ones, and goes on with the second', () => {
+    const d = desk(FIVE);
+    d.run.start();
+    d.run.move(d.id('E'), 2);
+    d.run.playJoins();
+    expect(d.at()).toBe('BE');
+    d.end();
+    vi.advanceTimersByTime(500);
+    expect(d.at()).toBe('EC');
+    d.player.elapsed = 1.2;
+    d.press('reject');
+    expect([d.says('BE'), d.says('EC')]).toEqual(['no', undefined]);
+    expect(d.at()).toBe('EC');
+    expect(d.run.get().joins).toHaveLength(1);
+    // It is playing already, and goes on.
+    expect(d.played).toEqual(['BE', 'EC']);
   });
 
   it('takes an answer after Stop for what is shown', () => {
@@ -686,19 +865,40 @@ describe('going on by itself', () => {
     expect([d.says('AB'), d.says('BC')]).toEqual([undefined, 'works']);
   });
 
-  it('opens what did not work again when the rest is heard once more', () => {
-    const d = desk(FIVE.slice(0, 3));
+  it('goes once more through what does not work, and keeps what was said until it is said anew', () => {
+    const d = desk(FIVE.slice(0, 4));
     d.run.start();
     d.run.play();
     d.press('reject');
-    d.press('skip');
-    d.press('skip');
+    d.press('keep');
+    d.run.step(1);
     expect(d.run.get().over).toBe(true);
     d.run.hearRest();
     expect(d.at()).toBe('AB');
-    expect(d.says('AB')).toBeUndefined();
+    expect(d.says('AB')).toBe('no');
     d.press('keep');
-    expect(d.at()).toBe('BC');
+    expect(d.says('AB')).toBe('works');
+    // The one that works is not part of it.
+    expect(d.at()).toBe('CD');
+    d.press('reject');
+    expect(d.run.get().over).toBe(true);
+    // Only one round.
+    d.run.playAt(d.id('A'), d.id('B'));
+    d.press('keep');
+    expect(d.run.get().over).toBe(true);
+  });
+
+  it('plays all of it from the top', () => {
+    const d = desk(FIVE.slice(0, 3));
+    for (const pair of ['AB', 'BC']) d.store.learn((ws) => notePair(ws, d.id(pair[0]), d.id(pair[1]), { verdict: 'works' }));
+    d.run.start();
+    d.run.hearAll();
+    d.end();
+    vi.advanceTimersByTime(500);
+    expect(d.played).toEqual(['AB', 'BC']);
+    d.end();
+    vi.advanceTimersByTime(500);
+    expect(d.run.get().over).toBe(true);
   });
 });
 
@@ -762,6 +962,90 @@ describe('putting songs in order while they are being found', () => {
     expect(d.order().slice(0, 4)).toBe(top);
     const settled = d.order();
     d.news();
+    expect(d.order()).toBe(settled);
+  });
+
+  it('opens with songs that have been found, however well others would fit', () => {
+    // A and B fit best by their published numbers, but nobody has looked for them yet.
+    const d = desk([['A', 124, '8A'], ['B', 124, '8A'], ['C', 126, '9A'], ['D', 128, '3B'], ['E', 127, '10A']], { auto: true, busy: 2, pasted: true, unfound: 'AB' });
+    d.run.toggle();
+    d.wait(2600);
+    vi.advanceTimersByTime(2600);
+    expect(d.order().slice(0, 2)).toMatch(/^(CE|EC)$/);
+    expect(d.played).toEqual(['wake', d.order().slice(0, 2)]);
+  });
+
+  it('starts as soon as two songs can be heard when the first moments brought none', () => {
+    const d = desk(PILE, { auto: true, busy: 6, pasted: true, unfound: 'AXBYCZ' });
+    d.run.toggle();
+    d.wait(4000);
+    vi.advanceTimersByTime(4000);
+    d.find('X');
+    expect(d.played).toEqual(['wake']);
+    d.find('B');
+    expect(d.played).toHaveLength(2);
+    expect(d.order().slice(0, 2)).toMatch(/^(XB|BX)$/);
+  });
+
+  it('says what is wrong instead of waiting forever when no song has a sound', async () => {
+    const d = desk(PILE, { auto: true, busy: 6, pasted: true, unfound: 'AXBYCZ' });
+    d.run.toggle();
+    for (const n of 'AXBYCZ') d.finder.phases.set(d.id(n), 'stuck');
+    d.finder.busy = 0;
+    d.news();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(d.run.get().starting).toBe(false);
+    expect(d.player.get().problem).toBe('no-sound');
+  });
+
+  it('puts the songs in their final order only when nobody is busy with the page', () => {
+    // All of them fit by the numbers in the order they are in, except that the last belongs further up.
+    const d = desk(PILE, { auto: true, busy: 1, pasted: true });
+    const quick = d.order();
+    // Something that the quick way of ordering does not see.
+    d.store.learn((ws) => ({ ...ws, sets: ws.sets.map((s) => ({ ...s, order: [...'AXBYCZ'].map(d.id) })) }));
+    const before = d.order();
+    expect(before).not.toBe(quick);
+    d.run.stir();
+    d.finder.busy = 0;
+    d.news();
+    expect(d.order()).toBe(before);
+    d.wait(4000);
+    vi.advanceTimersByTime(4000);
+    // The pointer has moved again.
+    d.run.stir();
+    d.wait(2000);
+    vi.advanceTimersByTime(2000);
+    expect(d.order()).toBe(before);
+    d.run.occupy('dialog', true);
+    d.wait(20000);
+    vi.advanceTimersByTime(20000);
+    expect(d.order()).toBe(before);
+    d.run.occupy('dialog', false);
+    d.wait(5100);
+    vi.advanceTimersByTime(5100);
+    expect(d.order()).not.toBe(before);
+    expect(d.run.get().said.text).toBe('The songs below are arranged now.');
+  });
+
+  it('takes the next answer as the moment for the final order', () => {
+    const d = desk(PILE, { auto: true, busy: 1, pasted: true });
+    d.run.play();
+    d.store.learn((ws) => ({ ...ws, sets: ws.sets.map((s) => ({ ...s, order: [...s.order.slice(0, 2), ...s.order.slice(2).sort()] })) }));
+    d.run.stir();
+    d.finder.busy = 0;
+    d.news();
+    const before = d.order();
+    d.press('reject');
+    const [from, to] = d.at()!;
+    vi.advanceTimersByTime(300);
+    // What is playing now and what follows it stay.
+    expect(d.order().slice(0, 3)).toBe(before.slice(0, 3));
+    expect(d.at()).toBe(from + to);
+    d.run.stir();
+    const settled = d.order();
+    d.wait(9000);
+    vi.advanceTimersByTime(9000);
     expect(d.order()).toBe(settled);
   });
 

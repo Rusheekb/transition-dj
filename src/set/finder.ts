@@ -203,10 +203,11 @@ export class Finder {
     this.pump();
   }
 
-  /** Try a song again that could not be played. */
+  /** Try a song again that could not be played. What kept it back for a while kept others back as well, so they get another try with it. */
   retry(id: string): void {
     const song = this.deps.store.get().songs[id];
     if (!song) return;
+    if (song.problem === 'offline' || song.problem === 'busy') this.retryPassing();
     if (song.audio) this.forget(song);
     this.later.delete(id);
     this.deps.store.learn((ws) => patchSong(ws, id, { problem: undefined }));
@@ -556,19 +557,25 @@ export class Finder {
       return; // only a head start: everything is measured from the sound anyway
     }
     const set = currentSet(this.deps.store.get());
-    for (const id of [...set.order, ...set.crate]) this.fillFromTable(id);
+    this.fillFromTable(...set.order, ...set.crate);
   }
 
-  /** Tempo, key and energy published for a song, until its own sound has been measured. */
-  private fillFromTable(id: string): void {
-    const song = this.deps.store.get().songs[id];
-    if (!this.index || !song || song.bpm !== undefined) return;
-    const title = song.title || song.asked.title;
-    const artist = song.artist || song.asked.artist;
-    if (!title || !artist) return;
-    const best = matchSongs(this.index, title, artist, 1)[0];
-    if (!best || best.confidence < 0.9) return;
-    const { bpm, key, energy } = best.song;
-    this.deps.store.learn((ws) => patchSong(ws, id, { bpm, key, energy, numbers: 'published' }));
+  /** Tempo, key and energy published for songs, until their own sound has been measured. */
+  private fillFromTable(...ids: string[]): void {
+    const { store } = this.deps;
+    const { songs } = store.get();
+    const told = new Map<string, Partial<SetSong>>();
+    for (const id of ids) {
+      const song = songs[id];
+      if (!this.index || !song || song.bpm !== undefined) continue;
+      const title = song.title || song.asked.title;
+      const artist = song.artist || song.asked.artist;
+      if (!title || !artist) continue;
+      const best = matchSongs(this.index, title, artist, 1)[0];
+      if (!best || best.confidence < 0.9) continue;
+      const { bpm, key, energy } = best.song;
+      told.set(id, { bpm, key, energy, numbers: 'published' });
+    }
+    if (told.size) store.learn((ws) => [...told].reduce((w, [id, numbers]) => patchSong(w, id, numbers), ws));
   }
 }

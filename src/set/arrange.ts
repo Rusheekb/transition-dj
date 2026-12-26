@@ -37,10 +37,23 @@ export function pull(ws: Workspace, from: string, to: string, keyLock = true): n
 /** Whether a song can be put in order: its numbers are known and it has a sound, or will have. */
 export const sortable = (song: SetSong | undefined): boolean => numbersOf(song) !== null && !song?.problem;
 
+/** Whether a song has a sound, as far as is known: it was found, and nothing is wrong with it. */
+export const sounds = (song: SetSong | undefined): boolean => !!song?.audio && !song.problem;
+
 export interface ArrangeOptions {
   keyLock?: boolean;
   /** Rows at the top that stay exactly as they are: heard, playing or about to play. */
   settled?: number;
+}
+
+export interface GrowOptions extends ArrangeOptions {
+  /**
+   * 0–1: how soon a song can be heard. 1 for one that can play now, 0 for one
+   * that has not been found yet. Someone is about to listen, so a song that is
+   * here goes before a slightly better one that is not, and only songs that are
+   * here or on their way may open the set.
+   */
+  near?: (id: string) => number;
 }
 
 /** Songs of the running order split into those that stay, those that can be sorted, and those that cannot yet. */
@@ -55,7 +68,7 @@ function split(ws: Workspace, settled: number) {
  * A quick order for while songs are still arriving: the best pair first, then
  * always whatever follows best. Fast enough to redo after every song found.
  */
-export function growOrder(ws: Workspace, { keyLock = true, settled = 0 }: ArrangeOptions = {}): string[] {
+export function growOrder(ws: Workspace, { keyLock = true, settled = 0, near = () => 1 }: GrowOptions = {}): string[] {
   const { top, free, later } = split(ws, settled);
   const set = currentSet(ws);
   const kept = new Map(changeOvers(set).filter(([a, b]) => ws.pairs[pairKey(a, b)]?.verdict === 'works'));
@@ -69,12 +82,18 @@ export function growOrder(ws: Workspace, { keyLock = true, settled = 0 }: Arrang
       left.delete(next);
     }
   };
-  const best = (from: string, among: Iterable<string>): { id: string; pull: number } | null => {
-    let found: { id: string; pull: number } | null = null;
+  /** A song that has to be waited for counts for a little less. */
+  const nearness = (id: string) => 0.75 + 0.25 * near(id);
+  const best = (from: string, among: Iterable<string>): string | null => {
+    let found: string | null = null;
+    let most = -1;
     for (const id of among) {
       if (id === from) continue;
-      const p = pull(ws, from, id, keyLock);
-      if (!found || p > found.pull) found = { id, pull: p };
+      const p = pull(ws, from, id, keyLock) * nearness(id);
+      if (p > most) {
+        most = p;
+        found = id;
+      }
     }
     return found;
   };
@@ -83,11 +102,14 @@ export function growOrder(ws: Workspace, { keyLock = true, settled = 0 }: Arrang
   if (set.opener && left.has(set.opener)) take(set.opener);
   if (!top.length && !out.length && left.size > 1) {
     // The first change-over anyone hears decides whether they believe the rest, so its bars had better line up.
-    const steady = (id: string) => 0.8 + 0.2 * (ws.songs[id].barTrust ?? 0.5);
+    const steady = (id: string) => (0.8 + 0.2 * (ws.songs[id].barTrust ?? 0.5)) * nearness(id);
+    const here = [...left].filter((id) => near(id) > 0);
+    const able = new Set(here.length > 1 ? here : left);
     let start: string[] = [];
     let most = -1;
     for (const a of heads()) {
-      for (const b of left) {
+      if (!able.has(a)) continue;
+      for (const b of able) {
         if (a === b) continue;
         const p = pull(ws, a, b, keyLock) * Math.min(steady(a), steady(b));
         if (p > most) {
@@ -100,8 +122,7 @@ export function growOrder(ws: Workspace, { keyLock = true, settled = 0 }: Arrang
   }
   while (left.size) {
     const from = out.at(-1) ?? top.at(-1);
-    const next = from ? best(from, heads()) : null;
-    take(next?.id ?? [...left][0]);
+    take((from ? best(from, heads()) : null) ?? [...left][0]);
   }
   return [...top, ...out, ...later];
 }

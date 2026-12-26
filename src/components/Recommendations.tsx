@@ -203,6 +203,8 @@ export function Recommendations({ catalog, catalogError, deckA, deckB, keyLock, 
             </p>
           ) : pool === 'catalog' && !catalog ? (
             <p className="fine">Loading the song catalog…</p>
+          ) : !seed ? (
+            <p className="fine">{source === 'song' ? 'Pick a song above to see what goes with it.' : `Suggestions appear once a song is loaded on deck ${source}.`}</p>
           ) : results.length === 0 ? (
             <p className="fine">
               {pool === 'library'
