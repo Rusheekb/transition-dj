@@ -15,6 +15,8 @@ const SAVE_AFTER_MS = 300;
 interface Step {
   /** What was done, in the past tense: "Moved Glue to 4". */
   label: string;
+  /** Where the person was at the time, to go back to when it is undone. */
+  mark?: unknown;
   sets: DjSet[];
   current: string;
   pairs: Record<string, PairNote>;
@@ -41,6 +43,8 @@ export class SetStore {
   private lastSaved: string | null = null;
   /** False when the browser would not keep the last save. */
   saved = true;
+  /** The mark of the step that was last undone or redone. */
+  returned: unknown = undefined;
 
   constructor(private storage: Storage | null = browserStorage()) {
     this.ws = this.load() ?? emptyWorkspace();
@@ -54,10 +58,10 @@ export class SetStore {
   };
 
   /** Something the person did. Can be undone. */
-  act(label: string, change: (ws: Workspace) => Workspace): boolean {
+  act(label: string, change: (ws: Workspace) => Workspace, mark?: unknown): boolean {
     const next = change(this.ws);
     if (next === this.ws) return false;
-    this.past.push(this.snapshot(label));
+    this.past.push(this.snapshot(label, mark));
     if (this.past.length > UNDO_LIMIT) this.past.shift();
     this.future = [];
     this.replace(next);
@@ -77,7 +81,7 @@ export class SetStore {
     for (const step of [...this.past, ...this.future]) {
       step.sets = step.sets.map((s) => {
         const order = swap(s.order);
-        return { ...s, order, crate: swap(s.crate).filter((id) => !order.includes(id)), opener: s.opener === from ? to : s.opener, closer: s.closer === from ? to : s.closer };
+        return { ...s, order, crate: swap(s.crate).filter((id) => !order.includes(id)), pasted: swap(s.pasted), opener: s.opener === from ? to : s.opener, closer: s.closer === from ? to : s.closer };
       });
       step.pairs = Object.fromEntries(Object.entries(step.pairs).map(([key, note]) => [key.split('>').map((id) => (id === from ? to : id)).join('>'), note]));
     }
@@ -103,14 +107,15 @@ export class SetStore {
   private travel(from: Step[], to: Step[]): string | null {
     const step = from.pop();
     if (!step) return null;
-    to.push(this.snapshot(step.label));
+    to.push(this.snapshot(step.label, step.mark));
+    this.returned = step.mark;
     this.replace({ ...this.ws, sets: step.sets, current: step.current, pairs: step.pairs });
     return step.label;
   }
 
-  private snapshot(label: string): Step {
+  private snapshot(label: string, mark?: unknown): Step {
     const { sets, current, pairs } = this.ws;
-    return { label, sets, current, pairs };
+    return { label, mark, sets, current, pairs };
   }
 
   private replace(next: Workspace): void {

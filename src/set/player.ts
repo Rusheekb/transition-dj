@@ -31,6 +31,7 @@ export interface PlayerState {
   problem: PlayProblem | null;
   /** Songs that a 'no-sound' or 'failed' is about. */
   about: string[];
+  length: AuditionLength;
 }
 
 /** One change-over, planned. */
@@ -51,7 +52,7 @@ export interface PlayerDeps {
   stretch: PreviewRequest['stretch'];
 }
 
-const IDLE: PlayerState = { now: null, phase: 'idle', problem: null, about: [] };
+const IDLE: PlayerState = { now: null, phase: 'idle', problem: null, about: [], length: 'short' };
 const TAKES_KEPT = 300;
 
 export class Player {
@@ -61,7 +62,6 @@ export class Player {
   private waiting: AbortController | null = null;
   private takes = new Map<string, Take | null>();
   private heardTimer: ReturnType<typeof setTimeout> | null = null;
-  length: AuditionLength = 'short';
   keyLock = true;
   /** Called when something has played to its end by itself, not when it was stopped. */
   onFinished: ((what: Playing) => void) | null = null;
@@ -106,7 +106,7 @@ export class Player {
    * How one song goes into another, with the style and spot kept for the pair.
    * Null while either has not been measured, or when a clip is too short.
    */
-  take(from: string, to: string, length = this.length): Take | null {
+  take(from: string, to: string, length: AuditionLength = 'short'): Take | null {
     const a = this.deps.finder.ready(from);
     const b = this.deps.finder.ready(to);
     if (!a || !b) return null;
@@ -158,9 +158,9 @@ export class Player {
    * key press, because that is when a browser lets sound start; the songs may
    * still be on their way.
    */
-  async playPair(from: string, to: string): Promise<void> {
+  async playPair(from: string, to: string, length: AuditionLength = 'short'): Promise<void> {
     const { engine, finder } = this.deps;
-    const turn = this.begin({ kind: 'pair', from, to });
+    const turn = this.begin({ kind: 'pair', from, to }, length);
     const awake = this.wake();
     finder.prefer([from, to]);
     try {
@@ -168,7 +168,7 @@ export class Player {
       const [a, b] = await Promise.all([finder.whenReady(from, signal), finder.whenReady(to, signal)]);
       if (turn !== this.turn) return;
       if (!a || !b) return this.fail('no-sound', [...(a ? [] : [from]), ...(b ? [] : [to])]);
-      const take = this.take(from, to);
+      const take = this.take(from, to, length);
       if (!take) return this.fail('failed', [from, to]);
       const req = await this.request(take);
       await engine.prepare(req);
@@ -214,12 +214,12 @@ export class Player {
     if (this.state.phase !== 'idle' || this.state.problem) this.set({ ...this.state, phase: 'idle', problem: null, about: [] });
   }
 
-  private begin(now: Playing): number {
+  private begin(now: Playing, length: AuditionLength = 'short'): number {
     this.waiting?.abort();
     this.unnoteHeard();
     this.deps.engine.stop();
     const turn = ++this.turn;
-    this.set({ now, phase: 'getting-ready', problem: null, about: [] });
+    this.set({ now, phase: 'getting-ready', problem: null, about: [], length });
     return turn;
   }
 

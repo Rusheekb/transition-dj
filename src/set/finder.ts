@@ -45,6 +45,8 @@ export interface FinderDeps {
   apple: Pick<AppleSource, 'byIds' | 'waiting'>;
   /** Tracks saved in this browser. A song the person owns is played from their own file. */
   library?: () => LibraryTrack[];
+  /** Whether a file is still on its way into the library, so its song has to wait for it. */
+  importing?: (fileId: string) => boolean;
   /** Known tempos and keys, to show and sort by before the sound has been measured. */
   table?: () => Promise<SongIndex>;
 }
@@ -166,6 +168,11 @@ export class Finder {
     this.tell();
   }
 
+  /** Songs that came with their clips, such as an album: no need to ask where those are. */
+  know(songs: FoundSong[]): void {
+    for (const s of songs) if (s.preview) this.previews.set(s.id, s.preview);
+  }
+
   /** Look for a recording by hand. */
   async search(text: string, signal?: AbortSignal): Promise<FoundSong[]> {
     return this.deps.resolver.search(text, signal);
@@ -225,7 +232,13 @@ export class Finder {
     for (const id of queue) {
       const song = songs[id];
       if (this.finding.has(id) || this.measuring.has(id) || this.phases.get(id) === 'ready' || this.phases.get(id) === 'stuck') continue;
-      if (song.audio) {
+      if (song.audio?.kind === 'file' && this.deps.importing?.(song.audio.id)) {
+        // It is told when the file is in. Waiting for it here would keep other songs from being measured.
+        if (this.phases.get(id) !== 'loading') {
+          this.phases.set(id, 'loading');
+          changed = true;
+        }
+      } else if (song.audio) {
         if (!this.ref(song)) stale.push(id);
         else if (this.measuring.size < MEASURES) {
           void this.measure(id);
@@ -322,7 +335,7 @@ export class Finder {
       const now = store.get().songs[id];
       if (now?.audio && refKeyOf(now.audio) === key) {
         this.phases.set(id, 'stuck');
-        store.learn((ws) => patchSong(ws, id, { problem: song.audio!.kind === 'apple' ? 'offline' : 'no-clip' }));
+        store.learn((ws) => patchSong(ws, id, { problem: song.audio!.kind === 'apple' ? 'offline' : 'file-gone' }));
         if (song.audio.kind === 'apple') {
           // The address may have gone stale, so ask for a new one next time.
           this.forget(song);

@@ -14,8 +14,12 @@ import { barCount } from './types';
  * sandboxed frames) the same interface is backed by memory for the session.
  */
 
-/** Bump when feature extraction changes, so saved payloads are rebuilt instead of trusted. */
-export const FEATURE_VERSION = 1;
+/**
+ * Bump when a saved analysis can no longer be trusted as it is.
+ * 2: beats and bar lines are found differently, so corrections made to the old
+ * ones would push the new ones out of place.
+ */
+export const FEATURE_VERSION = 2;
 
 const DB_NAME = 'transition-dj-library';
 const DB_VERSION = 1;

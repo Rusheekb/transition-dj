@@ -35,7 +35,7 @@ export function pull(ws: Workspace, from: string, to: string, keyLock = true): n
 }
 
 /** Whether a song can be put in order: its numbers are known and it has a sound, or will have. */
-const sortable = (song: SetSong | undefined): boolean => numbersOf(song) !== null && !song?.problem;
+export const sortable = (song: SetSong | undefined): boolean => numbersOf(song) !== null && !song?.problem;
 
 export interface ArrangeOptions {
   keyLock?: boolean;

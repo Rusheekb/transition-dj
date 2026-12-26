@@ -43,6 +43,14 @@ export interface LinkSong {
   url?: string;
 }
 
+/** What became of one file of an import. */
+export interface ImportedFile {
+  file: File;
+  track: LibraryTrack | null;
+  /** Why there is no track, to follow the file's name: "could not be read as audio". */
+  problem: string | null;
+}
+
 export interface OpenedTrack {
   track: LibraryTrack;
   payload: TrackPayload;
@@ -62,7 +70,8 @@ export interface LibraryState {
   lastImport: string | null;
   /** Bytes of browser storage this site uses, when the browser reports it. */
   usage: number | null;
-  addFiles: (files: File[]) => void;
+  /** Analyse files and save them, one after another. `onFile` hears about each as it finishes. */
+  addFiles: (files: File[], onFile?: (done: ImportedFile) => void) => void;
   cancelImport: () => void;
   dismissProblems: () => void;
   /** A saved analysis for this exact file, if there is one. */
@@ -107,7 +116,7 @@ export function useLibrary(): LibraryState {
   const [problems, setProblems] = useState<string[]>([]);
   const [lastImport, setLastImport] = useState<string | null>(null);
   const [usage, setUsage] = useState<number | null>(null);
-  const queue = useRef<File[]>([]);
+  const queue = useRef<{ file: File; onFile?: (done: ImportedFile) => void }[]>([]);
   const running = useRef(false);
   const cancelled = useRef(false);
 
@@ -168,13 +177,16 @@ export function useLibrary(): LibraryState {
     let already = 0;
     let done = 0;
     while (queue.current.length && !cancelled.current) {
-      const file = queue.current.shift()!;
+      const { file, onFile } = queue.current.shift()!;
+      let track: LibraryTrack | null = null;
+      let problem: string | null = null;
       const total = done + 1 + queue.current.length;
       setImporting({ done, total, name: file.name, fraction: 0 });
       try {
         const existing = await s.get(fileId(file));
         if (existing && existing.v === FEATURE_VERSION && existing.hasAudio) {
           already++;
+          track = existing;
         } else {
           let buffer: AudioBuffer;
           try {
@@ -189,17 +201,22 @@ export function useLibrary(): LibraryState {
           );
           const saved = await save(file, result.features, result.waveform);
           if (!saved) throw new Error('could not be saved');
+          track = saved;
           added++;
           if (!saved.hasAudio && s.persistent) failed.push(`“${file.name}” was analysed, but the file itself did not fit in browser storage.`);
         }
       } catch (err) {
-        failed.push(`“${file.name}” ${err instanceof Error ? err.message : 'failed'}.`);
+        problem = err instanceof Error ? err.message : 'failed';
+        failed.push(`“${file.name}” ${problem}.`);
       }
       done++;
       await refresh();
+      onFile?.({ file, track, problem });
     }
-    const skipped = queue.current.length;
+    const left = queue.current;
+    const skipped = left.length;
     queue.current = [];
+    for (const { file, onFile } of left) onFile?.({ file, track: null, problem: 'was not read, because the import was stopped' });
     running.current = false;
     setImporting(null);
     setProblems(failed);
@@ -209,8 +226,8 @@ export function useLibrary(): LibraryState {
     setLastImport(`${parts.join(', ')}.`);
   }, [store, save, refresh]);
 
-  const addFiles = useCallback(
-    (files: File[]) => {
+  const addFiles = useCallback<LibraryState['addFiles']>(
+    (files, onFile) => {
       const audio = files.filter(looksLikeAudio);
       if (!audio.length) {
         setProblems([files.length ? 'None of those files are audio. Add MP3, WAV, FLAC, M4A or OGG files.' : 'No files were found there.']);
@@ -218,7 +235,7 @@ export function useLibrary(): LibraryState {
       }
       setProblems([]);
       setLastImport(null);
-      queue.current.push(...audio);
+      queue.current.push(...audio.map((file) => ({ file, onFile })));
       void run();
     },
     [run],

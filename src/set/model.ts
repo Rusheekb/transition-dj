@@ -18,6 +18,9 @@ import type { FoundSong } from '../lib/sources/apple';
 /** Where a song's sound comes from. Only the id is saved for a clip: its address is asked for again each visit. */
 export type SongAudio = { kind: 'apple'; id: string; country: string } | { kind: 'file'; id: string } | { kind: 'demo'; id: string };
 
+/** Why a song cannot be played: something about finding it, or about the person's own file. */
+export type SongProblem = Problem | 'file-gone';
+
 export interface SetSong {
   id: string;
   title: string;
@@ -38,7 +41,7 @@ export interface SetSong {
   numbers?: 'measured' | 'published';
   /** The match may be another song or version, so a person should look. */
   check?: boolean;
-  problem?: Problem;
+  problem?: SongProblem;
   /** What was pasted, for finding the song again. */
   asked: { text: string; title: string; artist: string; link?: ParsedLink; seconds?: number; isrc?: string };
 }
@@ -67,6 +70,10 @@ export interface DjSet {
   opener?: string;
   closer?: string;
   arc: ArcId;
+  /** True while the page puts the songs in order. False once the person has done so. */
+  auto: boolean;
+  /** Song ids in the order they came in, to go back to. */
+  pasted: string[];
   changedAt: number;
 }
 
@@ -93,7 +100,7 @@ export function splitPair(key: string): [string, string] {
 }
 
 export function emptySet(name: string): DjSet {
-  return { id: newId('set'), name, order: [], crate: [], arc: 'peak', changedAt: Date.now() };
+  return { id: newId('set'), name, order: [], crate: [], arc: 'peak', auto: true, pasted: [], changedAt: Date.now() };
 }
 
 export function emptyWorkspace(): Workspace {
@@ -200,14 +207,15 @@ export function addSongs(ws: Workspace, songs: NewSong[], where: 'order' | 'crat
   }
   if (!added.length) return { ws, added, repeats };
   const next = withSet({ ...ws, songs: all }, (s) => {
-    if (where === 'crate') return { ...s, crate: [...s.crate, ...added] };
+    const pasted = [...s.pasted.filter((id) => here.has(id) && !added.includes(id)), ...added];
+    if (where === 'crate') return { ...s, pasted, crate: [...s.crate, ...added] };
     const i = at === undefined ? s.order.length : Math.max(0, Math.min(s.order.length, at));
-    return { ...s, order: [...s.order.slice(0, i), ...added, ...s.order.slice(i)] };
+    return { ...s, pasted, order: [...s.order.slice(0, i), ...added, ...s.order.slice(i)] };
   });
   return { ws: next, added, repeats };
 }
 
-/** Put a song at a position of the running order, wherever it was before. */
+/** Put a song at a position of the running order, wherever it was before. From then on the order is the person's own. */
 export function placeSong(ws: Workspace, id: string, index: number): Workspace {
   if (!ws.songs[id]) return ws;
   return withSet(ws, (s) => {
@@ -215,7 +223,44 @@ export function placeSong(ws: Workspace, id: string, index: number): Workspace {
     const rest = s.order.filter((x) => x !== id);
     const i = Math.max(0, Math.min(rest.length, index));
     if (from === i) return s;
-    return { ...s, order: [...rest.slice(0, i), id, ...rest.slice(i)], crate: s.crate.filter((x) => x !== id) };
+    return { ...s, auto: false, order: [...rest.slice(0, i), id, ...rest.slice(i)], crate: s.crate.filter((x) => x !== id) };
+  });
+}
+
+/** A song with everything that is kept after it, in order. */
+export function chainFrom(ws: Workspace, id: string): string[] {
+  const { order } = currentSet(ws);
+  const chain = [id];
+  for (let i = order.indexOf(id); i >= 0 && i + 1 < order.length && ws.pairs[pairKey(order[i], order[i + 1])]?.verdict === 'works'; i++) chain.push(order[i + 1]);
+  return chain;
+}
+
+/** Put a song straight after another, bringing along what is kept behind it. */
+export function bringBehind(ws: Workspace, from: string, id: string): Workspace {
+  if (!ws.songs[id] || id === from) return ws;
+  let chain = chainFrom(ws, id);
+  // It leads up to the very song it should follow, so it has to come alone.
+  if (chain.includes(from)) chain = [id];
+  return withSet(ws, (s) => {
+    const rest = s.order.filter((x) => !chain.includes(x));
+    const at = rest.indexOf(from) + 1;
+    if (!at) return s;
+    return { ...s, order: [...rest.slice(0, at), ...chain, ...rest.slice(at)], crate: s.crate.filter((x) => x !== id) };
+  });
+}
+
+/** Whose job the order is: the page's, or the person's. */
+export function setAuto(ws: Workspace, auto: boolean): Workspace {
+  return withSet(ws, (s) => (s.auto === auto ? s : { ...s, auto }));
+}
+
+/** Back to the order the songs came in. */
+export function orderAsPasted(ws: Workspace): Workspace {
+  return withSet(ws, (s) => {
+    const inOrder = new Set(s.order);
+    const known = s.pasted.filter((id) => inOrder.has(id));
+    const had = new Set(known);
+    return { ...s, auto: false, order: [...known, ...s.order.filter((id) => !had.has(id))] };
   });
 }
 
@@ -330,9 +375,10 @@ function mergeSongs(ws: Workspace, keep: string, drop: string): Workspace {
   };
   const sets = ws.sets.map((s) => {
     if (!s.order.includes(drop) && !s.crate.includes(drop)) return s;
+    const pasted = swap(s.pasted);
     const order = s.crate.includes(keep) && s.order.includes(drop) ? s.order.map((id) => (id === drop ? keep : id)) : swap(s.order);
     const crate = swap(s.crate).filter((id) => !order.includes(id));
-    return { ...s, order, crate, opener: s.opener === drop ? keep : s.opener, closer: s.closer === drop ? keep : s.closer };
+    return { ...s, order, crate, pasted, opener: s.opener === drop ? keep : s.opener, closer: s.closer === drop ? keep : s.closer };
   });
   const pairs: Record<string, PairNote> = {};
   for (const [key, note] of Object.entries(ws.pairs)) {
@@ -425,6 +471,7 @@ const isKey = (v: unknown): v is MusicalKey => {
 const webAddress = (v: unknown): string | undefined => (isText(v) && /^https:\/\//i.test(v) ? v : undefined);
 
 const VERDICTS = new Set(['works', 'maybe', 'no']);
+const PROBLEMS = new Set<SongProblem>(['no-name', 'bad-link', 'not-found', 'no-clip', 'busy', 'offline', 'file-gone']);
 const STYLES = new Set(['auto', 'blend', 'quick', 'echo', 'cut']);
 const ARCS = new Set(['build', 'peak', 'waves', 'steady', 'wind-down']);
 
@@ -454,7 +501,7 @@ function readSong(v: unknown, id: string): SetSong | null {
     energy: isNumber(s.energy, 1, 10) ? s.energy : undefined,
     numbers: s.numbers === 'measured' || s.numbers === 'published' ? s.numbers : undefined,
     check: s.check === true || undefined,
-    problem: s.problem,
+    problem: s.problem && PROBLEMS.has(s.problem) ? s.problem : undefined,
     asked: {
       text: isText(asked.text) ? asked.text : '',
       title: isText(asked.title) ? asked.title : '',
@@ -491,6 +538,8 @@ export function readWorkspace(data: unknown): Workspace | null {
       opener: isText(raw.opener) && order[0] === raw.opener ? raw.opener : undefined,
       closer: isText(raw.closer) && order[order.length - 1] === raw.closer ? raw.closer : undefined,
       arc: isText(raw.arc) && ARCS.has(raw.arc) ? raw.arc : 'peak',
+      auto: raw.auto === true,
+      pasted: isList(raw.pasted) ? raw.pasted.filter((id) => seen.has(id)) : [],
       changedAt: isNumber(raw.changedAt, 0, Number.MAX_SAFE_INTEGER) ? raw.changedAt : 0,
     });
   }
