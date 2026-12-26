@@ -33,16 +33,22 @@ class FakeNode {
     return to;
   }
 }
+/** The least time a fader takes to open for a song that is cut in, in seconds. */
+const RUN_UP = 0.006;
 type Mode = 'allowed' | 'blocked' | 'slow';
 let mode: Mode = 'allowed';
+let refusesRate = false;
 let contexts: FakeContext[] = [];
 class FakeContext {
   state = 'suspended';
   currentTime = 10;
   destination = new FakeNode();
   sources: FakeNode[] = [];
+  gains: FakeNode[] = [];
   closed = false;
-  constructor() {
+  onstatechange: (() => void) | null = null;
+  constructor(readonly options: { sampleRate?: number } = {}) {
+    if (options.sampleRate && refusesRate) throw new DOMException('That rate is not supported', 'NotSupportedError');
     contexts.push(this);
   }
   resume(): Promise<void> {
@@ -51,13 +57,21 @@ class FakeContext {
     return Promise.resolve(this.run());
   }
   private run(): void {
-    this.state = 'running';
+    this.become('running');
+  }
+  become(state: string): void {
+    this.state = state;
+    this.onstatechange?.();
   }
   close(): Promise<void> {
     this.closed = true;
     return Promise.resolve();
   }
-  createGain = () => new FakeNode();
+  createGain = () => {
+    const g = new FakeNode();
+    this.gains.push(g);
+    return g;
+  };
   createBiquadFilter = () => new FakeNode();
   createDynamicsCompressor = () => new FakeNode();
   createDelay = () => new FakeNode();
@@ -69,7 +83,13 @@ class FakeContext {
 }
 
 const buffer = { duration: 30, sampleRate: 44100, length: 30 * 44100, numberOfChannels: 1, getChannelData: () => new Float32Array(30 * 44100) } as unknown as AudioBuffer;
-const song = { bpm: 120, duration: 30, barTimes: Float32Array.from({ length: 16 }, (_, i) => i * 2) } as unknown as TrackAnalysis;
+const RATE = 1000;
+/** From one second of the song to another. Every sample says which one of the song it is. */
+const part = (from: number, to: number) => {
+  const samples = Float32Array.from({ length: Math.round((to - from) * RATE) }, (_, i) => Math.round(from * RATE) + i);
+  return { duration: to - from, sampleRate: RATE, length: samples.length, numberOfChannels: 2, getChannelData: () => samples } as unknown as AudioBuffer;
+};
+const song = { bpm: 120, duration: 30, beats: Float32Array.from({ length: 61 }, (_, i) => i / 2), barTimes: Float32Array.from({ length: 16 }, (_, i) => i * 2) } as unknown as TrackAnalysis;
 const plan = { technique: 'bass-swap', bars: 4, aStartBar: 4, aStart: 8, aEnd: 16, bStart: 4, bEnd: 12, swapTime: 12, rate: 1 } as unknown as TransitionPlan;
 const request = (more: Partial<PreviewRequest> = {}): PreviewRequest => ({
   bufferA: buffer,
@@ -86,9 +106,11 @@ const request = (more: Partial<PreviewRequest> = {}): PreviewRequest => ({
 
 beforeEach(() => {
   mode = 'allowed';
+  refusesRate = false;
   contexts = [];
   vi.useFakeTimers();
   vi.stubGlobal('AudioContext', FakeContext);
+  vi.stubGlobal('AudioBuffer', class { copyToChannel = () => undefined; });
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -102,12 +124,103 @@ describe('playing a transition', () => {
     const [a, b] = contexts[0].sources;
     const [startA, offsetA] = a.start.mock.calls[0] as [number, number];
     const [startB, offsetB] = b.start.mock.calls[0] as [number, number];
-    // One bar of A is heard first: bar 3 starts at 6 s, the blend at 8 s.
+    // One bar of A is heard first: bar 3 starts at 6 s, the blend at 8 s. B is started a moment early, and by as much too early in its song.
     expect(offsetA).toBe(6);
-    expect(offsetB).toBe(4);
-    expect(startB - startA).toBeCloseTo(plan.aStart - offsetA, 6);
+    expect(offsetB).toBeCloseTo(4 - RUN_UP, 6);
+    expect(startB - startA).toBeCloseTo(plan.aStart - offsetA - RUN_UP, 6);
     const heard = engine.progress()!;
     expect([heard.inAt, heard.outAt, Math.round(heard.total * 1000) / 1000]).toEqual([2, 10, 12]);
+  });
+
+  it('plays the same moments when it is handed only a part of each song', async () => {
+    for (const keyLock of [true, false]) {
+      contexts = [];
+      // Slightly slower, which is a matter for the stretcher or for the speed of the deck.
+      const slower = { ...plan, rate: 0.98 } as TransitionPlan;
+      await new MixEngine().playTransition(request({ keyLock, plan: slower }));
+      await new MixEngine().playTransition(request({ keyLock, plan: slower, bufferA: part(5.5, 16.2), fromA: 5.5, bufferB: part(3.9, 14.6), fromB: 3.9 }));
+      const [whole, parts] = contexts.map((c) => c.sources.map((s) => ({ when: s.start.mock.calls[0][0] as number, until: s.stop.mock.calls[0][0] as number, offset: s.start.mock.calls[0][1] as number, speed: s.playbackRate.value })));
+      const [a, b] = whole;
+      expect(parts[0]).toEqual({ ...a, offset: expect.closeTo(a.offset - 5.5, 6) });
+      expect(parts[1]).toEqual({ ...b, when: expect.closeTo(b.when, 3), offset: expect.closeTo(b.offset, 3) });
+      // What is played has been slowed down already.
+      expect([b.offset, b.speed]).toEqual([expect.closeTo(0, 3), 0]);
+    }
+  });
+
+  it('stretches the piece of the song that will be heard, wherever the part begins', async () => {
+    for (const [bufferB, fromB] of [
+      [part(0, 30), undefined],
+      [part(3.9, 14.6), 3.9],
+    ] as const) {
+      const stretch = vi.fn(async (channels: Float32Array[]) => channels);
+      const engine = new MixEngine();
+      const req = request({ plan: { ...plan, rate: 0.98 } as TransitionPlan, bufferB, fromB, stretch });
+      await engine.prepare(req);
+      const [[channels, rate, speed, beats]] = stretch.mock.calls as unknown as [[Float32Array[], number, number, number[]]];
+      // Bar 2 starts at 4 s, and a moment before it is needed too. The blend and the bar after it last 10 s, a little less on B's own clock, and half a second is spare.
+      expect([channels.length, rate, speed]).toEqual([2, RATE, 0.98]);
+      expect([channels[1][0], channels[1].length]).toEqual([3994, 10_306]);
+      // Every beat, counted from where this piece begins.
+      expect(beats.filter((t) => t >= 0 && t < 1.1).map((t) => Math.round(t * 1000))).toEqual([6, 506, 1006]);
+      // What was prepared is used, and not made again.
+      await engine.playTransition(req);
+      expect(stretch).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('leaves a song of the same speed alone, however the numbers were rounded', async () => {
+    for (const rate of [1, 1 - 5e-7, 1.00001]) {
+      const stretch = vi.fn(async (channels: Float32Array[]) => channels);
+      const engine = new MixEngine();
+      const ready = await engine.prepare(request({ plan: { ...plan, rate } as TransitionPlan, stretch }));
+      expect([ready.buffer, ready.at]).toEqual([buffer, 4]);
+      expect(stretch).not.toHaveBeenCalled();
+    }
+    const stretch = vi.fn(async (channels: Float32Array[]) => channels);
+    await new MixEngine().prepare(request({ plan: { ...plan, rate: 1.0005 } as TransitionPlan, stretch }));
+    expect(stretch).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for the sound of a record when the pitch may move, and keeps the two apart', async () => {
+    const stretch = vi.fn(async (channels: Float32Array[], _rate: number, _speed: number, _beats: number[] | null) => channels);
+    const engine = new MixEngine();
+    const req = request({ plan: { ...plan, rate: 0.98 } as TransitionPlan, stretch });
+    await engine.prepare(req);
+    await engine.prepare({ ...req, keyLock: false });
+    await engine.prepare(req);
+    expect(stretch.mock.calls.map((c) => c[3] === null)).toEqual([false, true]);
+  });
+
+  it('opens the fader for a cut before the first beat, so that nothing clicks', async () => {
+    for (const technique of ['cut', 'echo-out']) {
+      for (const [bStart, runUp] of [[4, RUN_UP], [0, 0]]) {
+        contexts = [];
+        await new MixEngine().playTransition(request({ plan: { ...plan, technique, bars: 0, aStart: 8, aEnd: 8, bStart, bEnd: bStart } as unknown as TransitionPlan }));
+        const [{ sources, gains, currentTime }] = contexts;
+        const cut = currentTime + 0.08 + 2;
+        expect(sources[1].start.mock.calls[0]).toEqual([expect.closeTo(cut - runUp, 6), expect.closeTo(bStart - runUp, 6)]);
+        // The faders come right after the loudness trims of the two decks, which come after the two of the master.
+        const [faderA, faderB] = [gains[3], gains[5]].map((g) => g.gain);
+        expect(faderA.linearRampToValueAtTime.mock.calls.at(-1)).toEqual([0, expect.closeTo(cut, 6)]);
+        expect(faderB.setValueAtTime.mock.calls).toEqual([[0, expect.any(Number)], [0, expect.closeTo(cut - runUp, 6)]]);
+        const [level, when] = faderB.linearRampToValueAtTime.mock.calls[0] as [number, number];
+        expect(level).toBe(1);
+        expect(when).toBeGreaterThan(cut - runUp + 0.0015);
+        expect(when).toBeLessThan(cut + 0.0025);
+      }
+    }
+  });
+
+  it('plays at the rate that songs are decoded at, or at whatever the browser allows', async () => {
+    await new MixEngine().playTransition(request());
+    expect(contexts[0].options.sampleRate).toBe(44100);
+    refusesRate = true;
+    contexts = [];
+    const engine = new MixEngine();
+    await engine.playTransition(request());
+    expect(contexts[0].options.sampleRate).toBeUndefined();
+    expect(engine.isPlaying).toBe(true);
   });
 
   it('never starts after being stopped while the browser was still deciding', async () => {
@@ -175,6 +288,24 @@ describe('a browser that holds sound back', () => {
     mode = 'allowed';
     await engine.playTransition(request());
     expect(contexts).toHaveLength(2);
+    expect(engine.isPlaying).toBe(true);
+  });
+
+  it('notices when something else takes the sound away', async () => {
+    const engine = new MixEngine();
+    const interrupted = vi.fn();
+    engine.onInterrupted = interrupted;
+    await engine.playTransition(request());
+    expect(interrupted).not.toHaveBeenCalled();
+    contexts[0].become('interrupted');
+    expect(interrupted).toHaveBeenCalledTimes(1);
+    expect(engine.isPlaying).toBe(false);
+    // It does not start again by itself, and what happens while nothing plays is nobody's business.
+    contexts[0].become('running');
+    contexts[0].become('suspended');
+    expect(engine.isPlaying).toBe(false);
+    expect(interrupted).toHaveBeenCalledTimes(1);
+    await engine.playTransition(request());
     expect(engine.isPlaying).toBe(true);
   });
 

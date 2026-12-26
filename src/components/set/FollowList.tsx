@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { plainWords } from '../../lib/links';
 import { pairFit } from '../../lib/pair';
-import { loadCatalog, recommend, type Catalog, type CatalogSong } from '../../lib/recommend';
+import { loadCatalog, recommend, type Catalog } from '../../lib/recommend';
 import { numbersFit, numbersOf } from '../../set/arrange';
+import { hear } from '../../set/hear';
 import { useDesk, useFinder, usePlayerState, useRunState, useWorkspace } from '../../set/hooks';
-import { addSongs, currentSet, fromCatalog, pairKey } from '../../set/model';
+import { currentSet, fromCatalog, pairKey } from '../../set/model';
 import { VERDICT_WORDS, reasons, songName } from '../../set/words';
 import { FitMark } from './FitMark';
 import { Icon } from './icons';
-import { Sheet } from './Sheet';
 import { Cover } from './SongList';
 import { useUi } from './ui';
 
@@ -16,7 +16,7 @@ import { useUi } from './ui';
 
 const SHOWN = 12;
 
-export function FollowList({ onPick }: { onPick?: () => void }) {
+export function FollowList() {
   const { run, session } = useDesk();
   const { settings } = useUi();
   const ws = useWorkspace();
@@ -53,7 +53,7 @@ export function FollowList({ onPick }: { onPick?: () => void }) {
 
   return (
     <div className="follow" data-keys>
-      <p className="fine">Best fit first, by speed, key and energy. Your ear decides.</p>
+      <p className="fine">Best fit first, by speed, key and energy. Nothing in the set changes until you press Works.</p>
       {list.length > SHOWN || wanted ? (
         <input type="search" className="follow-find" value={wanted} placeholder="Find a song in this list" aria-label="Find a song in this list" onChange={(e) => setWanted(e.target.value)} />
       ) : null}
@@ -76,7 +76,6 @@ export function FollowList({ onPick }: { onPick?: () => void }) {
                   e.currentTarget.focus();
                   if (on) run.stop();
                   else run.tryOut(id);
-                  onPick?.();
                 }}
               >
                 <span className="join-play">
@@ -102,14 +101,15 @@ export function FollowList({ onPick }: { onPick?: () => void }) {
           Show all {list.length}
         </button>
       )}
-      <Ideas key={from} from={from} onPick={onPick} />
+      <Ideas key={from} from={from} />
     </div>
   );
 }
 
 /** Well-known songs that would fit here and are not in the set. Pressing one plays it in this place. */
-function Ideas({ from, onPick }: { from: string; onPick?: () => void }) {
-  const { run, session } = useDesk();
+function Ideas({ from }: { from: string }) {
+  const desk = useDesk();
+  const { session } = desk;
   const { settings } = useUi();
   const ws = useWorkspace();
   const [open, setOpen] = useState(false);
@@ -145,20 +145,6 @@ function Ideas({ from, onPick }: { from: string; onPick?: () => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [catalog, numbers?.bpm, numbers?.key, settings.keepPitch]);
 
-  const hear = (idea: CatalogSong) => {
-    let id: string | undefined;
-    session.store.act(`Added “${idea.title}”`, (w) => {
-      const done = addSongs(w, [fromCatalog(idea)], 'crate');
-      id = done.added[0];
-      return done.ws;
-    });
-    id ??= [...currentSet(session.store.get()).order, ...currentSet(session.store.get()).crate].find((x) => session.store.get().songs[x].asked.title === idea.title && session.store.get().songs[x].asked.artist === idea.artist);
-    if (!id) return;
-    session.finder.start();
-    run.tryOut(id);
-    onPick?.();
-  };
-
   return (
     <details className="ideas" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
@@ -178,7 +164,7 @@ function Ideas({ from, onPick }: { from: string; onPick?: () => void }) {
               const fit = pairFit(numbers, { bpm: idea.bpm, key: idea.key, energy: idea.energy }, settings.keepPitch);
               return (
                 <li key={idea.id}>
-                  <button type="button" className="follow-song" onClick={() => hear(idea)} aria-label={`Hear “${songName(song)}” go into “${idea.title}” by ${idea.artist}. ${reasons(fit)}.`}>
+                  <button type="button" className="follow-song" onClick={() => hear(desk, from, fromCatalog(idea))} aria-label={`Hear “${songName(song)}” go into “${idea.title}” by ${idea.artist}. ${reasons(fit)}.`}>
                     <span className="join-play">
                       <Icon name="play" size={14} />
                     </span>
@@ -200,16 +186,5 @@ function Ideas({ from, onPick }: { from: string; onPick?: () => void }) {
         <p className="fine">None of them fits here.</p>
       )}
     </details>
-  );
-}
-
-export function FollowSheet() {
-  const { close } = useUi();
-  const { at } = useRunState();
-  const ws = useWorkspace();
-  return (
-    <Sheet title={at ? `What could follow “${songName(ws.songs[at.from])}”?` : 'What could follow?'} onClose={close}>
-      <FollowList onPick={close} />
-    </Sheet>
   );
 }

@@ -1,4 +1,4 @@
-import { currentSet, emptyWorkspace, readWorkspace, tidy, type DjSet, type PairNote, type SetSong, type Workspace } from './model';
+import { currentSet, emptyWorkspace, readWorkspace, tidy, touchSet, type DjSet, type PairNote, type SetSong, type Workspace } from './model';
 
 /**
  * Holds the workspace: tells the page when it changes, undoes and redoes what
@@ -58,8 +58,13 @@ export class SetStore {
   /** Called when songs may have become others than they were: after undoing, and when another tab has saved. */
   onSwitched: (() => void) | null = null;
 
+  /** Nothing had been saved in this browser when the page was opened. */
+  readonly isNew: boolean;
+
   constructor(private storage: Storage | null = browserStorage()) {
-    this.ws = this.load() ?? emptyWorkspace();
+    const saved = this.load();
+    this.isNew = saved === null;
+    this.ws = saved ?? emptyWorkspace();
   }
 
   get = (): Workspace => this.ws;
@@ -71,8 +76,10 @@ export class SetStore {
 
   /** Something the person did. Can be undone. */
   act(label: string, change: (ws: Workspace) => Workspace, mark?: unknown, group?: string): boolean {
-    const next = change(this.ws);
+    let next = change(this.ws);
     if (next === this.ws) return false;
+    // An answer belongs to two songs and not to a set, but it was given while working on this one.
+    if (next.sets === this.ws.sets && next.current === this.ws.current && next.pairs !== this.ws.pairs) next = touchSet(next);
     const songs = changedSongs(this.ws, next);
     const last = this.past.at(-1);
     if (group !== undefined && last?.group === group) {

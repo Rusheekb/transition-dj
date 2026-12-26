@@ -1,5 +1,8 @@
+import { SAME_SPEED } from '../lib/dsp/stretch';
 import type { TransitionPlan } from '../lib/planner';
+import { NoDecoder, isAppleLossless } from '../lib/tags';
 import type { TrackAnalysis } from '../lib/types';
+import { asWav, isAiff, readAiff } from './aiff';
 
 /**
  * Plays a planned transition the way it would be performed: two decks, tempo
@@ -18,8 +21,12 @@ export interface PreviewRequest {
   plan: TransitionPlan;
   /** Keep the incoming track's pitch when changing its tempo. */
   keyLock: boolean;
-  /** Time-stretcher, run off the main thread. */
-  stretch: (channels: Float32Array[], sampleRate: number, rate: number) => Promise<Float32Array[]>;
+  /**
+   * Makes sound faster or slower, off the main thread: with its pitch kept and
+   * the hits near these beats (in seconds) in time or, without beats, the way
+   * a record does it.
+   */
+  stretch: (channels: Float32Array[], sampleRate: number, rate: number, beats: number[] | null) => Promise<Float32Array[]>;
   /** Bars of A alone before the overlap, and of B alone after it. */
   leadBars?: number;
   tailBars?: number;
@@ -51,11 +58,11 @@ interface Running {
   timeline?: MixTimeline;
 }
 
-/** The incoming track made ready to play: time-stretched already if its tempo changes. */
+/** The incoming track made ready to play as it is: its tempo has been changed already. */
 interface PreparedB {
   buffer: AudioBuffer;
-  offset: number;
-  playbackRate: number;
+  /** Where in it the transition begins, in seconds. */
+  at: number;
 }
 
 const LEAD_BARS = 4;
@@ -66,6 +73,11 @@ const PREPARED_LIMIT = 10;
 
 /** Playback that starts or stops mid-note clicks; a ramp this short is not heard as a fade. */
 const DECLICK = 0.012;
+/** A song that is cut in is faded in just before its first beat, so that the beat itself is whole. */
+const RUN_UP = 0.006;
+
+/** Songs are decoded at this rate, and played at it: when the two differ, a browser joins the samples with straight lines and dulls the treble. */
+const SAMPLE_RATE = 44100;
 
 const decibels = (db: number | undefined): number => Math.pow(10, (db ?? 0) / 20);
 
@@ -91,7 +103,7 @@ export function timing(req: Pick<PreviewRequest, 'plan' | 'a' | 'b' | 'leadBars'
   const tail = Math.min((req.tailBars ?? TAIL_BARS) * barA, Math.max(2, (b.duration - plan.bEnd) / plan.rate));
   // How much of B is needed, on B's own clock.
   const bSpan = Math.min(b.duration - plan.bStart, (overlap + tail) * plan.rate + 0.5);
-  return { aOffset, lead, overlap, tail, bSpan };
+  return { aOffset, lead, overlap, tail, bFrom: Math.max(0, plan.bStart - RUN_UP), bSpan };
 }
 
 interface DeckChain {
@@ -110,10 +122,23 @@ export class MixEngine {
   private bufferIds = new WeakMap<AudioBuffer, number>();
   private nextBufferId = 1;
   onEnded: (() => void) | null = null;
+  /** Something else took the sound away while it was playing: a phone call, or the screen going off. */
+  onInterrupted: (() => void) | null = null;
 
   context(): AudioContext {
-    if (!this.ctx) this.ctx = new AudioContext({ latencyHint: 'playback' });
-    return this.ctx;
+    if (this.ctx) return this.ctx;
+    let ctx: AudioContext;
+    try {
+      ctx = new AudioContext({ latencyHint: 'playback', sampleRate: SAMPLE_RATE });
+    } catch {
+      ctx = new AudioContext({ latencyHint: 'playback' });
+    }
+    ctx.onstatechange = () => {
+      if (this.ctx !== ctx || !this.running || ctx.state === 'running') return;
+      this.stop();
+      this.onInterrupted?.();
+    };
+    return (this.ctx = ctx);
   }
 
   get isPlaying(): boolean {
@@ -135,20 +160,19 @@ export class MixEngine {
    * starts at once. Safe to call for transitions that are never played.
    */
   prepare(req: PreviewRequest): Promise<PreparedB> {
-    const { plan, bufferB } = req;
+    const { plan, b, bufferB } = req;
+    const { sampleRate } = bufferB;
     const start = Math.max(0, plan.bStart - (req.fromB ?? 0));
-    if (!req.keyLock || Math.abs(plan.rate - 1) <= 0.002) {
-      return Promise.resolve({ buffer: bufferB, offset: start, playbackRate: plan.rate });
-    }
+    if (Math.abs(plan.rate - 1) < SAME_SPEED) return Promise.resolve({ buffer: bufferB, at: start });
     const { bSpan } = timing(req);
-    const from = Math.round(start * bufferB.sampleRate);
-    const to = Math.min(bufferB.length, Math.ceil((start + bSpan) * bufferB.sampleRate));
+    const from = Math.max(0, Math.round((start - RUN_UP) * sampleRate));
+    const to = Math.min(bufferB.length, Math.ceil((start + bSpan) * sampleRate));
     let id = this.bufferIds.get(bufferB);
     if (id === undefined) {
       id = this.nextBufferId++;
       this.bufferIds.set(bufferB, id);
     }
-    const key = `${id}|${from}|${to}|${plan.rate.toFixed(6)}`;
+    const key = `${id}|${from}|${to}|${plan.rate.toFixed(6)}|${req.keyLock}`;
     const known = this.prepared.get(key);
     if (known) {
       // Move it to the back of the queue: it was wanted again.
@@ -158,10 +182,12 @@ export class MixEngine {
     }
     const slices: Float32Array[] = [];
     for (let c = 0; c < bufferB.numberOfChannels; c++) slices.push(bufferB.getChannelData(c).slice(from, to));
-    const ready = req.stretch(slices, bufferB.sampleRate, plan.rate).then((stretched) => {
-      const buffer = new AudioBuffer({ numberOfChannels: stretched.length, length: stretched[0].length, sampleRate: bufferB.sampleRate });
+    const origin = (req.fromB ?? 0) + from / sampleRate;
+    const beats = req.keyLock ? Array.from(b.beats, (t) => t - origin).filter((t) => t > -2 && t < (to - from) / sampleRate + 2) : null;
+    const ready = req.stretch(slices, sampleRate, plan.rate, beats).then((stretched) => {
+      const buffer = new AudioBuffer({ numberOfChannels: stretched.length, length: stretched[0].length, sampleRate });
       stretched.forEach((channel, c) => buffer.copyToChannel(channel as Float32Array<ArrayBuffer>, c));
-      return { buffer, offset: 0, playbackRate: 1 };
+      return { buffer, at: (start - from / sampleRate) / plan.rate };
     });
     this.prepared.set(key, ready);
     ready.catch(() => this.prepared.delete(key));
@@ -288,8 +314,7 @@ export class MixEngine {
     const isBlend = plan.bars > 0;
     const { aOffset, lead, overlap, tail } = timing(req);
 
-    // Deck B: either stretched in advance (pitch kept) or simply played faster or slower.
-    const { buffer: sourceBuffer, offset: bOffset, playbackRate } = await this.prepare(req);
+    const { buffer: bufferB, at: bAt } = await this.prepare(req);
     if (this.token !== token) return;
 
     const { input: bus, out } = this.master(ctx);
@@ -299,8 +324,7 @@ export class MixEngine {
     srcA.buffer = bufferA;
     srcA.connect(deckA.input);
     const srcB = ctx.createBufferSource();
-    srcB.buffer = sourceBuffer;
-    srcB.playbackRate.value = playbackRate;
+    srcB.buffer = bufferB;
     srcB.connect(deckB.input);
 
     // Just enough time to hand everything to the audio thread. Starting late would put the two songs out of step.
@@ -308,6 +332,8 @@ export class MixEngine {
     const tIn = t0 + lead;
     const tOut = tIn + overlap;
     const tEnd = tOut + tail;
+    // B runs a moment before it is heard.
+    const runUp = Math.min(RUN_UP, bAt);
     const tMid = plan.swapTime !== undefined ? tIn + (plan.swapTime - plan.aStart) : tIn + overlap / 2;
     const beat = 60 / a.bpm;
 
@@ -354,7 +380,9 @@ export class MixEngine {
         gA.setValueCurveAtTime(down, tIn, overlap);
       }
     } else {
-      gB.setValueAtTime(1, t0);
+      gB.setValueAtTime(0, t0);
+      gB.setValueAtTime(0, tIn - runUp);
+      gB.linearRampToValueAtTime(1, tIn - runUp + Math.max(runUp, 0.002));
       if (plan.technique === 'echo-out') {
         // Feed the last beat of A into a feedback delay, then close the fader and let the echo ring.
         const delay = ctx.createDelay(2);
@@ -363,8 +391,10 @@ export class MixEngine {
         feedback.gain.value = 0.58;
         const send = ctx.createGain();
         send.gain.setValueAtTime(0, t0);
-        send.gain.setValueAtTime(0.9, tOut - beat);
-        send.gain.setValueAtTime(0, tOut);
+        send.gain.setValueAtTime(0, tOut - beat - RUN_UP);
+        send.gain.linearRampToValueAtTime(0.9, tOut - beat);
+        send.gain.setValueAtTime(0.9, tOut - RUN_UP);
+        send.gain.linearRampToValueAtTime(0, tOut);
         const wet = ctx.createGain();
         wet.gain.value = 0.8;
         const wetCut = ctx.createBiquadFilter();
@@ -374,7 +404,7 @@ export class MixEngine {
         delay.connect(feedback).connect(delay);
         delay.connect(wetCut).connect(wet).connect(bus);
       }
-      gA.setValueAtTime(1, tOut - 0.006);
+      gA.setValueAtTime(1, tOut - RUN_UP);
       gA.linearRampToValueAtTime(0, tOut);
     }
 
@@ -385,7 +415,7 @@ export class MixEngine {
 
     srcA.start(t0, Math.max(0, aOffset - (req.fromA ?? 0)));
     srcA.stop(tOut + 0.1);
-    srcB.start(tIn, bOffset);
+    srcB.start(tIn - runUp, bAt - runUp);
     srcB.stop(tEnd + 0.05);
     srcB.onended = () => {
       if (this.token === token) {
@@ -423,9 +453,19 @@ export class MixEngine {
 
 /** Decode an audio file. Uses an offline context so no user gesture is needed. */
 export async function decodeFile(file: Blob): Promise<AudioBuffer> {
-  const bytes = await file.arrayBuffer();
-  const ctx = new OfflineAudioContext(2, 1, 44100);
-  return await ctx.decodeAudioData(bytes);
+  const ctx = new OfflineAudioContext(2, 1, SAMPLE_RATE);
+  try {
+    return await ctx.decodeAudioData(await file.arrayBuffer());
+  } catch (refused) {
+    // The browser keeps the bytes it was given, so the file is read once more.
+    if (await isAiff(file)) {
+      const sound = readAiff(await file.arrayBuffer());
+      // Bringing it to the rate at which it is played is something the browser does well while it reads a file, and badly while it plays one.
+      return sound.sampleRate === SAMPLE_RATE ? sound : await ctx.decodeAudioData(asWav(sound));
+    }
+    if (await isAppleLossless(file)) throw new NoDecoder('is Apple Lossless, which this browser cannot play. A FLAC, WAV or MP3 copy will work');
+    throw refused;
+  }
 }
 
 export function monoMix(buffer: AudioBuffer): Float32Array {

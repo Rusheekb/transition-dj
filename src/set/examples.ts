@@ -1,5 +1,5 @@
 import { DEMO_TRACKS } from '../lib/synth';
-import type { NewSong } from './model';
+import { addSongs, setAuto, type NewSong, type Workspace } from './model';
 
 /** Songs made by this page itself, for hearing what it does before having a list at hand. */
 
@@ -9,6 +9,9 @@ const ORDER = ['paper-suns', 'glasshouse', 'redshift', 'northern-line', 'slow-la
 export function exampleSongs(): NewSong[] {
   return ORDER.map((id) => {
     const { title, bpm, key } = DEMO_TRACKS.find((t) => t.id === id)!;
-    return { title, artist: 'Example song', audio: { kind: 'demo', id }, asked: { text: title, title, artist: '', bpm, key } };
+    return { title, artist: 'Example song', audio: { kind: 'demo', id }, bpm, key, numbers: 'published', asked: { text: title, title, artist: '', bpm, key } };
   });
 }
+
+/** What a first visit begins with, so that there is something to press before anybody has a list at hand. */
+export const withExamples = (ws: Workspace): Workspace => setAuto(addSongs(ws, exampleSongs()).ws, false);

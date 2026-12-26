@@ -36,11 +36,13 @@ export interface FoundSong extends Candidate {
 
 /** Why a lookup failed: 'busy' will pass by itself, 'offline' means Apple could not be reached. */
 export class SourceError extends Error {
+  /** `cause`: what the browser said about it. */
   constructor(
     readonly reason: 'busy' | 'offline',
     message: string,
+    cause?: unknown,
   ) {
-    super(message);
+    super(message, { cause });
     this.name = 'SourceError';
   }
 }
@@ -56,6 +58,8 @@ const HOST = 'https://itunes.apple.com';
 const KNOWN = '1613600188';
 /** An answer with something in it this recently means that Apple is answering. */
 const FRESH_MS = 15_000;
+/** The allowance is counted by the minute, so whoever is turned away stays away for longer than this: between two full answers closer together, the empty ones were meant. */
+const UNBROKEN_MS = 45_000;
 /** Ids sent in one lookup. The service accepts about 200. */
 const BATCH = 150;
 /** Waits after being told to slow down, in milliseconds. */
@@ -140,8 +144,9 @@ export class AppleSource {
   private sleep: (ms: number) => Promise<void>;
   /** Direct requests that failed in a row without any answer. */
   private refused = 0;
-  /** When an answer last had something in it. */
+  /** When an answer last had something in it, and since when such answers have been coming without a long gap. */
   private lastFull = -Infinity;
+  private unbrokenSince = Infinity;
   /** Called when requests are being held back, with the time until they resume. */
   onWait: ((ms: number) => void) | null = null;
 
@@ -155,6 +160,16 @@ export class AppleSource {
   /** Requests waiting their turn. */
   get waiting(): number {
     return this.pace.waiting;
+  }
+
+  /** Requests that could go right now. */
+  get free(): number {
+    return this.pace.free;
+  }
+
+  /** Milliseconds until requests go out again, after being told to slow down. */
+  get heldFor(): number {
+    return this.pace.pausedFor;
   }
 
   /** Songs matching some words, in Apple's order. */
@@ -200,9 +215,21 @@ export class AppleSource {
    * a song that does not exist.
    */
   async answering(signal?: AbortSignal): Promise<boolean> {
-    if (Date.now() - this.lastFull < FRESH_MS) return true;
-    await this.byIds([KNOWN], 'us', signal);
-    return Date.now() - this.lastFull < FRESH_MS;
+    const since = Date.now() - FRESH_MS;
+    if (this.lastFull < since) await this.byIds([KNOWN], 'us', signal);
+    return this.lastFull >= since;
+  }
+
+  /** Whether empty answers that came between these two moments can be believed: it was answering all that time, and still is. */
+  async wasAnswering(from: number, to: number, signal?: AbortSignal): Promise<boolean> {
+    if (this.lastFull < to) await this.byIds([KNOWN], 'us', signal);
+    return this.lastFull >= to && this.unbrokenSince <= from;
+  }
+
+  private noteFull(): void {
+    const now = Date.now();
+    if (now - this.lastFull > UNBROKEN_MS) this.unbrokenSince = now;
+    this.lastFull = now;
   }
 
   /** Every song on an album. */
@@ -220,7 +247,7 @@ export class AppleSource {
       await this.pace.turn(urgent, signal);
       const answer = await this.once(`${HOST}${path}`, signal);
       if (answer !== 'busy') {
-        if ((answer as { results?: unknown[] } | null)?.results?.length) this.lastFull = Date.now();
+        if ((answer as { results?: unknown[] } | null)?.results?.length) this.noteFull();
         return answer;
       }
       if (attempt >= BACKOFF.length) throw new SourceError('busy', 'Apple is limiting searches from this connection right now');
@@ -232,6 +259,7 @@ export class AppleSource {
 
   /** One request. Returns 'busy' when the service says to slow down. */
   private async once(url: string, signal?: AbortSignal): Promise<unknown> {
+    let refusal: unknown;
     // Pages without an origin of their own (sandboxed frames, files) get no cross-origin answer.
     const direct = this.refused < 2 && globalThis.location?.origin !== 'null';
     if (direct) {
@@ -241,6 +269,7 @@ export class AppleSource {
           response = await this.fetch(url, { signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
         } catch (err) {
           if (signal?.aborted) throw err;
+          refusal = err;
           if (++this.refused < 2 && tries === 0) {
             await this.sleep(400);
             continue;
@@ -265,7 +294,7 @@ export class AppleSource {
       return await this.jsonp(url, 10000, signal);
     } catch (err) {
       if (signal?.aborted) throw err;
-      throw new SourceError('offline', 'Apple’s song search could not be reached');
+      throw new SourceError('offline', 'Apple’s song search could not be reached', refusal ?? err);
     }
   }
 }
@@ -277,7 +306,7 @@ export async function fetchPreview(url: string, signal?: AbortSignal, fetchImpl:
     response = await fetchImpl(url, { signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
   } catch (err) {
     if (signal?.aborted) throw err;
-    throw new SourceError('offline', 'The preview could not be downloaded');
+    throw new SourceError('offline', 'The preview could not be downloaded', err);
   }
   if (!response.ok) throw new SourceError('offline', `The preview answered ${response.status}`);
   return response.arrayBuffer();

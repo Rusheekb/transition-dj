@@ -37,20 +37,34 @@ export const SURE = 0.78;
 /** Below this it is more likely a different song. */
 export const POSSIBLE = 0.5;
 
+/** Keeps what was worked out about a text: each file of a dropped folder is compared with every song of a set. */
+function remembering<T>(work: (text: string) => T): (text: string) => T {
+  const known = new Map<string, T>();
+  return (text) => {
+    let answer = known.get(text);
+    if (answer === undefined) {
+      if (known.size >= 4000) known.clear();
+      known.set(text, (answer = work(text)));
+    }
+    return answer;
+  };
+}
+
 /** Lower-case and unaccented, in any alphabet, with punctuation turned into spaces. */
-function words(text: string): string[] {
-  return text
+const words = remembering((text: string): readonly string[] =>
+  text
     .toLowerCase()
     .replace(/\$/g, 's')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/['’`´]/g, '')
     .replace(/&/g, ' and ')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    // Vowel and voicing signs are part of the word in Hindi and Japanese.
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
     .trim()
     .split(' ')
-    .filter(Boolean);
-}
+    .filter(Boolean),
+);
 
 // The same recording under a different label.
 const SAME_RECORDING =
@@ -71,9 +85,9 @@ function withoutLabel(title: string): string {
 
 interface Reading {
   /** The song's name without brackets or version. */
-  base: string[];
+  base: readonly string[];
   /** The name with a " - …" ending kept, which is sometimes part of it. */
-  long: string[];
+  long: readonly string[];
   /** Words that name a version: the remixer, "live", and so on. */
   version: string[];
   /** Somebody's remix, mix or edit, and so a different record from the plain title. */
@@ -85,7 +99,7 @@ interface Reading {
   label: string;
 }
 
-function read(title: string): Reading {
+const read = remembering((title: string): Reading => {
   const inBrackets: string[] = [];
   let rest = withoutLabel(title).replace(/[([{]([^)\]}]*)[)\]}]/g, (_whole, inner: string) => {
     inBrackets.push(inner);
@@ -117,30 +131,29 @@ function read(title: string): Reading {
     cut: /\b(extended|12|club)\b/i.test(label) ? 'extended' : /\b(radio|short|7)\b/i.test(label) ? 'short' : null,
     label,
   };
-}
+});
+
+/** How often each pair of neighbouring letters is in a word. */
+const pairsOf = remembering((word: string): ReadonlyMap<string, number> => {
+  const pairs = new Map<string, number>();
+  for (let i = 0; i + 2 <= word.length; i++) {
+    const p = word.slice(i, i + 2);
+    pairs.set(p, (pairs.get(p) ?? 0) + 1);
+  }
+  return pairs;
+});
 
 /** Similarity of two strings by the letter pairs they share, which forgives small typos. */
 function letterPairs(a: string, b: string): number {
   if (a === b) return 1;
   if (a.length < 2 || b.length < 2) return 0;
-  const seen = new Map<string, number>();
-  for (let i = 0; i + 2 <= a.length; i++) {
-    const p = a.slice(i, i + 2);
-    seen.set(p, (seen.get(p) ?? 0) + 1);
-  }
+  const inB = pairsOf(b);
   let shared = 0;
-  for (let i = 0; i + 2 <= b.length; i++) {
-    const p = b.slice(i, i + 2);
-    const n = seen.get(p) ?? 0;
-    if (n > 0) {
-      shared++;
-      seen.set(p, n - 1);
-    }
-  }
+  for (const [p, n] of pairsOf(a)) shared += Math.min(n, inB.get(p) ?? 0);
   return (2 * shared) / (a.length + b.length - 2);
 }
 
-function similar(a: string[], b: string[]): number {
+function similar(a: readonly string[], b: readonly string[]): number {
   if (!a.length || !b.length) return 0;
   const setB = new Set(b);
   let shared = 0;
@@ -151,12 +164,12 @@ function similar(a: string[], b: string[]): number {
 }
 
 /** The names in an artist credit: "Disclosure feat. Sam Smith & Nile Rodgers" is three. */
-function people(credit: string): string[][] {
-  return credit
+const people = remembering((credit: string) =>
+  credit
     .split(/\s*(?:,|;|&|\/|\band\b|\bfeat\b\.?|\bft\b\.?|\bfeaturing\b|\bwith\b|\bvs\b\.?|\bx\b|\+)\s*/i)
     .map(words)
-    .filter((w) => w.length > 0);
-}
+    .filter((w) => w.length > 0),
+);
 
 function sameArtist(want: string, have: string): number {
   const whole = similar(words(want), words(have));

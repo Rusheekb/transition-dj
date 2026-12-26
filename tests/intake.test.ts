@@ -75,10 +75,52 @@ w/ ID - ID`);
     expect(readIntake('Bicep - Glue\nbicep  -  GLUE\nhttps://youtu.be/5NV6Rdv1a3I\nhttps://www.youtube.com/watch?v=5NV6Rdv1a3I&t=30').songs).toHaveLength(2);
   });
 
+  it('reads a set that was copied from this page back in without what stands around the songs', () => {
+    const list = [
+      '01. FISHER - Losing It (125 BPM, 8A)',
+      '    ↓ works, at 3:10 into the next at 0:32: take the bass out early',
+      '02. Bicep - Glue (130 BPM, 4A)',
+      '03. Skepta - Shutdown',
+      '',
+      'Still to get:',
+      '- FISHER - Losing It: https://music.apple.com/us/song/1',
+      '- Bicep - Glue (not found on Apple Music)',
+    ];
+    const read = readIntake(list.join('\n'));
+    expect(read.songs.map((s) => [s.artist, s.title, s.bpm, s.link])).toEqual([
+      ['FISHER', 'Losing It', 125, undefined],
+      ['Bicep', 'Glue', 130, undefined],
+      ['Skepta', 'Shutdown', undefined, undefined],
+    ]);
+    expect([read.ordered, read.skipped]).toEqual([true, []]);
+    // Somebody who copied only the songs that are still to get wants those.
+    expect(readIntake(list.slice(5, 7).join('\r\n')).songs.map((s) => [s.artist, s.title, s.link?.id])).toEqual([['FISHER', 'Losing It', '1']]);
+  });
+
   it('says so when it leaves songs out', () => {
     const read = readIntake(Array.from({ length: MAX_INTAKE + 7 }, (_, i) => `Artist ${i} - Song ${i}`).join('\n'));
     expect(read.songs).toHaveLength(MAX_INTAKE);
     expect(read.skipped[0].raw).toBe('7 more');
+  });
+
+  it('takes a paragraph for a paragraph, and the first columns of a very wide row for the name', () => {
+    const prose = 'It was a dark night and the DJ - who had played for six hours by then - put on another record. '.repeat(5);
+    const { songs, skipped } = readIntake(`Fisher - Losing It\n${prose}\nhttps://open.spotify.com/track/6ho0GyrWZN3mhi9zVRW7xi ${prose}`);
+    expect(songs.map((s) => [s.artist, s.title, s.link?.id])).toEqual([
+      ['Fisher', 'Losing It', undefined],
+      ['', '', '6ho0GyrWZN3mhi9zVRW7xi'],
+    ]);
+    expect(skipped).toEqual([{ raw: expect.stringMatching(/^It was a dark night.*…$/), reason: 'Too long to be the name of a song' }]);
+    const row = ['Losing It', 'FISHER', 'Losing It - Single', '125.00', '4:08', ...Array.from({ length: 30 }, (_, i) => `C:/Music/Column ${i}`)].join('\t');
+    expect(readIntake(row).songs).toMatchObject([{ title: 'Losing It', artist: 'FISHER' }]);
+  });
+
+  it('is not held up by lines that somebody leaned on a key for', () => {
+    const began = performance.now();
+    for (const sign of [' ', '-', ',', '.', '1 ', '(', '[a] ', '\t', 'https://x.test/', 'by '])
+      for (const line of [`x${sign.repeat(8000)}a`, `x${sign.repeat(100)}a`, `https://youtu.be/dQw4w9WgXcQ${sign.repeat(8000)}a`]) readIntake(`${line}\nBicep - Glue`);
+    readIntake('\n'.repeat(100_000));
+    expect(performance.now() - began).toBeLessThan(2000);
   });
 
   it('reads nothing from nothing', () => {

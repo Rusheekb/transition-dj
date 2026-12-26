@@ -338,6 +338,34 @@ describe('songs the person owns', () => {
   });
 });
 
+describe('being asked to slow down', () => {
+  it('is said while it lasts, and only when something is still being looked for', async () => {
+    const apple: FinderDeps['apple'] & { heldFor: number } = { byIds: vi.fn(), waiting: 0, heldFor: 0, onWait: null };
+    const w = world(list(8), { apple });
+    let told = 0;
+    w.finder.subscribe(() => told++);
+    w.finder.start();
+    expect(w.finder.progress().held).toBeUndefined();
+    const before = w.finder.progress().secondsLeft;
+    told = 0;
+    apple.heldFor = 20_000;
+    apple.onWait!(20_000);
+    expect(told).toBe(1);
+    expect(w.finder.progress()).toMatchObject({ held: true, secondsLeft: before + 20 });
+    apple.heldFor = 0;
+    await vi.advanceTimersByTimeAsync(20_100);
+    expect(told).toBe(2);
+    expect(w.finder.progress().held).toBeUndefined();
+    // The songs that are still being looked for are what it is about.
+    for (let i = 0; i < 8; i++) {
+      w.lookups[i].answer({});
+      await settle();
+    }
+    apple.heldFor = 8000;
+    expect(w.finder.progress().held).toBeUndefined();
+  });
+});
+
 describe('waiting for a song', () => {
   it('answers when it is ready, when it cannot be, and when nobody is waiting any more', async () => {
     const w = world(list(3));

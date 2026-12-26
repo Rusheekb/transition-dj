@@ -35,6 +35,7 @@ function stage(known = 3) {
     progress: () => ({ total: 12, inAt: 4, outAt: 8, elapsed: 0 }),
     position: () => ({ a: 1, b: null }),
     onEnded: null as (() => void) | null,
+    onInterrupted: null as (() => void) | null,
   };
   const player = new Player({
     engine,
@@ -138,6 +139,21 @@ describe('playing a change-over', () => {
     expect(s.player.get()).toMatchObject({ phase: 'idle', problem: 'blocked' });
     expect(s.played).toHaveLength(0);
     s.wake(() => Promise.resolve());
+    await s.player.playPair(s.order[0], s.order[1]);
+    expect(s.player.get()).toMatchObject({ phase: 'playing', problem: null });
+  });
+
+  it('says so when something else takes the sound away', async () => {
+    const s = stage();
+    const told = vi.fn();
+    s.player.onInterrupted = told;
+    await s.player.playPair(s.order[0], s.order[1]);
+    s.engine.onInterrupted!();
+    expect(s.player.get()).toMatchObject({ phase: 'idle', problem: 'interrupted', now: { kind: 'pair' } });
+    expect(told).toHaveBeenCalledTimes(1);
+    // It was not heard to the end, so it does not count as heard.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(s.store.get().pairs).toEqual({});
     await s.player.playPair(s.order[0], s.order[1]);
     expect(s.player.get()).toMatchObject({ phase: 'playing', problem: null });
   });

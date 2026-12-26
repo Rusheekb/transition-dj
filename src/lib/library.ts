@@ -1,4 +1,7 @@
 import type { MusicalKey } from './camelot';
+import { analyzeFeatures } from './dsp/analyze';
+import { sharesArtist } from './match';
+import { takeNumbers, type FileTags } from './tags';
 import type { AnalysisOptions, FrameFeatures, TrackAnalysis, WaveformData } from './types';
 import { barCount } from './types';
 
@@ -40,8 +43,10 @@ export interface LibraryTrack {
   duration: number;
   /** 0 for links. */
   bars: number;
-  /** Grid corrections made on a deck, applied again when the track is reloaded. */
+  /** Grid corrections made on a deck, and the tempo to look for, applied again when the track is reloaded. */
   options: AnalysisOptions;
+  /** The tempo and key the file itself gives. Missing for tracks saved before this was read. */
+  tags?: Pick<FileTags, 'bpm' | 'key'>;
   /** False when the file itself could not be kept (storage full) or for links. */
   hasAudio: boolean;
   fileName?: string;
@@ -106,31 +111,69 @@ export function nameFromFile(fileName: string): { title: string; artist: string 
     .replace(/_/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim()
-    // "1234567 Glue Original Mix", the way Beatport names a download.
-    .replace(/^\d{5,}[\s-]+(?=\D)/, '')
-    .replace(/^\d{1,3}\s*[-.)]\s+(?=.*\s[-–—]\s)|^\d{1,3}\s*[.)]\s+|^0\d\s+/, '')
+    // "1234567 Glue Original Mix", the way Beatport names a download, and "1-04 Glue", the way iTunes does.
+    .replace(/^\d{5,}[\s-]+(?=\D)|^\d{1,2}-\d{2}\s+/, '')
+    .replace(/^\d{1,3}\s*[-.)]\s+(?=.*\s[-–—]\s)|^\d{1,3}\s*[.)]\s+|^0\d\s+(?:[-–—]\s+)?/, '')
     // The second copy of a download.
     .replace(/\s*\(\d\)$/, '');
-  // "8A - 125 - Artist - Song", in either order, and the same at the end. "112 - Cupid" is a group called 112.
+  base = takeNumbers(base).rest || base;
+  // "125 - Artist - Song", and the same at the end. "112 - Cupid" is a group called 112.
   const numbers = /^(?:(?:\d{1,2}[AB]|\d{2,3}(?:\.\d+)?)\s*[-–—]\s*)+(?=.+\s[-–—]\s.+)/i;
   base = base.replace(numbers, '').replace(/(?:\s[-–—]\s(?:\d{1,2}[AB]|\d{2,3}(?:\.\d+)?))+$/i, '');
   // "A1 Artist - Song" from a record, and "Artist - Album - 01 Song" from a shop.
   base = base.replace(/^[A-F]\d\s+(?=.+\s[-–—]\s.+)/, '').replace(/^(.{1,80}?)\s[-–—]\s.+?\s[-–—]\s\d{1,3}\s+(.+)$/, '$1 - $2');
-  // The version without its brackets.
-  base = base.replace(/\s+((?:original|extended|radio|club)\s+(?:mix|edit|version))$/i, ' ($1)').trim();
-  const split = /^(.{1,80}?)\s+[-–—]\s+(.+)$/.exec(base);
-  if (split) return { artist: split[1].trim(), title: split[2].trim() };
-  return { title: base || fileName, artist: '' };
+  const name = splitArtist(base.trim());
+  return name.title ? name : { title: fileName, artist: '' };
 }
 
-/** The numbers the library list shows for an analysed track. */
-export function summarise(analysis: TrackAnalysis): Pick<LibraryTrack, 'bpm' | 'key' | 'energy' | 'duration' | 'bars' | 'options'> {
+/** "Artist - Song", or a song alone. */
+function splitArtist(text: string): { title: string; artist: string } {
+  // The version without its brackets. Behind a dash it would pass for a song: "Losing It - Extended Mix".
+  const whole = text.replace(/(?:\s+[-–—])?\s+((?:original|extended|radio|club)\s+(?:mix|edit|version))$/i, ' ($1)');
+  const split = /^(.{1,80}?)\s+[-–—]\s+(.+)$/.exec(whole);
+  return split ? { artist: split[1].trim(), title: split[2].trim() } : { title: whole, artist: '' };
+}
+
+/**
+ * What to call a track: what its file says about itself, and what the file is
+ * called where it says nothing. Beatport puts the artist into the file only, and
+ * many uploads have the artist in the title as well.
+ */
+export function trackName(fileName: string, tags: FileTags): { title: string; artist: string } {
+  const named = nameFromFile(fileName);
+  if (!tags.title) return { title: named.title, artist: tags.artist ?? named.artist };
+  // Some programs take the name of a file for a title.
+  const title = tags.title.replace(AUDIO_EXTENSIONS, '');
+  const split = splitArtist(title);
+  const artist = tags.artist ?? (named.artist || split.artist);
+  return { title: split.artist && sharesArtist(split.artist, artist) ? split.title : title, artist };
+}
+
+/** Measure a track and count it at the speed its file gives, unless a person has settled that already. */
+export function measureTrack(features: FrameFeatures, { bpm }: FileTags, corrected: AnalysisOptions = {}): TrackAnalysis {
+  const options: AnalysisOptions = { ...corrected, bpmHint: bpm };
+  const analysis = analyzeFeatures(features, options);
+  if (!bpm || corrected.tempoMultiplier) return analysis;
+  // Whether to count at 85 or at 170 cannot be heard. A tempo that is neither is somebody's mistake.
+  const tempoMultiplier = ([0.5, 2] as const).find((m) => Math.abs((analysis.bpm * m) / bpm - 1) < 0.08);
+  return tempoMultiplier ? analyzeFeatures(features, { ...options, tempoMultiplier }) : analysis;
+}
+
+/**
+ * The numbers the library list shows for an analysed track. A key that the file
+ * gives comes from a program or a shop that has judged the whole song, so it goes
+ * before the one heard here.
+ */
+export function summarise(analysis: TrackAnalysis, tags: FileTags = {}): Pick<LibraryTrack, 'bpm' | 'key' | 'energy' | 'duration' | 'bars' | 'options'> {
   const options: AnalysisOptions = {};
-  if (analysis.options.tempoMultiplier !== 1) options.tempoMultiplier = analysis.options.tempoMultiplier;
-  if (analysis.options.downbeatShift) options.downbeatShift = analysis.options.downbeatShift;
+  const { tempoMultiplier, downbeatShift, bpmHint } = analysis.options;
+  if (bpmHint) options.bpmHint = bpmHint;
+  // Next to a tempo from the file, counting as it was heard is a decision too, and must not be made again.
+  if (tempoMultiplier !== 1 || bpmHint) options.tempoMultiplier = tempoMultiplier;
+  if (downbeatShift) options.downbeatShift = downbeatShift;
   return {
     bpm: Math.round(analysis.bpm * 10) / 10,
-    key: { pc: analysis.key.pc, mode: analysis.key.mode },
+    key: tags.key ?? { pc: analysis.key.pc, mode: analysis.key.mode },
     energy: analysis.energy,
     duration: analysis.duration,
     bars: barCount(analysis),

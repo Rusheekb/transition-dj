@@ -1,38 +1,81 @@
 # Transition DJ
 
-Load two songs and the app works out where to mix from the first into the second: which bar to bring the new track in on, how long to overlap, when to swap the basslines, and when the old track should be gone. It then suggests songs that would mix well after the one that is playing.
+Paste the songs you are thinking of playing and hear each one go into the next. The app finds every song, puts them in an order that mixes well and plays you the change from one to the next, so that you can go through dozens of songs and combinations in one sitting and keep the ones that work.
 
-Everything runs in the browser. Audio files never leave the machine.
+It runs at <https://rusheekb.github.io/transition-dj/>. There is no account and nothing to install. Your own music files never leave your device.
 
 ## What it does
 
-- **Analyses each track**: tempo and beat grid, downbeats and bars, key (shown in Camelot notation), an energy level from 1 to 10, and the song's sections (intro, groove, peak, break, outro) with a phrase line every 8 bars.
-- **Plans the hand-over**: scores every pair of phrase lines in the two songs and ranks the results. Each plan has a technique (bass-swap blend, fade, filter blend, echo-out, or cut), a cue sheet with times, and the reasons it scored as it did.
-- **Plays the plan**: "Hear this transition" renders the last bars before the mix, the hand-over with its fader and EQ moves, and the first bars of the new track alone. The incoming track is tempo-matched, with or without key lock.
-- **Recommends what to play next**: ranks a catalog of 3,300 songs, or the tracks in your own library, by key, tempo and energy compatibility with either deck or with any song you pick. You can ask to hold the energy, lift it or cool it down, and filter by genre.
-- **Keeps a library**: add files or a whole folder once. Each track is analysed and saved in the browser, so afterwards you pick it from a list instead of loading the file again.
-- **Looks songs up by name or link**: type a title, or paste a Spotify, YouTube or SoundCloud link, to find a song's tempo and key in a table of 26,000 songs and get matching suggestions for it.
-- **Explains itself**: the "How DJs choose the moment" section lists each rule the planner uses and where it comes from.
+- **Your set** is where the page opens. Paste a list of names or links, and every song gets a 30-second clip, a tempo and a key. Press play between any two songs to hear one go into the other, matched in speed and lined up on the bar, then say whether it works. The next one starts by itself.
+- **Two decks** works out where to mix from one whole song into another: which bar to bring the new track in on, how long to overlap, when to swap the basslines, and when the old track should be gone. It draws both songs, explains its choice and plays it.
+- **Your library** keeps your own files. Each is analysed once and saved in the browser, so that afterwards you pick it from a list.
+- **What to play next** ranks 3,300 well-known songs, or your own library, by how well they follow a song. Each suggestion can be heard after that song with one press.
+- **How it decides** lists each rule the app uses and where it comes from.
 
-Five synthesised demo tracks are built in, so the app works with no files. Drop an MP3, WAV, FLAC, M4A or OGG on a deck to use your own (20 seconds to 20 minutes).
+With nothing pasted, the set starts with five built-in example songs, so there is something to hear at once.
+
+## Planning a set
+
+**Bringing songs in.** One box takes everything, and nothing has to be sorted out first:
+
+| What you have | What to do |
+| --- | --- |
+| Names or a tracklist, one song per line | Paste it. Numbers, times and labels around the names do no harm |
+| Links to songs on Apple Music, Spotify, YouTube, SoundCloud, Deezer, TIDAL, Beatport, Bandcamp, Traxsource or Audius | Paste them. Apple Music albums work too. Playlist links do not, because services do not let a page open them |
+| A Spotify playlist | Export it at [exportify.app](https://exportify.app/) and choose the file, or copy the songs in the desktop app and paste them |
+| A playlist from rekordbox, Traktor or Serato | Choose the exported text, CSV, M3U or XML file |
+| Your own music | Drop MP3, WAV, FLAC, AIFF, M4A or OGG files anywhere on the page |
+
+Up to 200 songs are added at once. A few links give no name (TIDAL and Deezer, for example), and the page asks for it.
+
+**Listening.** A transition takes about 12 seconds: a few seconds of the first song, both together, then the second alone. *Works* keeps the two together and goes on. *Try another song* plays the next best song in the same place; that is not a no, and the first can still come back. After *Doesn't work* the page does not put those two next to each other again. *Longer* plays a longer version of the same change. With a keyboard, the arrow keys and the space bar do all of it.
+
+**Looking for something better.** Beside the player is a list of every song in the set that could follow the one that is playing, best first, and below it ideas from outside the set. Each has a play button, and nothing in the set changes until you say so.
+
+**Order.** The page arranges the songs by itself while they come in. Move one, and from then on the order is yours; *Arrange them for me* brings the automatic one back, with the energy rising, peaking or falling through the set as you choose. Everything can be undone.
+
+**Your own files.** A dropped file takes the place of a song of the same name, and is then played whole: the change-over is planned from its real outro and intro. Name, tempo and key written in the file by a DJ program are used.
+
+**Taking it with you.** Copy the set list as text, with the times to mix at where both songs are your own files. Save it as a spreadsheet, copy a link that opens the same set elsewhere, or copy the list of songs you still have to get. *Save a copy of everything* writes all your sets into one file, which is worth doing: browsers may clear what a page has saved, and [Safari does so after seven days without a visit](https://webkit.org/tracking-prevention/).
+
+## Where the sound comes from
+
+The clips are the 30-second previews of [Apple's public song search](https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/iTuneSearchAPI/index.html). Services such as Spotify and YouTube do not let a web page read a song's audio, so a link to one of them is used for the song's name, and the clip of that song comes from Apple.
+
+What to know about them:
+
+- **A clip is 30 seconds from somewhere in the song.** It tells you whether two songs go together. It cannot tell you where in the song to mix; for that, add your own file.
+- **Apple answers about 20 searches a minute.** The first songs are there within seconds, and a list of 30 names takes about two minutes. You can listen meanwhile. Apple Music links are looked up together and take no time.
+- **Not every song has a clip**, and sometimes the wrong version is found. The page says when it is unsure and shows the other versions.
+- **Clips are never saved.** They are held in memory while they are needed and fetched again on the next visit. There is no recording or downloading of anything made from them.
+
+**Before you run a copy of this for others, read the terms.** Apple offers its previews to promote its store, wants them streamed and not kept, and asks for a link to the song and the words "provided courtesy of iTunes" ([terms](https://performance-partners.apple.com/search-api)). The app does all of that. The terms do not say whether two previews may be played into each other, and "not for entertainment purposes" can be read as a no. If you would rather not rely on it, set `PLAY_CLIPS` in `src/lib/sources/apple.ts` to `false`: songs are still found, matched and put in order, and everything can be played from your own files.
+
+## What is sent where
+
+There is no server behind this page, and it sets no cookies and counts no visits. The browser itself talks to:
+
+| To | What | When |
+| --- | --- | --- |
+| Apple (`itunes.apple.com`) | The names of the songs, or their Apple numbers, and a country | When songs are added to a set |
+| Apple (`*.itunes.apple.com`, `*.mzstatic.com`) | Requests for clips and cover pictures | When a song has been found |
+| Spotify, YouTube or SoundCloud | The link you pasted, to ask what the song is called | When you paste a link to one of them |
+| Apple Music's own player | Which song | Only if you press "Hear the whole song in Apple's own player" |
+| Google Fonts | Requests for the typefaces | When the page opens |
+
+Your files, your sets and your answers stay in the browser. A link to a set carries the set in the part of the address after the `#`, which browsers do not send to servers.
 
 ## Your library
 
-"Add files", "Add a folder" or a drag-and-drop onto the library panel analyses every audio file in turn. A file loaded straight onto a deck is saved too. For each track the browser keeps:
+"Add files", "Add a folder" or a drag-and-drop onto the library panel analyses every audio file in turn. A file loaded straight onto a deck or dropped on your set is saved too. For each track the browser keeps:
 
-- a summary (name, tempo, key, energy, length), which is what the list shows;
+- a summary (name, artist, tempo, key, energy, length), which is what the list shows;
 - the analysis features and waveform picture, about 1 MB per track, so the track never needs analysing again and "Fix the grid" still works;
 - a copy of the file itself, so the track can be loaded and played without the original.
 
 It is stored in IndexedDB, in this browser on this device only. Nothing is uploaded, and nothing syncs between devices. If the browser runs out of room for a file, the analysis is still kept and the track can be used for suggestions; add the file again to play it. Grid corrections (half or double tempo, downbeat) are remembered per track, and the two tracks last on the decks come back on the next visit. In a browser that gives the page no storage, the library works for the visit and is then forgotten.
 
-## Song links and what they can do
-
-Streaming services do not let a web page read a song's audio: Spotify's playback is encrypted, YouTube's player exposes no audio and its developer policies prohibit separating audio tracks, and SoundCloud restricts stream access. Spotify also closed its tempo and key data to new apps in November 2024. So a link cannot produce a bar-by-bar transition plan.
-
-What a link does give is the song's name, through each service's public oEmbed endpoint. The app looks that name up in its song table and uses the tempo, key and energy it finds to rank what mixes with it. If the song is not in the table (it stops at early 2020), you can type its tempo and key. Songs added this way can be saved to the library, where they are marked "tempo and key only".
-
-Pasting a link sends that link, and nothing else, to the service it belongs to. If the service cannot be reached from the page, the app says so and asks for the song's name instead.
+Files may be 20 seconds to 20 minutes long. AIFF is read by the app itself, since most browsers cannot. Apple Lossless plays in Safari only.
 
 ## Run it
 
@@ -50,15 +93,33 @@ Other scripts:
 | --- | --- |
 | `npm run build` | Type-checks and builds to `dist/` (static files, relative paths) |
 | `npm run preview` | Serves the built app |
-| `npm test` | Runs the analysis, planner, time-stretch, library and link tests |
+| `npm test` | Runs the tests |
 
 ## Deploy
 
 `.github/workflows/pages.yml` tests and builds every pull request, and publishes `dist/` to GitHub Pages on every push to `main`. Pages has to be turned on once in the repository: Settings → Pages → Source: "GitHub Actions". The build uses relative paths, so it also works from any static host or subfolder.
 
+## How a set is put together
+
+**How well two songs fit** (`src/lib/pair.ts`) is worked out from three numbers, before anything is heard:
+
+| Part | Weight | What scores well |
+| --- | --- | --- |
+| Tempo | 0.42 | The same speed, or half or double. Over 10% apart, the beats are not overlapped at all |
+| Key | 0.38 | Camelot-compatible keys as they sound after the change in speed. A doubtful key counts for less, either way |
+| Energy | 0.20 | A step or two up or down. Big drops cost more than big lifts |
+
+The result is shown as "Great fit", "Good fit", "Tricky" or "Hard to mix". It only decides what you hear first; what you say about a transition always counts for more.
+
+**The order** (`src/lib/order.ts`, `src/set/arrange.ts`) starts with the best pair and grows from there while songs are still being found. Once all are there, it is improved by trying thousands of small changes: good fits next to each other, one weak transition counting for more than several good ones, the energy following the chosen shape, and songs by one artist kept apart. Transitions that work stay together, and those that don't are not made again.
+
+**The change from one clip to the next** is planned bar by bar. The app finds the beat and the bar lines in both clips, works out which bars begin a group of four, and looks for a stretch where the first song is still full, the second is on its way up, and their melodies and basslines get in each other's way least. The second song is matched in speed with its pitch kept, and the bass is swapped halfway. Where keys clash or tempos are too far apart, it plays a shorter blend, an echo or a straight cut. If the beats clash because a bar line was found in the wrong place, *Beats clash?* moves it by a beat, and the page remembers.
+
+**Finding the right song** (`src/lib/resolve.ts`, `src/lib/match.ts`) compares title, artist, version and length with what was pasted, and prefers the version that was asked for: an extended mix is not answered with a radio edit without saying so.
+
 ## How the timing is calculated
 
-The planner (`src/lib/planner.ts`) considers every candidate where track A leaves on one of its phrase lines and track B enters on one of its own, for blend lengths of 8, 16 and 32 bars plus no-overlap options. Each candidate gets a score from seven parts:
+For two whole songs, the planner (`src/lib/planner.ts`) considers every candidate where track A leaves on one of its phrase lines and track B enters on one of its own, for blend lengths of 8, 16 and 32 bars plus no-overlap options. Each candidate gets a score from seven parts:
 
 | Part | Weight | What scores well |
 | --- | --- | --- |
@@ -79,8 +140,8 @@ All of it is in `src/lib/dsp/` and runs in a Web Worker.
 1. **Features** (`features.ts`): the audio is mixed to mono and decimated to about 22 kHz. A short-time Fourier transform gives spectral flux (onsets), low, mid and high band levels, a tonal mid-range measure used as a stand-in for vocals and leads, and a tuning-corrected chromagram.
 2. **Tempo and beats** (`rhythm.ts`): autocorrelation of the onset envelope with a prior centred on 125 BPM picks the tempo; a rigid grid is fitted to the attacks. Tracks whose tempo drifts fall back to a dynamic-programming beat tracker.
 3. **Downbeats and sections** (`structure.ts`): the bar phase is chosen from 4- and 16-beat novelty and kick strength. Per-bar features are compared across neighbouring bars to find section boundaries, which are snapped to a 4-bar grid and labelled by energy, bass and drums.
-4. **Key** (`key.ts`): the chromagram is matched against the Sha'ath (KeyFinder) key profiles.
-5. **Time-stretch** (`stretch.ts`): WSOLA, used for key-locked tempo matching in the preview.
+4. **Key** (`key.ts`): the chromagram is matched against key profiles measured on electronic dance music by Ángel Faraldo ("bgate"). On short clips of the built-in songs they named the right key more often than the KeyFinder profiles used before.
+5. **Time-stretch** (`stretch.ts`): WSOLA, used to change a song's speed without its pitch. Drum hits stay exactly where they belong, and only the sound between them is moved, so that the beats of both songs stay together.
 
 ## The research behind it
 
@@ -96,7 +157,7 @@ The three academic papers could not be opened from the environment this was buil
 
 ## The song catalog
 
-`src/data/catalog.json` holds 3,300 songs (550 each of EDM, Latin, pop, R&B, rap and rock) with tempo, key, mode and energy; suggestions are drawn from it. `src/data/lookup.json` holds all 26,123 songs in the dataset with only name, tempo, key and energy; it is used to find a song by name or link and is downloaded only when someone does that. Both are built from the Spotify audio-features dataset published by [TidyTuesday on 2020-01-21](https://github.com/rfordatascience/tidytuesday/tree/master/data/2020/2020-01-21), so it contains nothing released after early 2020. The app does not play these songs; it lists them as suggestions.
+`src/data/catalog.json` holds 3,300 songs (550 each of EDM, Latin, pop, R&B, rap and rock) with tempo, key, mode and energy; suggestions are drawn from it. `src/data/lookup.json` holds all 26,123 songs in the dataset with only name, tempo, key and energy; it gives songs a first tempo and key before their clip has been measured, and finds a song by name or link on "What to play next". It is downloaded only when it is needed. Both are built from the Spotify audio-features dataset published by [TidyTuesday on 2020-01-21](https://github.com/rfordatascience/tidytuesday/tree/master/data/2020/2020-01-21), so it contains nothing released after early 2020.
 
 To rebuild both from the dataset's `spotify_songs.csv`:
 
@@ -106,12 +167,12 @@ python3 scripts/build_catalog.py path/to/spotify_songs.csv
 
 ## Limits
 
-- **Tested on synthesised audio only.** The automated tests use the five built-in demo tracks, where tempo, key, bar count and sections are known exactly. MP3 and OGG re-encodes of them at altered speeds were also loaded by hand in the browser. The analysis has not been checked against commercial recordings.
-- **Tempo can be read at half or double speed**, and the first beat of the bar can be off. "Fix the grid" on each deck corrects both, and the plan updates.
-- **Key detection can confuse a key with its relative major or minor** (for example 8B read as 8A). These share a Camelot number, so the compatibility advice is unaffected.
+- **Tested on synthesised audio only.** The automated tests use the five built-in demo tracks and clips cut from invented ones, where tempo, key, bar lines and sections are known exactly. In the browser, transitions between such clips were recorded and measured. The analysis has not been checked against commercial recordings.
+- **Tempo can be read at half or double speed**, and the first beat of the bar can be off. In your set, *Beats clash?* and the page of each song correct both; on the decks, "Fix the grid" does.
+- **The key of a clip is a guess.** Half a minute is little to go by, so a key marked with "?" is treated as uncertain. Over a whole song, a key is mostly confused with its relative major or minor (8B read as 8A), which share a Camelot number and mix alike.
 - **4/4 only.** Other time signatures and songs with large tempo changes will give a poor grid.
 - **Vocals are estimated**, not detected: the planner uses tonal mid-range energy as a proxy.
 - **Section labels are heuristics** based on energy, bass and drums.
-- **Links give matching, not timing.** A linked song has no audio here, so it gets tempo, key and energy suggestions but no transition plan. The lookup relies on each service's public oEmbed endpoint, which the service can change or withdraw. Spotify links return a title without an artist, so the app lists every song of that name for you to choose from.
+- **It depends on services it has no say in.** The clips need Apple's search, and the names of links need the public oEmbed pages of Spotify, YouTube and SoundCloud. Any of them can change or end. Spotify gives a title without an artist, so songs from Spotify links are more often in need of a second look.
 - **The song table stops at early 2020** and its tempos are Spotify's own estimates, which are sometimes double or half what a DJ would count.
-- **The library belongs to one browser.** It does not sync between devices, clearing site data removes it, and a browser under storage pressure may evict it.
+- **Sets and library belong to one browser.** They do not sync between devices, clearing site data removes them, and a browser under storage pressure may evict them. Save a copy of your sets now and then.

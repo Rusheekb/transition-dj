@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fromCamelot } from '../src/lib/camelot';
 import type { AuditionLength } from '../src/lib/pair';
-import { addSongs, changeOvers, currentSet, notePair, pairKey, patchSong, setAuto, type NewSong } from '../src/set/model';
+import { withExamples } from '../src/set/examples';
+import { hear } from '../src/set/hear';
+import type { Desk } from '../src/set/hooks';
+import { addSongs, changeOvers, createSet, currentSet, notePair, pairKey, patchSong, setAuto, type NewSong } from '../src/set/model';
 import type { Playing, PlayerState } from '../src/set/player';
 import { Run } from '../src/set/run';
 import { SetStore } from '../src/set/store';
@@ -32,10 +35,11 @@ function desk(songs: [name: string, bpm: number, key: string][], { auto = false,
   /** How long each of them was asked to be. */
   const lengths: string[] = [];
   const readied: string[] = [];
-  let state: PlayerState = { now: null, phase: 'idle', problem: null, about: [], length: 'short' };
+  let state: PlayerState = { now: null, phase: 'idle', problem: null, about: [], length: 'short', ended: false };
   const title = (id: string) => store.get().songs[id].title;
   const player = {
     onFinished: null as ((what: Playing) => void) | null,
+    onInterrupted: null as (() => void) | null,
     get: () => state,
     isOn: (from: string, to: string) => state.phase !== 'idle' && state.now?.kind === 'pair' && state.now.from === from && state.now.to === to,
     playPair: async (from: string, to: string, length: AuditionLength = 'short') => {
@@ -258,7 +262,7 @@ describe('going through a set', () => {
     expect(d.at()).toBe('CD');
     d.run.step(1);
     expect(d.run.get().over).toBe(true);
-    expect(d.run.get().said.text).toBe('That was the last one. 1 of 3 work.');
+    expect(d.run.get().said.text).toBe('That was the last one. 1 of 3 works.');
     // Back from there is the last one again.
     d.run.step(-1);
     expect(d.at()).toBe('CD');
@@ -1064,6 +1068,20 @@ describe('putting songs in order while they are being found', () => {
     expect(d.at()).toBe('XB');
   });
 
+  it('leaves a set that was in order when it was last here the way it was, answered or not', () => {
+    const d = desk(PILE, { auto: true });
+    d.run.start();
+    d.news();
+    expect(d.order()).toBe('AXBYCZ');
+    // Another set, and back again.
+    const first = d.store.get().current;
+    d.store.act('New set', (ws) => createSet(ws));
+    d.news();
+    d.store.act('Back', (ws) => ({ ...ws, current: first }));
+    d.news();
+    expect(d.order()).toBe('AXBYCZ');
+  });
+
   it('gives the songs that were not kept new neighbours at the end, and keeps the rest together', () => {
     const d = desk(PILE, { auto: true });
     d.run.start();
@@ -1091,5 +1109,56 @@ describe('putting songs in order while they are being found', () => {
     d.run.arrange('wind-down');
     expect(d.order()).toBe('ZCYBXA');
     expect(currentSet(d.store.get()).arc).toBe('wind-down');
+  });
+});
+
+describe('hearing one song go into another from elsewhere on the page', () => {
+  const song = (title: string, bpm = 124, key = '8A'): NewSong => ({ title, artist: `by ${title}`, audio: null, bpm, key: code(key), energy: 5, numbers: 'published', asked: { text: title, title, artist: `by ${title}` } });
+  const page = (d: ReturnType<typeof desk>): Desk => ({ run: d.run, session: { store: d.store, finder: { start: () => undefined, know: () => undefined } } }) as unknown as Desk;
+  const three = () => desk([['A', 124, '8A'], ['B', 124, '8A'], ['C', 124, '8A']]);
+
+  it('tries a song from outside after one of the set, wherever the player was', () => {
+    const d = three();
+    d.run.start();
+    expect(hear(page(d), d.id('B'), song('N'))).toBe(true);
+    expect(d.at()).toBe('BN');
+    expect(d.run.get()).toMatchObject({ trying: true, listening: true });
+    expect(d.played.at(-1)).toBe('BN');
+    expect([d.order(), d.crate()]).toEqual(['ABC', 'N']);
+    d.press('keep');
+    expect(d.order()).toContain('BN');
+    expect(d.says('BN')).toBe('works');
+  });
+
+  it('puts both in when neither is in the set', () => {
+    const d = three();
+    d.run.start();
+    expect(hear(page(d), song('M'), song('N'))).toBe(true);
+    expect([d.order(), d.crate(), d.at()]).toEqual(['ABCM', 'N', 'MN']);
+    // Once more, from the same page: nothing is there twice.
+    expect(hear(page(d), song('M'), song('N'))).toBe(true);
+    expect([d.order(), d.crate()]).toEqual(['ABCM', 'N']);
+  });
+
+  it('simply plays the two that follow each other, and gives a song that was set aside a place', () => {
+    const d = three();
+    d.run.start();
+    hear(page(d), d.id('A'), song('B'));
+    expect(d.at()).toBe('AB');
+    expect(d.run.get().trying).toBe(false);
+    d.run.aside(d.id('C'));
+    hear(page(d), song('C'), song('A'));
+    expect([d.order(), d.crate(), d.at()]).toEqual(['ABC', '', 'CA']);
+    expect(hear(page(d), song('A'), song('A'))).toBe(false);
+  });
+
+  it('lets the examples go when a song of the person’s own comes in', () => {
+    const d = desk([]);
+    d.store.learn(withExamples);
+    const example = currentSet(d.store.get()).order[0];
+    d.run.start();
+    expect(hear(page(d), example, song('N'))).toBe(false);
+    expect(hear(page(d), song('M'), song('N'))).toBe(true);
+    expect([d.order(), d.crate(), d.at()]).toEqual(['M', 'N', 'MN']);
   });
 });

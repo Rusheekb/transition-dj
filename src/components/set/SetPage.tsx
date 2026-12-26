@@ -1,23 +1,24 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { filesFromDrop } from '../../lib/dropFiles';
 import { plural } from '../../lib/format';
 import { onlyExamples, putIn, type Report } from '../../set/bring';
 import { exampleSongs } from '../../set/examples';
-import { DeskContext, useDesk, useFinder, useHistory, useMedia, usePlayerState, useRunState, useSessionNews, useWorkspace, type Desk } from '../../set/hooks';
-import { changeOvers, createSet, currentSet, pairKey, removeSong } from '../../set/model';
+import { DeskContext, useDesk, useFinder, useHistory, useMedia, useRunState, useSessionNews, useWorkspace, type Desk } from '../../set/hooks';
+import { changeOvers, createSet, currentSet, pairKey } from '../../set/model';
 import { readSettings, saveSettings, type Settings } from '../../set/settings';
 import type { FileReport } from '../../set/session';
-import { reportLines, setLength, songName, songTag, statusLine } from '../../set/words';
+import { fileNews, lengthLine, reportLines, songName, songTag, statusLine } from '../../set/words';
 import { AddBox, HowToBring, PASTE_KEYS, TOUCH } from './AddBox';
-import { FollowList, FollowSheet } from './FollowList';
+import { FollowList } from './FollowList';
 import { Icon } from './icons';
 import { PlayerBar } from './PlayerBar';
 import { PlaylistSheet } from './PlaylistSheet';
-import { SetSheet } from './SetSheet';
+import { Sets, SetSheet } from './SetSheet';
+import { copySetList } from './takeAway';
 import { Cover, Numbers, SongList } from './SongList';
 import { SongSheet } from './SongSheet';
 import { useKeys } from './useKeys';
-import { UiContext, useUi, type Notice, type Panel, type Ui } from './ui';
+import { UiContext, useNumbers, useUi, type Notice, type Panel, type Ui } from './ui';
 
 /**
  * The set: a list of songs to be put in order by listening. Paste, press Play,
@@ -32,6 +33,10 @@ export function SetPage({ desk, greeting, onDecks }: { desk: Desk; greeting: Not
   const [panel, setPanel] = useState<Panel | null>(null);
   const [notice, setNotice] = useState<Notice | null>(greeting);
   const [settings, setSettings] = useState<Settings>(readSettings);
+  const [following, setFollowing] = useState(false);
+  const leftAt = useRef(0);
+  /** Songs that a file was brought for and that wait for it to be read. */
+  const filing = useRef<string[]>([]);
 
   useEffect(() => setNotice(greeting), [greeting]);
 
@@ -51,6 +56,45 @@ export function SetPage({ desk, greeting, onDecks }: { desk: Desk; greeting: Not
     };
   }, [run, session]);
 
+  // Nothing in the list moves by itself while somebody is reaching for it, or while a dialog about it is open.
+  useEffect(() => {
+    const stir = () => run.stir();
+    const kinds = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchmove', 'scroll'] as const;
+    for (const kind of kinds) window.addEventListener(kind, stir, { passive: true, capture: true });
+    return () => {
+      for (const kind of kinds) window.removeEventListener(kind, stir, { capture: true });
+    };
+  }, [run]);
+  useEffect(() => run.occupy('dialog', panel !== null), [run, panel]);
+
+  // A song has got the file that was brought for it: that is worth hearing.
+  useEffect(
+    () =>
+      session.subscribe(() => {
+        if (!filing.current.length || session.reading()) return;
+        const { songs } = session.store.get();
+        const done = filing.current.filter((id) => songs[id]?.audio?.kind === 'file');
+        filing.current = [];
+        if (!done.length) return;
+        const lines = fileNews(done, songs, run.get().at);
+        // Whoever is listening goes on listening.
+        if (run.sounding()) run.say(lines.join(' '));
+        else run.tellOf(done[0], { kind: 'file', song: done[0], lines });
+      }),
+    [session, run],
+  );
+
+  const follow = useCallback((open: boolean) => {
+    const wide = window.matchMedia(WIDE).matches;
+    // Coming back to the set is coming back to where one was in it.
+    if (open) leftAt.current = window.scrollY;
+    setFollowing(open);
+    requestAnimationFrame(() => {
+      if (!wide) window.scrollTo(0, open ? 0 : leftAt.current);
+      document.getElementById(open ? 'follow-title' : 'show-follow')?.focus({ preventScroll: true });
+    });
+  }, []);
+
   const change = useCallback((some: Partial<Settings>) => setSettings((s) => ({ ...s, ...some })), []);
 
   const ui = useMemo<Ui>(() => {
@@ -59,12 +103,22 @@ export function SetPage({ desk, greeting, onDecks }: { desk: Desk; greeting: Not
       if (report.playlists.length) setPanel({ kind: 'playlists', playlists: report.playlists });
       const lines = reportLines(report);
       const { added } = report;
-      if (added.length) run.say(`${plural(added.length, 'song')} added.`);
+      if (added.length) {
+        run.say(`${plural(added.length, 'song')} added.`);
+        // The next thing to do is to listen. Somebody who is typing one song after another stays in the box.
+        const typing = document.activeElement?.closest('.add') && !document.activeElement.closest('.add-large');
+        if (!typing) requestAnimationFrame(() => document.getElementById('play')?.focus({ preventScroll: true }));
+        // A list that brings its own numbers was made by somebody who works with them.
+        const { songs } = session.store.get();
+        if (added.some((id) => songs[id]?.asked.bpm || songs[id]?.asked.key)) setSettings((s) => (s.numbers === 'fits' ? { ...s, numbers: 'on' } : s));
+      } else if (lines.length) run.say(lines.join(' '));
+      const files = 'replacing' in report ? report : null;
       const offer: Notice['offer'] = report.closed.length
         ? { label: 'Choose the file', go: () => document.querySelector<HTMLInputElement>('#add input[type="file"]')?.click() }
-        : added.length > 1 && before > 1
+        : // Files of which some belong to songs that are here were meant for this set.
+          added.length > 1 && before > 1 && !files?.replacing.length
           ? {
-              label: `Start a new set with ${added.length === 1 ? 'it' : `these ${added.length}`} instead`,
+              label: `Start a new set with these ${added.length} instead`,
               go: () => {
                 const songs = added.map((id) => session.store.get().songs[id]).filter(Boolean);
                 session.player.stop();
@@ -76,8 +130,8 @@ export function SetPage({ desk, greeting, onDecks }: { desk: Desk; greeting: Not
             }
           : undefined;
       if (offer && added.length && !lines.length) lines.push(`${plural(added.length, 'song')} added to “${currentSet(session.store.get()).name}”.`);
-      const read = added.length > 0 || report.repeats > 0 || report.closed.length > 0 || report.playlists.length > 0 || report.opening !== null || !!('replacing' in report && report.replacing.length);
-      setNotice(lines.length ? { lines, undo: added.length > 0, tone: read ? 'plain' : 'bad', offer } : null);
+      const read = added.length > 0 || report.repeats > 0 || report.closed.length > 0 || report.playlists.length > 0 || report.opening !== null || !!files?.replacing.length || !!files?.opened;
+      setNotice(lines.length ? { lines, undo: added.length > 0 || !!files?.opened?.sets, tone: read ? 'plain' : 'bad', offer } : null);
       void report.opening?.then((more) => take(more, before));
       return read;
     };
@@ -97,11 +151,16 @@ export function SetPage({ desk, greeting, onDecks }: { desk: Desk; greeting: Not
       },
       bringFiles: (files, onto) => {
         const before = count();
-        void session.bringFiles(files, onto).then((report) => take(report, before));
+        void session.bringFiles(files, onto).then((report) => {
+          filing.current.push(...report.replacing);
+          take(report, before);
+        });
       },
+      following,
+      follow,
       onDecks,
     };
-  }, [panel, notice, settings, change, run, session, onDecks]);
+  }, [panel, notice, settings, change, following, follow, run, session, onDecks]);
 
   return (
     <DeskContext.Provider value={desk}>
@@ -116,15 +175,19 @@ function Page() {
   const { session, run } = useDesk();
   const ui = useUi();
   const ws = useWorkspace();
-  const { said } = useRunState();
+  const { at } = useRunState();
   const wide = useMedia(WIDE);
-  const [dropping, setDropping] = useState(false);
+  /** Something is being dragged over the page, and a song that it would belong to. */
+  const [dropping, setDropping] = useState<{ onto: string | null } | null>(null);
   const set = currentSet(ws);
   const empty = set.order.length + set.crate.length === 0;
   const example = onlyExamples(ws);
-  const { panel, bringText, bringFiles, close } = ui;
+  const { panel, bringText, bringFiles, close, follow } = ui;
 
   useKeys(panel !== null);
+
+  // In a wide window it is beside the running order all the time.
+  const inPlace = ui.following && !wide && at !== null;
 
   // Pasting works anywhere on the page, with nothing to click first.
   useEffect(() => {
@@ -151,18 +214,25 @@ function Page() {
       if (!types.some((t) => t === 'Files' || t === 'text/plain' || t === 'text/uri-list')) return;
       if ((e.target as HTMLElement | null)?.closest?.('input, textarea')) return;
       e.preventDefault();
-      setDropping(true);
+      const onto = holdsOneFile(e.dataTransfer) ? songUnder(e.target) : null;
+      setDropping((was) => (was?.onto === onto ? was : { onto }));
       if (timer) clearTimeout(timer);
       // Leaving the window is not reported reliably, so the sign goes away when nothing moves over the page any more.
-      timer = setTimeout(() => setDropping(false), 250);
+      timer = setTimeout(() => setDropping(null), 250);
+    };
+    /** A song under the pointer that a file of its own can be given to. The examples have all the sound they need. */
+    const songUnder = (target: EventTarget | null): string | null => {
+      const id = (target as HTMLElement | null)?.closest?.('.song')?.querySelector<HTMLElement>('[data-song]')?.dataset.song;
+      return id && session.store.get().songs[id]?.audio?.kind !== 'demo' ? id : null;
     };
     const drop = (e: DragEvent) => {
       if (!e.dataTransfer || (e.target as HTMLElement | null)?.closest?.('input, textarea')) return;
       e.preventDefault();
-      setDropping(false);
+      setDropping(null);
+      const onto = songUnder(e.target) ?? undefined;
       const text = e.dataTransfer.getData('text/plain') || e.dataTransfer.getData('text/uri-list');
       const html = e.dataTransfer.getData('text/html');
-      if (e.dataTransfer.types.includes('Files')) void filesFromDrop(e.dataTransfer).then((files) => files.length && bringFiles(files));
+      if (e.dataTransfer.types.includes('Files')) void filesFromDrop(e.dataTransfer).then((files) => files.length && bringFiles(files, onto));
       else if (text) bringText(text, html);
     };
     window.addEventListener('dragover', over);
@@ -172,7 +242,7 @@ function Page() {
       window.removeEventListener('dragover', over);
       window.removeEventListener('drop', drop);
     };
-  }, [bringText, bringFiles]);
+  }, [bringText, bringFiles, session]);
 
   const playExample = () => {
     putIn(session, exampleSongs(), 'order', { ordered: true });
@@ -181,43 +251,77 @@ function Page() {
     window.scrollTo(0, 0);
   };
 
-  /** Takes the examples out, which leaves the page as it was at first: ready for a list. */
+  /** To where songs are pasted. The examples make room by themselves when some come in. */
   const ownSongs = () => {
-    session.player.stop();
-    session.store.act('Took the example songs out', (w) => [...set.order, ...set.crate].reduce(removeSong, w));
-    window.scrollTo(0, 0);
-    requestAnimationFrame(() => document.querySelector<HTMLElement>('#add textarea')?.focus());
+    run.stop();
+    const box = document.querySelector<HTMLElement>('#add textarea');
+    box?.focus({ preventScroll: true });
+    box?.scrollIntoView({ block: 'center' });
   };
 
-  return (
-    <main className={`set-page ${empty ? 'set-page-empty' : ''}`} id="set">
-      {!empty && (
-        <label className="skip-link">
-          <input type="checkbox" checked={ui.settings.onlyPlay} onChange={(e) => ui.change({ onlyPlay: e.target.checked })} /> Play only when I press Play
-        </label>
-      )}
-      {/* The space at the end makes the same words count as news when they are said twice. */}
-      <p className="visually-hidden" role="status">
-        {said.text}
-        {said.n % 2 ? '\u00a0' : ''}
-      </p>
-      {empty ? (
-        <Welcome onExample={playExample} />
+  const list = inPlace ? (
+    <FollowInPlace onBack={() => follow(false)} />
+  ) : (
+    <>
+      {example ? (
+        <>
+          <h2 id="examples-title">Example songs</h2>
+          <p className="fine">Five short songs made by this page, so you can try it now.</p>
+        </>
       ) : (
         <>
-          <div className="set-main">
-            <SetHead example={example} />
-            <Notices />
-            {set.order.length > 0 && <SongList />}
-            <Aside />
-          </div>
-          {wide && set.order.length > 1 && <FollowColumn />}
-          <PlayerBar wide={wide} example={example} onOwn={ownSongs} />
+          <SetHead />
+          <Notices />
         </>
       )}
-      {panel?.kind === 'song' && <SongSheet key="song" id={panel.id} />}
+      {set.order.length > 0 && <SongList />}
+      <Aside />
+    </>
+  );
+
+  return (
+    <main className={`set-page ${empty ? 'set-page-empty' : example ? 'set-page-first' : ''}`} id="set">
+      {!empty && (
+        <>
+          <a className="skip-link" href="#songs" onClick={(e) => skipTo(e, '.songs .song-open')}>
+            Skip to the songs
+          </a>
+          <label className="skip-link">
+            <input type="checkbox" checked={ui.settings.onlyPlay} onChange={(e) => ui.change({ onlyPlay: e.target.checked })} /> Play only when I press Play
+          </label>
+          <a className="skip-link" href="#play" onClick={(e) => skipTo(e, '#play')}>
+            Skip to the player
+          </a>
+        </>
+      )}
+      <Said covered={panel !== null} />
+      {empty ? (
+        <div className="welcome">
+          <Welcome />
+          <OtherSets />
+          <div className="welcome-example">
+            <p>No list to hand?</p>
+            <button type="button" className="button button-large" onClick={playExample}>
+              <Icon name="play" /> Hear an example first
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {example && (
+            <div className="welcome">
+              <Welcome />
+            </div>
+          )}
+          <div className="set-main" role={example && !inPlace ? 'group' : undefined} aria-labelledby={example && !inPlace ? 'examples-title' : undefined}>
+            {list}
+          </div>
+          {wide && !example && set.order.length > 1 && <FollowColumn />}
+          <PlayerBar wide={wide} example={example} onOwn={ownSongs} following={inPlace} onFollow={() => follow(!inPlace)} />
+        </>
+      )}
+      {panel?.kind === 'song' && <SongSheet key="song" id={panel.id} versions={panel.versions} />}
       {panel?.kind === 'set' && <SetSheet />}
-      {panel?.kind === 'follow' && <FollowSheet />}
       {panel?.kind === 'playlists' && (
         <PlaylistSheet
           playlists={panel.playlists}
@@ -231,41 +335,96 @@ function Page() {
       )}
       {dropping && (
         <div className="drop-sign" aria-hidden="true">
-          Drop songs, links or a playlist file
+          {dropping.onto ? `Drop it here to hear “${songName(ws.songs[dropping.onto])}” from this file` : 'Drop songs, links or a playlist file'}
         </div>
       )}
     </main>
   );
 }
 
-function Welcome({ onExample }: { onExample: () => void }) {
-  const [first, second] = exampleSongs();
+/** What is being dragged is a single file that may be music. Not every browser tells before it is dropped. */
+function holdsOneFile(data: DataTransfer | null): boolean {
+  const items = Array.from(data?.items ?? []);
+  return items.length === 1 && items[0].kind === 'file' && (items[0].type === '' || items[0].type.startsWith('audio/'));
+}
+
+/** Said so shortly before a dialog closes that nobody can have heard it there. */
+const JUST_NOW_MS = 500;
+
+/**
+ * Everything that is said to a screen reader comes from here, one thing at a
+ * time. A dialog says things itself, because the page behind it is out of
+ * reach then; what is said as it closes is said here once it has gone.
+ */
+function Said({ covered }: { covered: boolean }) {
+  const { said } = useRunState();
+  const [shown, setShown] = useState(said);
+  const last = useRef({ n: said.n, at: -Infinity });
+  useEffect(() => {
+    if (last.current.n !== said.n) last.current = { n: said.n, at: performance.now() };
+    if (covered) return setShown({ text: '', n: 0 });
+    if (performance.now() - last.current.at > JUST_NOW_MS) return;
+    const timer = setTimeout(() => setShown(said), 60);
+    return () => clearTimeout(timer);
+  }, [said, covered]);
   return (
-    <div className="welcome">
-      <h1>Hear your songs go into each other</h1>
+    <p className="visually-hidden" role="status">
+      {shown.text}
+      {/* The same words count as news when they are said twice. */}
+      {shown.n % 2 ? '\u00a0' : ''}
+    </p>
+  );
+}
+
+/** Moves the focus without touching the address, which says which page is open. */
+function skipTo(e: React.MouseEvent, selector: string) {
+  e.preventDefault();
+  document.querySelector<HTMLElement>(selector)?.focus();
+}
+
+function Welcome() {
+  return (
+    <>
+      <h1 tabIndex={-1}>Hear your songs go into each other</h1>
       <p className="welcome-lede">Paste a list of songs. This page finds each one, puts them in an order that mixes well, and plays you every change from one song to the next.</p>
       <Notices />
       <AddBox large />
       <p className="fine">
-        Names, links, tracklists, playlist files and your own music all work.{TOUCH ? '' : ` ${PASTE_KEYS} works anywhere on this page.`}
+        Names, links, tracklists, playlist files, your own music and saved copies of your sets all work.{TOUCH ? '' : ` ${PASTE_KEYS} works anywhere on this page.`}
       </p>
       <HowToBring />
-      <div className="welcome-example">
-        <p>No list to hand?</p>
-        <button type="button" className="button button-large" onClick={onExample}>
-          <Icon name="play" /> Hear “{first.title}” go into “{second.title}”
-        </button>
-      </div>
       <p className="fine welcome-privacy">
         Song names are sent to Apple’s public song search to find a 30-second clip of each. Each clip is about 1 MB. Your own files never leave this device.
       </p>
-    </div>
+    </>
   );
 }
 
-function SetHead({ example }: { example: boolean }) {
+/** The way back from a set without songs. */
+function OtherSets() {
+  const { run } = useDesk();
+  const ws = useWorkspace();
+  const sets = ws.sets.filter((s) => s.id !== ws.current && s.order.length + s.crate.length > 0);
+  if (!sets.length) return null;
+  return (
+    <section className="welcome-sets">
+      <h2>{sets.length === 1 ? 'Your other set' : 'Your other sets'}</h2>
+      <Sets
+        sets={sets}
+        onOpen={(s) => {
+          run.say(`This is “${s.name}”.`);
+          requestAnimationFrame(() => document.getElementById('play')?.focus({ preventScroll: true }));
+          window.scrollTo(0, 0);
+        }}
+      />
+    </section>
+  );
+}
+
+function SetHead() {
   const { run, session } = useDesk();
-  const { open } = useUi();
+  const { open, change } = useUi();
+  const numbers = useNumbers();
   const ws = useWorkspace();
   const finder = useFinder();
   const history = useHistory();
@@ -276,11 +435,10 @@ function SetHead({ example }: { example: boolean }) {
   const works = pairs.filter(([a, b]) => ws.pairs[pairKey(a, b)]?.verdict === 'works').length;
   const progress = finder.progress();
   const ids = [...set.order, ...set.crate];
-  const waiting = ids.some((id) => ws.songs[id]?.problem === 'busy' && finder.phase(id) === 'stuck');
   const failed = ids.filter((id) => finder.phase(id) === 'stuck' && ws.songs[id]?.problem === 'offline');
-  const look = ids.filter((id) => ws.songs[id]?.check || (finder.phase(id) === 'stuck' && ws.songs[id]?.problem !== 'busy' && !failed.includes(id)));
+  const look = finder.toCheck();
   const reading = news.reading();
-  const length = progress.busy ? null : setLength(ws);
+  const length = progress.busy ? null : lengthLine(ws);
   const known = set.pasted.filter((id) => set.order.includes(id));
   const asPasted = known.length === set.order.length && known.every((id, i) => set.order[i] === id);
 
@@ -289,14 +447,14 @@ function SetHead({ example }: { example: boolean }) {
       <div className="set-title">
         <h1>
           <button type="button" className="set-name" onClick={() => open({ kind: 'set' })} aria-haspopup="dialog">
-            {example ? 'Example songs' : set.name}
+            {set.name}
             <Icon name="more" />
             <span className="visually-hidden">. Open everything about this set</span>
           </button>
         </h1>
         {pairs.length > 0 && (
           <p className="set-count">
-            <b>{works}</b> of {pairs.length} work
+            <b>{works}</b> of {pairs.length} {works === 1 ? 'works' : 'work'}
           </p>
         )}
         <div className="set-history">
@@ -308,13 +466,12 @@ function SetHead({ example }: { example: boolean }) {
           </button>
         </div>
       </div>
-      {example && <p className="set-own">These songs were made by this page. Paste your own to start your set:</p>}
       <AddBox large={false} />
       <div className="set-lines">
         <p>
           {reading > 0 ? `Reading ${plural(reading, 'file')}. ` : ''}
-          {statusLine(progress, waiting)}
-          {length && !example && ` ${length[0].toUpperCase()}${length.slice(1)} of music.`}
+          {statusLine(progress)}
+          {length && ` ${length}`}
         </p>
         {failed.length > 0 && (
           <p className="set-look">
@@ -332,11 +489,11 @@ function SetHead({ example }: { example: boolean }) {
             </button>
           </p>
         )}
-        {set.order.length > 2 && !example && (
+        {set.order.length > 2 && (
           <p>
             {set.auto ? (
               <>
-                Sorted to mix well<span className="roomy">, by speed, key and energy</span>.{' '}
+                {progress.busy ? 'Arranging by speed, key and energy while songs come in.' : 'Arranged by speed, key and energy. Your ear decides.'}{' '}
                 {!asPasted && (
                   <button type="button" className="link-button" onClick={() => run.usePastedOrder()}>
                     Use the order I pasted
@@ -348,17 +505,22 @@ function SetHead({ example }: { example: boolean }) {
                 {asPasted ? 'In the order you pasted.' : 'In your own order.'}{' '}
                 {moved && set.order.includes(moved) ? (
                   <button type="button" className="link-button" onClick={() => run.arrangeBelow(moved)}>
-                    Sort the songs below “{songName(ws.songs[moved])}” for me
+                    Arrange the songs below “{songName(ws.songs[moved])}” for me
                   </button>
                 ) : (
                   <button type="button" className="link-button" onClick={() => run.arrange()}>
-                    Sort them to mix well
+                    Arrange them for me
                   </button>
                 )}
               </>
             )}
           </p>
         )}
+        <p className="roomy">
+          <button type="button" className="small-button" aria-pressed={numbers} onClick={() => change({ numbers: numbers ? 'off' : 'on' })}>
+            BPM and key
+          </button>
+        </p>
       </div>
       {session.doubtful().length > 0 && <Doubts />}
     </header>
@@ -397,9 +559,19 @@ function Notices() {
   const { run } = useDesk();
   const { notice, tell } = useUi();
   const session = useSessionNews();
+  const { saved } = useHistory();
+  const [warned, setWarned] = useState(false);
+  const [copied, setCopied] = useState(false);
   const troubles = session.fileTroubles();
+  // Trouble with a file turns up long after it was dropped.
+  const latest = troubles.at(-1);
+  const known = useRef(latest);
+  useEffect(() => {
+    if (latest && latest !== known.current) run.say(latest);
+    known.current = latest;
+  }, [latest, run]);
   return (
-    <div className="notices" role="status">
+    <div className="notices">
       {notice && (
         <div className={`notice ${notice.tone === 'bad' ? 'notice-bad' : ''}`}>
           <div>
@@ -433,6 +605,21 @@ function Notices() {
           </button>
         </div>
       )}
+      {!saved && !warned && currentSet(session.store.get()).order.length > 0 && (
+        <div className="notice notice-bad">
+          <div>
+            <p>This browser is not keeping your set. Copy the list before you close the page.</p>
+            <p className="notice-buttons">
+              <button type="button" className="button" onClick={() => void copySetList(session).then((ok) => (setCopied(ok), run.say(ok ? 'The set list is copied.' : 'The browser did not let this page copy.')))}>
+                {copied ? 'Copied' : 'Copy the set list'}
+              </button>
+            </p>
+          </div>
+          <button type="button" className="square-button" aria-label="Close this message" onClick={() => setWarned(true)}>
+            <Icon name="cross" />
+          </button>
+        </div>
+      )}
       {troubles.length > 0 && (
         <div className="notice notice-bad">
           <div>
@@ -453,7 +640,8 @@ function Notices() {
 /** Songs that are not in the running order, but still at hand. */
 function Aside() {
   const { run } = useDesk();
-  const { open, settings } = useUi();
+  const { open } = useUi();
+  const numbers = useNumbers();
   const ws = useWorkspace();
   const finder = useFinder();
   const news = useSessionNews();
@@ -471,13 +659,13 @@ function Aside() {
           return (
             <li key={id}>
               <div className="song">
-                <button type="button" className="song-open" onClick={() => open({ kind: 'song', id })} aria-label={`${songName(song)}${song.artist ? `, by ${song.artist}` : ''}. ${tag.text}. Open`}>
+                <button type="button" className="song-open" data-song={id} onClick={() => open({ kind: 'song', id })} aria-label={`${songName(song)}${song.artist ? `, by ${song.artist}` : ''}. ${tag.text}. Open`}>
                   <Cover song={song} />
                   <span className="song-name">
                     <strong>{songName(song)}</strong>
                     {song.artist && <span>{song.artist}</span>}
                   </span>
-                  {settings.numbers && <Numbers song={song} />}
+                  {numbers && <Numbers song={song} />}
                   <span className={`song-tag song-tag-${tag.tone}`}>{tag.text}</span>
                 </button>
                 <button type="button" className="button song-back" onClick={() => run.move(id, order.length)}>
@@ -494,13 +682,32 @@ function Aside() {
 
 function FollowColumn() {
   const { at } = useRunState();
-  usePlayerState();
   const ws = useWorkspace();
   if (!at) return null;
   return (
     <aside className="set-follow" aria-labelledby="follow-title">
-      <h2 id="follow-title">What could follow “{songName(ws.songs[at.from])}”?</h2>
+      <h2 id="follow-title" tabIndex={-1}>
+        What could follow “{songName(ws.songs[at.from])}”?
+      </h2>
       <FollowList />
     </aside>
+  );
+}
+
+/** The same in a narrow window, where it takes the place of the running order. The player stays, so every song costs one press. */
+function FollowInPlace({ onBack }: { onBack: () => void }) {
+  const { at } = useRunState();
+  const ws = useWorkspace();
+  if (!at) return null;
+  return (
+    <section className="follow-in-place" aria-labelledby="follow-title">
+      <button type="button" className="button" onClick={onBack}>
+        <Icon name="left" size={14} /> Back to the set
+      </button>
+      <h2 id="follow-title" tabIndex={-1}>
+        What could follow “{songName(ws.songs[at.from])}”?
+      </h2>
+      <FollowList />
+    </section>
   );
 }

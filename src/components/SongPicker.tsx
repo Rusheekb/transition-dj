@@ -23,6 +23,8 @@ interface Props {
   index: SongIndex | null;
   indexFailed: boolean;
   onPick: (song: SeedSong) => void;
+  /** Take a link or a name to the set, where it is found and can be heard. */
+  onBring: (text: string) => void;
 }
 
 type LinkState =
@@ -116,7 +118,19 @@ function TypedSong({ title, artist, url, onPick }: { title: string; artist: stri
   );
 }
 
-export function SongPicker({ index, indexFailed, onPick }: Props) {
+/** What a name alone cannot do: be heard. */
+function HearIt({ onPress }: { onPress: () => void }) {
+  return (
+    <p className="picker-hear">
+      <button type="button" className="button button-primary" onClick={onPress}>
+        Hear it in your set
+      </button>
+      <span className="fine">There this page finds a clip of the song, measures its speed and key by listening, and plays it into your other songs.</span>
+    </p>
+  );
+}
+
+export function SongPicker({ index, indexFailed, onPick, onBring }: Props) {
   const [query, setQuery] = useState('');
   const [linkState, setLinkState] = useState<LinkState | null>(null);
 
@@ -177,11 +191,12 @@ export function SongPicker({ index, indexFailed, onPick }: Props) {
             {PROVIDER_NAME[linkState.link.provider]} says this is <strong>{linkState.info.title}</strong>
             {linkState.info.artist ? ` by ${linkState.info.artist}` : ''}.
           </p>
+          <HearIt onPress={() => onBring(linkState.link.url)} />
           {waitingForIndex ? (
             <p className="fine">Loading the song database…</p>
           ) : linkMatches.length > 0 ? (
             <>
-              <p className="fine">{linkMatches.length === 1 ? 'Found it in the song database. Choose it to use its tempo and key:' : 'Choose the right version to use its tempo and key:'}</p>
+              <p className="fine">{linkMatches.length === 1 ? 'Or choose it here to see which songs go with it:' : 'Or choose the right version here to see which songs go with it:'}</p>
               <SongRows songs={linkMatches} onPick={pick} url={linkState.link.url} />
               <details className="picker-more">
                 <summary>Not the right song? Enter its tempo and key</summary>
@@ -190,10 +205,7 @@ export function SongPicker({ index, indexFailed, onPick }: Props) {
             </>
           ) : (
             <>
-              <p className="fine">
-                It is not in the song database, which stops at early 2020. Enter its tempo and key to use it. Searching the song’s name with “BPM and key”
-                finds them quickly.
-              </p>
+              <p className="fine">It is not in this page’s own song database, which stops at early 2020. To see which songs go with it, enter its tempo and key:</p>
               <TypedSong title={linkState.info.title} artist={linkState.info.artist} url={linkState.link.url} onPick={pick} />
             </>
           )}
@@ -206,7 +218,7 @@ export function SongPicker({ index, indexFailed, onPick }: Props) {
             {linkState.reason === 'rejected'
               ? `${PROVIDER_NAME[linkState.link.provider]} does not recognise that link. It may be private, removed or mistyped.`
               : `${PROVIDER_NAME[linkState.link.provider]} could not be reached from this page, so the link’s song name is unknown.`}{' '}
-            Type the name in the box above, or enter the song’s details here.
+            Type the song’s name in the box above, or enter its details here.
           </p>
           <TypedSong title="" artist="" url={linkState.link.url} onPick={pick} />
         </div>
@@ -215,21 +227,20 @@ export function SongPicker({ index, indexFailed, onPick }: Props) {
       {!looksLikeUrl && text.length >= 2 && (
         <>
           {waitingForIndex && <p className="fine">Loading the song database…</p>}
-          {indexFailed && <p className="fine">The song database could not be loaded. Enter the song’s tempo and key instead.</p>}
+          {indexFailed && <p className="fine">The song database could not be loaded.</p>}
           {found.length > 0 && <SongRows songs={found} onPick={pick} />}
           {(indexFailed || (index && found.length === 0)) && (
             <div className="picker-found">
-              {index && <p className="fine">No song in the database matches “{text}”. Enter its tempo and key to use it.</p>}
+              {index && <p>This page’s own song database, which stops at early 2020, has nothing called “{text}”.</p>}
+              <HearIt onPress={() => onBring(text)} />
+              <p className="fine">Or enter its tempo and key to see which songs go with it:</p>
               <TypedSong title={text} artist="" onPick={pick} />
             </div>
           )}
         </>
       )}
 
-      <p className="fine">
-        A link gives this page the song’s name, not its audio, so linked songs get tempo, key and energy matching but no bar-by-bar plan. Pasting a link
-        sends that link to the service it belongs to and nothing else.
-      </p>
+      <p className="fine">A link that you paste here is sent to the service it belongs to, to ask what the song is called, and nowhere else.</p>
     </div>
   );
 }

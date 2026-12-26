@@ -4,7 +4,7 @@ import { KEY_SURE, type PairFit } from '../lib/pair';
 import type { FileReport } from './session';
 import type { Report } from './bring';
 import type { Phase, Progress } from './finder';
-import { currentSet, type PairNote, type SetSong, type Verdict, type Workspace } from './model';
+import { changeOvers, currentSet, pairKey, type PairNote, type SetSong, type Verdict, type Workspace } from './model';
 import type { PlayerState } from './player';
 
 /** Everything the set page says, so that the same thing is always called by the same name. */
@@ -73,9 +73,10 @@ export function songTag(song: SetSong, phase: Phase, reading = false): Tag {
   if (reading) return { text: 'Reading file…', tone: 'busy' };
   if (phase === 'stuck') return { text: problemTag(song), tone: song.problem === 'busy' ? 'busy' : 'bad' };
   if (song.check) return { text: 'Right song?', tone: 'ask' };
+  if (song.audio?.kind === 'demo') return { text: 'Example', tone: 'quiet' };
   // Its sound is fetched when it is about to be heard, which is nobody's concern.
   if (phase === 'ready' || phase === 'resting' || (phase === 'loading' && song.numbers === 'measured')) {
-    return { text: song.audio?.kind === 'file' ? 'Your file' : song.audio?.kind === 'demo' ? 'Example' : 'Clip', tone: 'quiet' };
+    return { text: song.audio?.kind === 'file' ? 'Your file' : 'Clip', tone: 'quiet' };
   }
   if (phase === 'finding') return { text: 'Finding…', tone: 'busy' };
   return { text: song.audio ? 'Loading…' : 'In line', tone: 'busy' };
@@ -111,7 +112,7 @@ export function problemWords(song: SetSong): string {
     case 'not-found':
       return 'Not found on Apple Music. Change the words, or use your own file.';
     case 'busy':
-      return 'Apple has asked this page to slow down. It goes on by itself in a moment.';
+      return 'Apple has asked this page to slow down. It goes on by itself within a minute.';
     case 'file-gone':
       return 'This file is no longer in your library. Choose it again.';
     case 'offline':
@@ -143,13 +144,26 @@ export function verdictWords(note: PairNote | undefined, ownFiles: boolean): str
 
 export type Part = 'first' | 'both' | 'second';
 
-export function nowWords(part: Part, a: string, b: string): string {
-  return part === 'both' ? 'Now: both songs together' : `Now: only “${part === 'first' ? a : b}”`;
+/** What is heard at this moment. On a phone the names are lit up just below, so they are not repeated. */
+export function nowWords(part: Part, a: string, b: string, { short = false, overlap = true } = {}): string {
+  if (part === 'both') return short ? 'Now: both together' : 'Now: both songs together';
+  if (short) return part === 'first' ? 'Now: the first song' : 'Now: the second song';
+  return `Now: only “${part === 'first' ? a : b}”${part === 'second' && !overlap ? '. Straight over, no overlap.' : ''}`;
+}
+
+/** Said once, when somebody has heard a transition for the first time. */
+export const FIRST_ENDING = 'That was a transition. If it sounds good to you, press Works. If not, try another song.';
+
+/** The one question, after a play. */
+export function askWords(a: string, b: string, { short = false, trying = false } = {}): string {
+  if (short) return trying ? 'Does it work here?' : 'Does it work?';
+  return `Does “${b}” work after “${a}”?`;
 }
 
 /** Why nothing is heard, when that needs saying. */
 export function silenceWords(state: PlayerState, songs: Record<string, SetSong>): string | null {
   if (state.problem === 'blocked') return 'Your browser is holding the sound back. Press Play once more.';
+  if (state.problem === 'interrupted') return 'The sound was interrupted. Press Play to hear it again.';
   if (state.problem === 'no-sound') {
     const song = songs[state.about[0]];
     return song ? `No sound for “${songName(song)}”. ${problemWords(song)}` : 'There is no sound for this song.';
@@ -157,10 +171,52 @@ export function silenceWords(state: PlayerState, songs: Record<string, SetSong>)
   return state.problem ? 'That did not play. Press Play to try again.' : null;
 }
 
+/** What the player says when songs have got files of the person's own. `at`: the transition that was on it. */
+export function fileNews(done: string[], songs: Record<string, SetSong>, at: { from: string; to: string } | null): string[] {
+  if (done.length > 1) return [`${done.length} songs play from your own files now.`];
+  const [id] = done;
+  const other = at?.from === id ? at.to : at?.to === id ? at.from : null;
+  const first = `“${songName(songs[id])}” plays from your file now.`;
+  return other && songs[other]?.audio?.kind === 'apple' ? [first, `Add a file for “${songName(songs[other])}” too to hear the full mix.`] : [first];
+}
+
+const DAY_MS = 86_400_000;
+const midnight = (at: number): number => new Date(at).setHours(0, 0, 0, 0);
+
+/** "today at 23:10", "Tuesday at 23:10", "12 December": as exact as anybody remembers it. */
+export function whenWords(at: number, now = Date.now()): string {
+  const date = new Date(at);
+  // Counted in nights, and rounded, because a day may have 23 or 25 hours.
+  const days = Math.round((midnight(now) - midnight(at)) / DAY_MS);
+  const time = date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  if (days === 0) return `today at ${time}`;
+  if (days === 1) return `yesterday at ${time}`;
+  if (days > 1 && days < 7) return `${date.toLocaleDateString('en', { weekday: 'long' })} at ${time}`;
+  const sameYear = date.getFullYear() === new Date(now).getFullYear();
+  return `${date.getDate()} ${date.toLocaleDateString('en', { month: 'long' })}${sameYear ? '' : ` ${date.getFullYear()}`}`;
+}
+
+/** "1 of 6 works", "2 of 6 work". */
+export const workCount = (works: number, total: number): string => `${works} of ${total} ${works === 1 ? 'works' : 'work'}`;
+
+/** What greets somebody who comes back to a set on another visit. */
+export function backWords(ws: Workspace, now = Date.now()): string[] {
+  const set = currentSet(ws);
+  const pairs = changeOvers(set);
+  const answers = pairs.map(([a, b]) => ws.pairs[pairKey(a, b)]?.verdict);
+  const answered = answers.filter(Boolean).length;
+  const works = answers.filter((v) => v === 'works').length;
+  const lines = set.changedAt ? [`Last changed ${whenWords(set.changedAt, now)}.`] : [];
+  if (works === pairs.length) lines.push(`All ${pairs.length} transitions work.`);
+  else if (answered === pairs.length) lines.push(`Every transition has an answer, and ${workCount(works, pairs.length)}.`);
+  else if (answered) lines.push(`${answered} of ${pairs.length} transitions ${answered === 1 ? 'has' : 'have'} an answer.`);
+  return lines;
+}
+
 /** What to say when everything has been gone through. */
 export function endWords(works: number, total: number): string {
   if (works === total) return total === 1 ? 'That one works.' : `All ${total} transitions work. Your set is ready.`;
-  return `That was the last one. ${works} of ${total} work.`;
+  return `That was the last one. ${workCount(works, total)}.`;
 }
 
 // ── The whole set ───────────────────────────────────────────────────────────
@@ -174,9 +230,9 @@ function roughly(seconds: number): string {
 }
 
 /** How far the search is, in one line. */
-export function statusLine(p: Progress, waitingForApple = false): string {
+export function statusLine(p: Progress): string {
   if (!p.total) return '';
-  if (waitingForApple) return `Apple has asked this page to slow down. It goes on by itself in a moment.${p.ready > 1 ? ` The ${p.ready} songs that are ready can be played.` : ''}`;
+  if (p.held) return `Apple has asked this page to slow down. It goes on by itself within a minute.${p.ready > 1 ? ` The ${p.ready} songs that are ready can be played.` : ''}`;
   if (p.busy) {
     const left = p.secondsLeft ? `, ${roughly(p.secondsLeft)}` : '';
     return `${plural(p.total, 'song')}. ${p.busy === p.total ? 'Finding them' : `${p.busy} still being found`}${left}.${p.ready > 1 ? ' You can listen already.' : ''}`;
@@ -188,18 +244,36 @@ export function statusLine(p: Progress, waitingForApple = false): string {
 /** Two songs overlap for about this long when they are mixed. */
 const OVERLAP_SECONDS = 25;
 
-/** How long the set would last: "about 1 h 45 min". Null when too few songs say how long they are. */
+/** Minutes and seconds, as on a player: 2.5 is "2:30". */
+export const minutesWords = (minutes: number): string => `${Math.floor(minutes)}:${String(Math.round((minutes % 1) * 60)).padStart(2, '0')}`;
+
+/**
+ * How long the set would last: "about 1 h 45 min". With whole songs unless the
+ * person has said how much of each is played. Null when too few songs say how
+ * long they are.
+ */
 export function setLength(ws: Workspace): string | null {
-  const { order } = currentSet(ws);
-  const known = order.map((id) => ws.songs[id]?.seconds).filter((s): s is number => s !== undefined);
-  if (order.length < 2 || known.length < order.length * 0.6) return null;
-  const mean = known.reduce((sum, s) => sum + s, 0) / known.length;
-  const minutes = Math.round((mean * order.length - OVERLAP_SECONDS * (order.length - 1)) / 60);
+  const { order, perSong } = currentSet(ws);
+  if (order.length < 2) return null;
+  let minutes = perSong ? Math.round(perSong * order.length) : 0;
+  if (!perSong) {
+    const known = order.map((id) => ws.songs[id]?.seconds).filter((s): s is number => s !== undefined);
+    if (known.length < order.length * 0.6) return null;
+    const mean = known.reduce((sum, s) => sum + s, 0) / known.length;
+    minutes = Math.round((mean * order.length - OVERLAP_SECONDS * (order.length - 1)) / 60);
+  }
   if (minutes < 1) return null;
   if (minutes < 60) return `about ${plural(minutes, 'minute')}`;
   // Nobody plans to the minute at that length, and it is not known that well either.
   const five = Math.round(minutes / 5) * 5;
   return `about ${Math.floor(five / 60)} h${five % 60 ? ` ${five % 60} min` : ''}`;
+}
+
+/** The same as a sentence for the top of the list. */
+export function lengthLine(ws: Workspace): string | null {
+  const length = setLength(ws);
+  const { perSong } = currentSet(ws);
+  return length && `${length[0].toUpperCase()}${length.slice(1)} ${perSong ? `at ${minutesWords(perSong)} a song` : 'if you play whole songs'}.`;
 }
 
 /** What a play of a whole set would take. */
@@ -223,11 +297,13 @@ export function closedListWords(link: ParsedLink): string {
 export const NOTHING_READ = 'No song names or links in that text. Put one song on each line, for example: Daft Punk - One More Time';
 
 /** Everything worth saying after songs were brought in, most important first. */
-export function reportLines(report: Report & Partial<Pick<FileReport, 'replacing' | 'other'>>): string[] {
+export function reportLines(report: Report & Partial<Pick<FileReport, 'replacing' | 'other' | 'opened'>>): string[] {
   const lines: string[] = [];
   const { added, repeats, over, closed, failed, playlists } = report;
   const replacing = report.replacing?.length ?? 0;
   const other = report.other ?? [];
+  const { opened } = report;
+  if (opened) lines.push(opened.sets ? `${plural(opened.sets, 'set')} came in from the copy${opened.songs ? `, with ${plural(opened.songs, 'new song')}` : ''}.` : 'Everything in that copy is here already.');
   for (const service of new Set(closed.map((l) => l.service))) lines.push(closedListWords(closed.find((l) => l.service === service)!));
   if (failed) lines.push(failed === 'busy' ? 'Apple has asked this page to slow down. Try the album again in a minute.' : 'Apple’s song search cannot be reached from here, so the album could not be opened.');
   if (replacing) lines.push(replacing === 1 ? 'Your file takes the place of a song that is in the set.' : `${replacing} of your files take the place of songs that are in the set.`);
@@ -238,7 +314,7 @@ export function reportLines(report: Report & Partial<Pick<FileReport, 'replacing
   for (const [reason, n] of reasons) lines.push(`${plural(n, 'line')} skipped: ${reason}.`);
   if (other.length === 1) lines.push(`“${other[0]}” is not a music file or a list of songs.`);
   else if (other.length) lines.push(`${other.length} files are neither music nor lists of songs.`);
-  const nothing = !added.length && !repeats && !closed.length && !failed && !replacing && !other.length && !playlists.length && !report.opening && !report.skipped.length;
+  const nothing = !opened && !added.length && !repeats && !closed.length && !failed && !replacing && !other.length && !playlists.length && !report.opening && !report.skipped.length;
   if (nothing) lines.push(NOTHING_READ);
   return lines;
 }

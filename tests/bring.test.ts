@@ -120,6 +120,18 @@ describe('sorting files', () => {
     expect(s.audio.map((f) => f.name)).toEqual(['a.mp3']);
     expect(s.lists.map((f) => f.name)).toEqual(['set.m3u8', 'list.csv', 'export.xml', 'notes']);
     expect(s.other).toEqual(['cover.jpg']);
+    expect(s.copies).toEqual([]);
+  });
+  it('keeps copies of the sets apart, whatever the computer takes them for', () => {
+    const s = sortFiles([file('transition-dj-sets-2026-12-26.json', 'application/json'), file('Copy (1).JSON'), file('sets.json', 'text/plain'), file('sets.json.mp3', 'audio/mpeg'), file('sets.json.txt', 'text/plain'), file('.hidden.json'), file('json')]);
+    expect(s.copies.map((f) => f.name)).toEqual(['transition-dj-sets-2026-12-26.json', 'Copy (1).JSON', 'sets.json']);
+    expect(s.audio.map((f) => f.name)).toEqual(['sets.json.mp3']);
+    expect(s.lists.map((f) => f.name)).toEqual(['sets.json.txt']);
+    expect(s.other).toEqual(['json']);
+  });
+  it('does not open one that is far too large to be a copy', () => {
+    const large = Object.defineProperty(file('everything.json', 'application/json'), 'size', { value: 500 * 1024 * 1024 });
+    expect(sortFiles([large])).toEqual({ audio: [], lists: [], copies: [], other: ['everything.json'] });
   });
   it('tells several reports as one', () => {
     const d = desk();

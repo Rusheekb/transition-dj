@@ -1,12 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { fromCamelot } from '../src/lib/camelot';
 import { pairFit } from '../src/lib/pair';
-import { addSongs, currentSet, emptyWorkspace, fromCatalog, fromTrack, patchSong, readWorkspace, verdictOn, type NewSong, type SetSong } from '../src/set/model';
+import { addSongs, changeOvers, currentSet, emptyWorkspace, fromCatalog, fromTrack, notePair, patchSong, planMinutes, readWorkspace, verdictOn, type NewSong, type SetSong } from '../src/set/model';
 import { DEFAULTS } from '../src/set/settings';
-import { endWords, listeningTime, reasons, setLength, songTag, statusLine, strength, verdictWords } from '../src/set/words';
+import type { FileReport } from '../src/set/session';
+import { NOTHING_READ, backWords, endWords, fileNews, lengthLine, listeningTime, minutesWords, reasons, reportLines, setLength, songTag, statusLine, strength, verdictWords, whenWords } from '../src/set/words';
 
 const key = (c: string) => fromCamelot({ n: Number(c.slice(0, -1)), letter: c.at(-1) as 'A' | 'B' });
 const song = (more: Partial<SetSong> = {}): SetSong => ({ id: 's', title: 'Glue', artist: 'Bicep', audio: { kind: 'apple', id: '1', country: 'us' }, asked: { text: '', title: 'Glue', artist: 'Bicep' }, ...more });
+
+describe('what became of what was brought in', () => {
+  const nothing = { added: [], repeats: 0, over: 0, closed: [], failed: null, playlists: [], skipped: [], opening: null, ordered: false, replacing: [], other: [], opened: null } as unknown as FileReport;
+
+  it('says what came out of a copy, and never that there was nothing in it', () => {
+    expect(reportLines({ ...nothing, opened: { sets: 3, songs: 42 } })).toEqual(['3 sets came in from the copy, with 42 new songs.']);
+    expect(reportLines({ ...nothing, opened: { sets: 1, songs: 1 } })).toEqual(['1 set came in from the copy, with 1 new song.']);
+    expect(reportLines({ ...nothing, opened: { sets: 1, songs: 0 } })).toEqual(['1 set came in from the copy.']);
+    expect(reportLines({ ...nothing, opened: { sets: 0, songs: 0 } })).toEqual(['Everything in that copy is here already.']);
+    expect(reportLines(nothing)).toEqual([NOTHING_READ]);
+  });
+});
 
 describe('how well two songs go together, in words', () => {
   const side = (bpm: number, k: string, more = {}) => ({ bpm, key: key(k), energy: 5, ...more });
@@ -87,6 +100,55 @@ describe('the whole set, in words', () => {
     expect(setLength(ids.slice(0, 3).reduce((ws, id) => patchSong(ws, id, { seconds: undefined }), some))).toBeNull();
   });
 
+  it('goes by how much of each song is played, when somebody has said so', () => {
+    const plan = planMinutes(many(30), 3);
+    expect(setLength(plan)).toBe('about 1 h 30 min');
+    expect(lengthLine(plan)).toBe('About 1 h 30 min at 3:00 a song.');
+    expect(lengthLine(many(5, 240))).toBe('About 18 minutes if you play whole songs.');
+    expect(lengthLine(many(5))).toBeNull();
+    expect([1, 1.5, 2.25, 10].map(minutesWords)).toEqual(['1:00', '1:30', '2:15', '10:00']);
+    // It belongs to the set, and is kept with it.
+    expect(currentSet(readWorkspace(JSON.parse(JSON.stringify(plan)))!).perSong).toBe(3);
+    expect(planMinutes(plan, 3)).toBe(plan);
+    expect(setLength(planMinutes(plan, undefined))).toBeNull();
+  });
+
+  it('says when it was changed the way people would', () => {
+    const now = new Date(2026, 11, 26, 9, 30).getTime();
+    const at = (...when: [number, number, number, number?, number?]) => whenWords(new Date(...when).getTime(), now);
+    expect(at(2026, 11, 26, 0, 5)).toMatch(/^today at (12:05|0?0:05)/);
+    expect(at(2026, 11, 25, 23, 50)).toMatch(/^yesterday at (11:50|23:50)/);
+    expect(at(2026, 11, 22, 23, 10)).toMatch(/^Tuesday at (11:10|23:10)/);
+    expect(at(2026, 11, 20)).toMatch(/^Sunday at/);
+    expect(at(2026, 11, 19)).toBe('19 December');
+    expect(at(2025, 11, 26)).toBe('26 December 2025');
+  });
+
+  it('greets somebody who comes back with where they were', () => {
+    let ws = many(4);
+    const now = currentSet(ws).changedAt;
+    const pairs = changeOvers(currentSet(ws));
+    const said = () => backWords(ws, now).slice(1);
+    expect(backWords(ws, now)[0]).toMatch(/^Last changed today at/);
+    expect(said()).toEqual([]);
+    ws = notePair(ws, ...pairs[0], { verdict: 'works' });
+    expect(said()).toEqual(['1 of 3 transitions has an answer.']);
+    ws = notePair(ws, ...pairs[1], { verdict: 'no' });
+    expect(said()).toEqual(['2 of 3 transitions have an answer.']);
+    ws = notePair(ws, ...pairs[2], { verdict: 'no' });
+    expect(said()).toEqual(['Every transition has an answer, and 1 of 3 works.']);
+    ws = pairs.reduce((w, pair) => notePair(w, ...pair, { verdict: 'works' }), ws);
+    expect(said()).toEqual(['All 3 transitions work.']);
+  });
+
+  it('says what a file has done for a song, and what the other one still needs', () => {
+    const songs = { a: song({ id: 'a', title: 'Losing It', audio: { kind: 'file', id: 'f' } }), b: song({ id: 'b', title: 'Cola' }), c: song({ id: 'c', title: 'Opus', audio: { kind: 'file', id: 'g' } }) };
+    expect(fileNews(['a'], songs, { from: 'a', to: 'b' })).toEqual(['“Losing It” plays from your file now.', 'Add a file for “Cola” too to hear the full mix.']);
+    expect(fileNews(['a'], songs, { from: 'a', to: 'c' })).toEqual(['“Losing It” plays from your file now.']);
+    expect(fileNews(['a'], songs, null)).toEqual(['“Losing It” plays from your file now.']);
+    expect(fileNews(['a', 'c'], songs, null)).toEqual(['2 songs play from your own files now.']);
+  });
+
   it('says where the search is', () => {
     const p = { total: 12, ready: 12, check: 0, stuck: 0, busy: 0, secondsLeft: 0 };
     expect(statusLine(p)).toBe('12 songs, all ready.');
@@ -94,7 +156,7 @@ describe('the whole set, in words', () => {
     expect(statusLine({ ...p, ready: 10, stuck: 2 })).toBe('12 songs, 10 ready to play.');
     expect(statusLine({ ...p, ready: 0, busy: 12, secondsLeft: 40 })).toBe('12 songs. Finding them, about 40 seconds.');
     expect(statusLine({ ...p, ready: 5, busy: 7, secondsLeft: 25 })).toBe('12 songs. 7 still being found, about 30 seconds. You can listen already.');
-    expect(statusLine({ ...p, ready: 5, busy: 7 }, true)).toMatch(/slow down.*The 5 songs that are ready can be played\.$/);
+    expect(statusLine({ ...p, ready: 5, busy: 7, held: true })).toMatch(/slow down.*within a minute\. The 5 songs that are ready can be played\.$/);
     expect(statusLine({ ...p, total: 0, ready: 0 })).toBe('');
   });
 

@@ -4,6 +4,7 @@ import { bufferFromMono, decodeFile, monoMix } from './audio/engine';
 import { analyzeFeatures } from './lib/dsp/analyze';
 import { FEATURE_VERSION, type LibraryTrack } from './lib/library';
 import { DEMO_TRACKS } from './lib/synth';
+import { NoDecoder } from './lib/tags';
 import type { AnalysisOptions, FrameFeatures, TrackAnalysis, WaveformData } from './lib/types';
 import { MAX_TRACK_MINUTES, MIN_TRACK_SECONDS, type LibraryState } from './useLibrary';
 
@@ -100,8 +101,8 @@ export function useDeck(slot: 0 | 1, initial: string, fallbackDemo: string, libr
         let buffer: AudioBuffer;
         try {
           buffer = await decodeFile(file);
-        } catch {
-          throw new Error(`Could not read “${file.name}” as audio. Try an MP3, WAV, FLAC, M4A or OGG file.`);
+        } catch (error) {
+          throw new Error(error instanceof NoDecoder ? `“${file.name}” ${error.problem}.` : `Could not read “${file.name}” as audio. Try an MP3, WAV, FLAC, AIFF, M4A or OGG file.`);
         }
         if (buffer.duration > MAX_TRACK_MINUTES * 60) {
           throw new Error(`“${file.name}” is longer than ${MAX_TRACK_MINUTES} minutes. Load a single track rather than a full mix.`);

@@ -79,6 +79,10 @@ export interface Intake {
 }
 
 export const MAX_INTAKE = 200;
+/** Nobody writes a song down in more letters than this. A longer line is prose, or from a file that is no list. */
+const MAX_NAME = 300;
+/** The same for links. */
+const MAX_LINK = 2000;
 
 // ── Links ───────────────────────────────────────────────────────────────────
 
@@ -264,10 +268,15 @@ function readNumbers(text: string): { text: string; bpm?: number; key?: MusicalK
     rest = rest.replace(tempo[0], ' ');
   }
   // A bare code is only trusted at the end of the line, and only next to a tempo or a divider.
-  const code = /(^|.*?)([\s,;|/·–—-]+)(1[0-2]|[1-9])([AB])\s*$/.exec(rest);
-  if (code && (bpm !== undefined || /[|/·]/.test(code[2]))) {
-    setKey(`${code[3]}${code[4]}`);
-    rest = code[1];
+  const code = /(1[0-2]|[1-9])[AB]$/.exec(rest.trimEnd());
+  if (code) {
+    const before = rest.slice(0, code.index);
+    const name = before.replace(/[\s,;|/·–—-]+$/, '');
+    const divider = before.slice(name.length);
+    if (divider && (bpm !== undefined || /[|/·]/.test(divider))) {
+      setKey(code[0]);
+      rest = name;
+    }
   }
   let seconds: number | undefined;
   rest = rest.replace(/\s+[[(]?(\d{1,2}:\d{2})[\])]?\s*$/, (_whole, length: string) => {
@@ -305,6 +314,16 @@ function countsUp(lines: string[]): boolean {
   return marks.length >= 3 && marks.length >= filled * 0.7 && marks.every((m, i) => !i || m > marks[i - 1]);
 }
 
+/**
+ * A row copied from a program that lists songs can have twenty columns, and
+ * the name is in the first ones. Returns null for a line that is just long.
+ */
+function firstColumns(line: string): string | null {
+  if (line.length <= MAX_NAME) return line;
+  const end = line.lastIndexOf('\t', MAX_NAME);
+  return end > 0 ? line.slice(0, end) : null;
+}
+
 function readLine(raw: string, out: Intake): void {
   const line = raw.trim();
   if (!line) return;
@@ -313,10 +332,10 @@ function readLine(raw: string, out: Intake): void {
     // Words beside a link are usually its name; keep them as a hint.
     let words = line;
     for (const url of urls) words = words.replace(url, ' ');
-    const label = urls.length === 1 ? readNumbers(stripLead(words.replace(/[|:]\s*$/, ''))).text : '';
+    const label = urls.length === 1 && words.length <= MAX_NAME ? readNumbers(stripLead(words.replace(/[|:]\s*$/, ''))).text : '';
     const name = splitName(label);
     for (const url of urls) {
-      const link = parseLink(url.replace(/[),.;]+$/, ''));
+      const link = url.length <= MAX_LINK ? parseLink(url.replace(/[),.;]+$/, '')) : null;
       if (!link) {
         out.skipped.push({ raw: url, reason: whyNot(url) });
       } else if (link.kind === 'song') {
@@ -329,7 +348,12 @@ function readLine(raw: string, out: Intake): void {
     }
     return;
   }
-  const { text, bpm, key, seconds } = readNumbers(stripLead(line));
+  const row = firstColumns(line);
+  if (row === null) {
+    out.skipped.push({ raw: `${line.slice(0, 80)}…`, reason: 'Too long to be the name of a song' });
+    return;
+  }
+  const { text, bpm, key, seconds } = readNumbers(stripLead(row));
   // An unreleased track in a tracklist has no name to look up.
   if (/^\W*(id|unknown|\?+)\s*([-–—]\s*(id|unknown|\?+))?\W*$/i.test(text)) {
     out.skipped.push({ raw: line, reason: 'An unidentified track' });
@@ -585,6 +609,11 @@ function identity(song: IntakeSong): string {
   return `${song.artist}|${song.title}`.toLowerCase().replace(/[^\p{L}\p{N}|]+/gu, ' ');
 }
 
+const cut = (text: string): string => (text.length > MAX_NAME ? text.slice(0, MAX_NAME) : text);
+
+/** Whatever a file or a link claims a song is called, nothing after this has to deal with more than a line of it. */
+const inShort = (song: IntakeSong): IntakeSong => ({ ...song, title: cut(song.title), artist: cut(song.artist), text: cut(song.text), raw: cut(song.raw) });
+
 /** The same song pasted twice is one song. */
 function once(songs: IntakeSong[]): IntakeSong[] {
   const seen = new Set<string>();
@@ -596,23 +625,31 @@ function once(songs: IntakeSong[]): IntakeSong[] {
   });
 }
 
+/** The lines of a list. In a set copied from this page, what stands between two songs is about them, and what is still to get is in the set above it already. */
+function linesOf(text: string): string[] {
+  const lines = text.split(/\r?\n/);
+  const rest = lines.findIndex((line) => line.trim() === 'Still to get:');
+  const songs = rest >= 0 && lines.slice(0, rest).some((line) => line.trim()) ? lines.slice(0, rest) : lines.filter((_, i) => i !== rest);
+  return songs.filter((line) => !/^\s*↓/.test(line));
+}
+
 /** Turn pasted text or the contents of a text file into songs. */
 export function readIntake(text: string): Intake {
   const out: Intake = { songs: [], collections: [], skipped: [] };
   const clean = text.replace(/^\uFEFF/, '').replace(/\u00a0/g, ' ');
   if (/<DJ_PLAYLISTS/i.test(clean)) readRekordbox(clean, out);
   else if (/<NML\b/.test(clean)) readTraktor(clean, out);
-  else if (/^\s*#EXTM3U|^#EXTINF:/m.test(clean)) {
+  else if (/^\s*#EXTM3U/.test(clean) || /^#EXTINF:/m.test(clean)) {
     readM3u(clean, out);
     out.ordered = true;
   } else if (!tryTable(clean, out)) {
-    const lines = clean.split(/\r?\n/);
+    const lines = linesOf(clean);
     for (const line of lines) readLine(line, out);
     if (countsUp(lines)) out.ordered = true;
   }
 
-  out.songs = once(out.songs);
-  if (out.playlists) out.playlists = out.playlists.map((p) => ({ ...p, songs: once(p.songs).slice(0, MAX_INTAKE) }));
+  out.songs = once(out.songs.map(inShort));
+  if (out.playlists) out.playlists = out.playlists.map((p) => ({ ...p, songs: once(p.songs.map(inShort)).slice(0, MAX_INTAKE) }));
   if (out.songs.length > MAX_INTAKE) {
     const extra = out.songs.length - MAX_INTAKE;
     out.songs = out.songs.slice(0, MAX_INTAKE);
@@ -653,7 +690,7 @@ export function readCopiedPage(html: string): Intake | null {
   }
   const named = once(songs.filter((s) => !/^https?:/i.test(s.title)));
   // Prose with a link or two in it is better read as text.
-  return named.length >= 2 ? { songs: named.slice(0, MAX_INTAKE), collections: [], skipped: [] } : null;
+  return named.length >= 2 ? { songs: named.slice(0, MAX_INTAKE).map(inShort), collections: [], skipped: [] } : null;
 }
 
 /** Decode a text file. DJ programs on Windows still write UTF-16, and old playlist files predate Unicode. */

@@ -1,6 +1,6 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { describe, expect, it } from 'vitest';
-import { FEATURE_VERSION, MemoryLibrary, fileId, linkId, looksLikeAudio, nameFromFile, openLibrary, summarise, type LibraryStore, type LibraryTrack } from '../src/lib/library';
+import { FEATURE_VERSION, MemoryLibrary, fileId, linkId, looksLikeAudio, measureTrack, nameFromFile, openLibrary, summarise, trackName, type LibraryStore, type LibraryTrack } from '../src/lib/library';
 import { analyzeFeatures } from '../src/lib/dsp/analyze';
 import { catalogFromLibrary, recommend } from '../src/lib/recommend';
 import { demoFeatures } from './helpers';
@@ -40,6 +40,33 @@ describe('library helpers', () => {
     expect(nameFromFile('Dua_Lipa_-_Levitating.flac')).toEqual({ artist: 'Dua Lipa', title: 'Levitating' });
     expect(nameFromFile('untitled mix.wav')).toEqual({ artist: '', title: 'untitled mix' });
     expect(nameFromFile('12. Intro.m4a')).toEqual({ artist: '', title: 'Intro' });
+  });
+
+  it('leaves out of a name what iTunes and DJ programs put in front of it', () => {
+    for (const name of ['1-04 Glue.m4a', '04 - Glue.mp3', '4A - Glue.mp3', '4A - 130 - Glue.mp3']) expect(nameFromFile(name)).toEqual({ artist: '', title: 'Glue' });
+    expect(nameFromFile('2-11 Bicep - Glue.m4a')).toEqual({ artist: 'Bicep', title: 'Glue' });
+    expect(nameFromFile('24-7 Love.mp3')).toEqual({ artist: '', title: '24-7 Love' });
+  });
+
+  it('does not take a version for a song', () => {
+    expect(nameFromFile('Losing It - Extended Mix.mp3')).toEqual({ artist: '', title: 'Losing It (Extended Mix)' });
+    expect(nameFromFile('FISHER - Losing It - Extended Mix.mp3')).toEqual({ artist: 'FISHER', title: 'Losing It (Extended Mix)' });
+  });
+
+  it('calls a track what its file says about itself, and otherwise what the file is called', () => {
+    const shop = '15235483_Losing_It_(Original_Mix).mp3';
+    expect(trackName(shop, { title: 'Losing It (Original Mix)', artist: 'FISHER (OZ)' })).toEqual({ artist: 'FISHER (OZ)', title: 'Losing It (Original Mix)' });
+    expect(trackName(shop, { artist: 'FISHER' })).toEqual({ artist: 'FISHER', title: 'Losing It (Original Mix)' });
+    expect(trackName('FISHER - Losing It.mp3', { title: 'Losing It (Extended Mix)' })).toEqual({ artist: 'FISHER', title: 'Losing It (Extended Mix)' });
+    expect(trackName('FISHER - Losing It.mp3', {})).toEqual({ artist: 'FISHER', title: 'Losing It' });
+  });
+
+  it('takes the artist out of a title that has both', () => {
+    for (const title of ['FISHER - Losing It', 'FISHER - Losing It.mp3']) {
+      expect(trackName('audio.mp3', { title, artist: 'Fisher' })).toEqual({ artist: 'Fisher', title: 'Losing It' });
+      expect(trackName('audio.mp3', { title })).toEqual({ artist: 'FISHER', title: 'Losing It' });
+    }
+    expect(trackName('audio.mp3', { title: 'Glue - Remastered', artist: 'Bicep' })).toEqual({ artist: 'Bicep', title: 'Glue - Remastered' });
   });
 
   it('tells audio files from the rest of a folder', () => {
@@ -161,6 +188,45 @@ describe('library storage', () => {
     expect(normal.options).toEqual({});
     expect(half.options).toEqual({ tempoMultiplier: 0.5, downbeatShift: 1 });
     expect(half.bpm).toBeCloseTo(normal.bpm / 2, 0);
+  });
+});
+
+describe('the tempo and key that a file gives', () => {
+  const features = demoFeatures('slow-lantern'); // 92 beats a minute
+  const bpm = (tag?: number, corrected = {}) => Math.round(measureTrack(features, { bpm: tag }, corrected).bpm);
+
+  it('settle whether to count at half or double the speed', () => {
+    expect([bpm(), bpm(92), bpm(184), bpm(183.2), bpm(46)]).toEqual([92, 92, 184, 184, 46]);
+    // Neither the tempo that is heard, nor half or double of it.
+    expect([bpm(138), bpm(61), bpm(100)]).toEqual([92, 92, 92]);
+  });
+
+  it('do not undo what a person has put right', () => {
+    const { options } = summarise(measureTrack(features, { bpm: 184 }), { bpm: 184 });
+    expect(options).toEqual({ bpmHint: 184, tempoMultiplier: 2 });
+    expect(bpm(184, options)).toBe(184);
+    // On a deck the person has gone back to counting it as it was heard.
+    const back = summarise(analyzeFeatures(features, { ...options, tempoMultiplier: 1 }), { bpm: 184 });
+    expect([back.bpm, bpm(184, back.options)]).toEqual([92, 92]);
+  });
+
+  it('go before the key that is heard here', () => {
+    const analysis = measureTrack(features, {});
+    const heard = { pc: analysis.key.pc, mode: analysis.key.mode };
+    const said = { pc: (heard.pc + 1) % 12, mode: 'minor' as const };
+    expect(summarise(analysis).key).toEqual(heard);
+    expect(summarise(analysis, { bpm: 92 }).key).toEqual(heard);
+    expect(summarise(analysis, { key: said }).key).toEqual(said);
+  });
+
+  it('are kept with the track, and are missing from one that an earlier version saved', async () => {
+    const factory = new IDBFactory();
+    const first = await openLibrary(factory);
+    await first.put(track('tagged', { addedAt: 2, tags: { bpm: 92, key: { pc: 1, mode: 'minor' } } }));
+    await first.put(track('earlier', { addedAt: 1 }));
+    const [tagged, earlier] = await (await openLibrary(factory)).list();
+    expect(tagged.tags).toEqual({ bpm: 92, key: { pc: 1, mode: 'minor' } });
+    expect(earlier).toEqual(track('earlier', { addedAt: 1 }));
   });
 });
 

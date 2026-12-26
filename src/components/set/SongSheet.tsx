@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { camelotLabel, shortKeyName, wheelSlots } from '../../lib/camelot';
 import { formatBpm, formatTime } from '../../lib/format';
 import { SERVICE_NAME } from '../../lib/intake';
+import { KEY_SURE } from '../../lib/pair';
 import type { FoundSong } from '../../lib/sources/apple';
-import { useDesk, useFinder, usePlayerState, useSessionNews, useWorkspace } from '../../set/hooks';
-import { currentSet, patchSong, pin, removeSong } from '../../set/model';
+import { useDesk, useFinder, usePlayerState, useRunState, useSessionNews, useWorkspace } from '../../set/hooks';
+import { currentSet, patchSong, pin, splitPair, type SetSong } from '../../set/model';
 import { doubtWords, problemWords, songName, songTag } from '../../set/words';
 import { Icon } from './icons';
 import { Credits } from './PlayerBar';
@@ -18,18 +19,29 @@ const KEYS = wheelSlots()
   .map(({ code, key }) => ({ value: camelotLabel(key), key, sort: code.n * 2 + (code.letter === 'B' ? 1 : 0) }))
   .sort((x, y) => x.sort - y.sort);
 
-export function SongSheet({ id }: { id: string }) {
+/** Problems that another recording, or another name, does away with. */
+const FINDABLE = new Set<SetSong['problem']>(['no-name', 'bad-link', 'not-found', 'no-clip']);
+
+/** The wide button of the player, for after something was changed here. */
+const toPlayer = () => requestAnimationFrame(() => document.getElementById('play')?.focus({ preventScroll: true }));
+
+export function SongSheet({ id, versions = false }: { id: string; versions?: boolean }) {
   const { session, run } = useDesk();
-  const { open, close, bringFiles } = useUi();
+  const { open, close } = useUi();
   const ws = useWorkspace();
   const finder = useFinder();
-  const news = useSessionNews();
+  const state = useRunState();
   usePlayerState();
-  const filesRef = useRef<HTMLInputElement>(null);
+  const [newsBefore] = useState(state.news);
   const song = ws.songs[id];
-  const set = currentSet(ws);
-  const ids = [...set.order, ...set.crate];
-  const here = ids.includes(id);
+  const { order, crate } = currentSet(ws);
+  const here = order.includes(id) || crate.includes(id);
+
+  const leave = () => {
+    close();
+    // Whatever was changed is waiting on the player to be heard.
+    if (run.get().news !== newsBefore) toPlayer();
+  };
 
   // A song that was removed, or turned out to be one that was there already, has no page any more.
   useEffect(() => {
@@ -45,127 +57,91 @@ export function SongSheet({ id }: { id: string }) {
   );
   if (!song || !here) return null;
 
-  const index = set.order.indexOf(id);
-  const phase = finder.phase(id);
-  const tag = songTag(song, phase, news.isReading(id));
-  const alone = session.player.isOnSong(id);
-  const askedText = song.asked.text || song.asked.link?.url || '';
-  const stuck = phase === 'stuck';
-  const next = ids.find((x) => x !== id && ws.songs[x].check);
-  const left = ids.filter((x) => x !== id && ws.songs[x].check).length;
-  const settle = () => {
+  const stuck = finder.phase(id) === 'stuck';
+  const lost = stuck && FINDABLE.has(song.problem);
+  const asking = !!song.check || lost;
+  const others = finder.toCheck().filter((x) => x !== id);
+  const next = others.find((x) => [...order, ...crate].indexOf(x) > [...order, ...crate].indexOf(id)) ?? others[0];
+  const goOn = () => {
     session.player.stop();
-    if (next) open({ kind: 'song', id: next });
-    else close();
+    if (asking && next) open({ kind: 'song', id: next });
+    else leave();
   };
+  const all = <About id={id} asking={asking} versions={versions} onLeave={leave} />;
 
   return (
-    <Sheet
-      title={songName(song)}
-      onClose={close}
-      foot={
+    <Sheet title={song.check ? 'Is this the right song?' : lost ? 'Find this song' : songName(song)} note={asking && others.length ? `${others.length} more to check` : undefined} onClose={leave}>
+      {asking ? (
         <>
-          <button type="button" className="button" onClick={close}>
-            Done
-          </button>
-          {next && song.check !== true && (
-            <button type="button" className="button" onClick={() => open({ kind: 'song', id: next })}>
-              Next to check ({left})
-            </button>
-          )}
+          <Question key={id} id={id} lost={lost} others={others} onSettled={goOn} onSkip={next ? () => open({ kind: 'song', id: next }) : undefined} />
+          <details>
+            <summary>
+              <Icon name="open" size={14} /> More about this song
+            </summary>
+            <div className="sheet-body-inner">{all}</div>
+          </details>
         </>
-      }
-    >
-      <div className="sheet-song">
-        <Cover song={song} />
-        <p>
-          {song.artist && <strong>{song.artist}</strong>}
-          <span>
-            {[index >= 0 ? `Song ${index + 1} of ${set.order.length}` : 'Set aside', song.album, song.seconds && formatTime(song.seconds), song.audio?.kind === 'apple' ? '30-second clip' : tag.text].filter(Boolean).join(' · ')}
-          </span>
-          <Numbers song={song} />
-        </p>
-      </div>
-      {!stuck && (
-        <button type="button" className="button sheet-wide" onClick={() => (alone ? session.player.stop() : void session.player.playSong(id))}>
-          <Icon name={alone ? 'stop' : 'play'} size={14} /> {alone ? 'Stop' : 'Hear this song on its own'}
-        </button>
+      ) : (
+        all
       )}
-
-      {stuck && (
-        <div className="sheet-trouble">
-          <p>{problemWords(song)}</p>
-          {(song.problem === 'offline' || song.problem === 'busy' || song.audio) && (
-            <button type="button" className="button" onClick={() => finder.retry(id)}>
-              Try again
-            </button>
-          )}
-        </div>
-      )}
-      {askedText && askedText.toLowerCase() !== `${song.artist} ${song.title}`.toLowerCase().trim() && (
-        <p className="fine">
-          You pasted: {song.asked.text || SERVICE_NAME[song.asked.link!.service]}
-          {song.asked.link && (
-            <>
-              {' '}
-              <a href={song.asked.link.url} target="_blank" rel="noreferrer">
-                Open that link
-              </a>
-            </>
-          )}
-        </p>
-      )}
-
-      {(song.audio?.kind !== 'file' || stuck) && song.audio?.kind !== 'demo' && <Versions key={id} id={id} onSettled={settle} />}
-
-      <div className="sheet-actions">
-        <button type="button" className="button" onClick={() => filesRef.current?.click()}>
-          {song.audio?.kind === 'file' ? 'Use another file' : 'Use my own file'}
-        </button>
-        <input
-          ref={filesRef}
-          type="file"
-          accept="audio/*,.mp3,.wav,.flac,.m4a,.aac,.ogg,.opus,.aiff,.aif"
-          hidden
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            e.target.value = '';
-            if (file) bringFiles([file], id);
-          }}
-        />
-        {index >= 0 && index < set.order.length - 1 && (
-          <button
-            type="button"
-            className="button"
-            onClick={() => {
-              close();
-              run.look(id, set.order[index + 1]);
-              open({ kind: 'follow' });
-            }}
-          >
-            What could follow it?
-          </button>
-        )}
-      </div>
-
-      <Place id={id} index={index} />
-      {song.audio && !stuck && <Corrections id={id} />}
-      <WholeSong key={`whole ${id}`} id={id} />
-      <Credits songs={[song]} />
     </Sheet>
   );
 }
 
-/** Other recordings to choose from, and a search for when none of them is right. */
-function Versions({ id, onSettled }: { id: string; onSettled: () => void }) {
+// ── Which recording ─────────────────────────────────────────────────────────
+
+/** Use another recording from now on. The player says what that has changed and is ready to play it. */
+function useChoose(id: string): (recording: FoundSong) => void {
   const { session, run } = useDesk();
   const finder = useFinder();
+  return (recording) => {
+    const answers = () => Object.entries(session.store.get().pairs).filter(([key, note]) => note.verdict && splitPair(key).includes(id)).length;
+    const had = answers();
+    finder.choose(id, recording, `Changed the recording of “${songName(session.store.get().songs[id])}”`);
+    const cleared = had - answers();
+    const lines = [`Now “${recording.title}” by ${recording.artist}.`];
+    if (cleared) lines.push(cleared === 1 ? '1 answer about the old recording was cleared.' : `${cleared} answers about the old recording were cleared.`);
+    run.tellOf(id, { kind: 'recording', song: id, lines });
+  };
+}
+
+/** One recording to listen to and to decide about. */
+function Recording({ playing, title, more, onPlay, use }: { playing: boolean; title: string; more: string; onPlay: (() => void) | null; use: { words: string; name: string; go: () => void } }) {
+  return (
+    <li>
+      {onPlay ? (
+        <button type="button" className="join-play" aria-label={playing ? `Stop ${title}` : `Hear ${title}, ${more}`} aria-pressed={playing} onClick={onPlay}>
+          <Icon name={playing ? 'stop' : 'play'} size={14} />
+        </button>
+      ) : (
+        <span />
+      )}
+      <span className="song-name">
+        <strong>{title}</strong>
+        <span>{more}</span>
+      </span>
+      {onPlay ? (
+        <button type="button" className="button" onClick={use.go} aria-label={`${use.words}: ${use.name}`}>
+          {use.words}
+        </button>
+      ) : (
+        <span className="fine">No clip</span>
+      )}
+    </li>
+  );
+}
+
+/** Other recordings to choose from, and a search for when none of them is right. `searching`: look for some at once. */
+function Versions({ id, heading, searching, onChosen }: { id: string; heading?: string; searching: boolean; onChosen: () => void }) {
+  const { session } = useDesk();
+  const finder = useFinder();
   const ws = useWorkspace();
+  const choose = useChoose(id);
+  usePlayerState();
   const song = ws.songs[id];
   const [words, setWords] = useState([song.asked.artist, song.asked.title || song.title].filter(Boolean).join(' ') || (song.asked.link ? '' : song.asked.text));
   const [results, setResults] = useState<FoundSong[] | null>(null);
   const [state, setState] = useState<'idle' | 'searching' | 'failed'>('idle');
-  const [open, setOpen] = useState(!!song.check || finder.phase(id) === 'stuck');
   const current = song.audio?.kind === 'apple' ? song.audio.id : null;
   const list = (results ?? finder.others(id)).filter((s) => s.id !== current);
 
@@ -181,113 +157,342 @@ function Versions({ id, onSettled }: { id: string; onSettled: () => void }) {
       .catch(() => setState('failed'));
   };
 
-  // After a reload the other recordings are not known any more, so they are looked for when this is opened.
+  // After a reload the other recordings are not known any more, so they are looked for when they are wanted.
   useEffect(() => {
-    if (open && !finder.others(id).length && results === null && state === 'idle') search();
+    if (searching && !finder.others(id).length && results === null && state === 'idle') search();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [searching]);
 
-  const choose = (recording: FoundSong) => {
-    const before = songName(song);
-    finder.choose(id, recording, `Changed the recording of “${before}”`);
-    run.say(`${before} is now ${recording.title} by ${recording.artist}.`);
-    if (song.check) onSettled();
-  };
-
+  const playing = list.find((s) => session.player.isOnSong(s.id));
   return (
-    <section className={`versions ${song.check ? 'versions-ask' : ''}`}>
-      {song.check && (
+    <div className="versions">
+      {heading && list.length > 0 && <h3>{heading}</h3>}
+      {list.length > 0 && (
+        <ul className="versions-list" role="list">
+          {list.slice(0, 12).map((s) => (
+            <Recording
+              key={s.id}
+              title={s.title}
+              more={[s.artist, s.album, s.seconds && formatTime(s.seconds)].filter(Boolean).join(' · ')}
+              playing={s === playing}
+              onPlay={s.playable && s.preview ? () => (s === playing ? session.player.stop() : void session.player.playRecording(s)) : null}
+              use={{
+                words: 'Use this one',
+                name: [`${s.title} by ${s.artist}`, s.seconds && formatTime(s.seconds)].filter(Boolean).join(', '),
+                go: () => {
+                  choose(s);
+                  onChosen();
+                },
+              }}
+            />
+          ))}
+        </ul>
+      )}
+      {results !== null && !list.length && state === 'idle' && <p>Nothing found. Try fewer words, or use your own file.</p>}
+      {state === 'failed' && <p role="alert">Apple’s song search cannot be reached right now. Try again in a moment.</p>}
+      <form
+        className="versions-search"
+        onSubmit={(e) => {
+          e.preventDefault();
+          search();
+        }}
+      >
+        <input type="search" value={words} aria-label="Artist and title" placeholder="Artist and title" autoComplete="off" onChange={(e) => setWords(e.target.value)} />
+        <button type="submit" className="button" disabled={state === 'searching' || !words.trim()}>
+          {state === 'searching' ? 'Looking…' : 'Search'}
+        </button>
+      </form>
+      {playing && <Credits songs={[{ ...song, id: playing.id, title: playing.title, page: playing.page, audio: { kind: 'apple', id: playing.id, country: playing.country } }]} />}
+    </div>
+  );
+}
+
+/** What was pasted, when that is not simply the name of the song. */
+function Pasted({ song }: { song: SetSong }) {
+  const { text, link } = song.asked;
+  if (!text && !link) return null;
+  if (!link && text.toLowerCase() === `${song.artist} ${song.title}`.toLowerCase().trim()) return null;
+  const words = text && !/^https?:/i.test(text) ? text : '';
+  return (
+    <p className="fine">
+      You pasted: {words}
+      {link && (
         <>
-          <h3>Is this the right song?</h3>
-          <p>{doubtWords(song)}</p>
+          {words ? ' (' : ''}
+          <a href={link.url} target="_blank" rel="noreferrer">
+            a {SERVICE_NAME[link.service]} link
+          </a>
+          {words ? ')' : ''}
+        </>
+      )}
+    </p>
+  );
+}
+
+function OwnFile({ id, words }: { id: string; words: string }) {
+  const { bringFiles } = useUi();
+  const ref = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <button type="button" className="button" onClick={() => ref.current?.click()}>
+        {words}
+      </button>
+      <input
+        ref={ref}
+        type="file"
+        accept="audio/*,.mp3,.wav,.flac,.m4a,.aac,.ogg,.opus,.aiff,.aif"
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) bringFiles([file], id);
+        }}
+      />
+    </>
+  );
+}
+
+/** The page is not sure of this song, or has found nothing. One question, with everything that can answer it. */
+function Question({ id, lost, others, onSettled, onSkip }: { id: string; lost: boolean; others: string[]; onSettled: () => void; onSkip?: () => void }) {
+  const { session, run } = useDesk();
+  const ws = useWorkspace();
+  const news = useSessionNews();
+  const song = ws.songs[id];
+  const { order } = currentSet(ws);
+  const unsure = [id, ...others].filter((x) => ws.songs[x]?.check);
+  const alone = session.player.isOnSong(id);
+  return (
+    <section className="question">
+      <div>
+        <Pasted song={song} />
+        <p>{lost ? problemWords(song) : doubtWords(song)}</p>
+        {news.isReading(id) && <p>Reading your file…</p>}
+      </div>
+      {song.check && song.audio && (
+        <ul className="versions-list" role="list">
+          <Recording
+            title={songName(song)}
+            more={[song.artist, song.album, song.seconds && formatTime(song.seconds)].filter(Boolean).join(' · ')}
+            playing={alone}
+            onPlay={() => (alone ? session.player.stop() : void session.player.playSong(id))}
+            use={{
+              words: 'Yes, this one',
+              name: `${songName(song)} by ${song.artist}`,
+              go: () => {
+                session.store.act(`“${songName(song)}” is right`, (w) => patchSong(w, id, { check: undefined }));
+                run.say(`${songName(song)} is right.`);
+                onSettled();
+              },
+            }}
+          />
+        </ul>
+      )}
+      <Versions id={id} heading={lost ? 'Songs that were found' : 'Other songs that were found'} searching onChosen={onSettled} />
+      <div className="sheet-actions">
+        <OwnFile id={id} words="Use my own file" />
+        {order.includes(id) && (
           <button
             type="button"
-            className="button button-primary"
+            className="button"
             onClick={() => {
-              session.store.act(`“${songName(song)}” is right`, (w) => patchSong(w, id, { check: undefined }));
+              run.aside(id);
               onSettled();
             }}
           >
-            <Icon name="check" size={14} /> Yes, it is
+            Set aside
           </button>
-        </>
-      )}
-      <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
-        <summary>
-          <Icon name="open" size={14} /> {song.check ? 'No, show me others' : finder.phase(id) === 'stuck' ? 'Find it under another name' : 'Wrong song? Pick another version'}
-        </summary>
-        <form
-          className="versions-search"
-          onSubmit={(e) => {
-            e.preventDefault();
-            search();
-          }}
-        >
-          <input type="search" value={words} aria-label="Artist and title" placeholder="Artist and title" onChange={(e) => setWords(e.target.value)} />
-          <button type="submit" className="button" disabled={state === 'searching' || !words.trim()}>
-            {state === 'searching' ? 'Looking…' : 'Search'}
+        )}
+        {onSkip && (
+          <button type="button" className="button" aria-label="Skip to the next song to check" onClick={onSkip}>
+            Skip
           </button>
-        </form>
-        {state === 'failed' && <p role="alert">Apple’s song search cannot be reached right now. Try again in a moment.</p>}
-        <ul className="versions-list">
-          {list.slice(0, 12).map((s) => {
-            const on = session.player.isOnSong(s.id);
-            return (
-              <li key={s.id}>
-                <button type="button" className="join-play" disabled={!s.preview} aria-label={on ? `Stop ${s.title}` : `Hear ${s.title} by ${s.artist}`} onClick={() => (on ? session.player.stop() : void session.player.playRecording(s))}>
-                  <Icon name={on ? 'stop' : 'play'} size={14} />
-                </button>
-                <span className="song-name">
-                  <strong>{s.title}</strong>
-                  <span>{[s.artist, s.album, s.seconds && formatTime(s.seconds)].filter(Boolean).join(' · ')}</span>
-                </span>
-                <button type="button" className="button" onClick={() => choose(s)} disabled={!s.playable} aria-label={`Use ${s.title} by ${s.artist}`}>
-                  {s.playable ? 'Use this' : 'No clip'}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-        {results !== null && !list.length && state === 'idle' && <p>Nothing found. Try fewer words, or use your own file.</p>}
-      </details>
+        )}
+        {unsure.length > 1 && (
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              const n = unsure.length;
+              session.store.act(`All ${n} are right`, (w) => unsure.reduce((all, x) => patchSong(all, x, { check: undefined }), w));
+              run.say(`All ${n} are right.`);
+              onSettled();
+            }}
+          >
+            All {unsure.length} are right
+          </button>
+        )}
+      </div>
+      <Credits songs={[song]} />
     </section>
   );
 }
 
-function Place({ id, index }: { id: string; index: number }) {
+// ── The rest ────────────────────────────────────────────────────────────────
+
+function About({ id, asking, versions, onLeave }: { id: string; asking: boolean; versions: boolean; onLeave: () => void }) {
+  const { session, run } = useDesk();
+  const { follow } = useUi();
+  const ws = useWorkspace();
+  const finder = useFinder();
+  const news = useSessionNews();
+  const [picking, setPicking] = useState(versions);
+  const song = ws.songs[id];
+  const { order, crate } = currentSet(ws);
+  const index = order.indexOf(id);
+  const phase = finder.phase(id);
+  const stuck = phase === 'stuck';
+  const tag = songTag(song, phase, news.isReading(id));
+  const alone = session.player.isOnSong(id);
+
+  return (
+    <>
+      {!asking && (
+        <div className="sheet-song">
+          <Cover song={song} />
+          <p>
+            {song.artist && <strong>{song.artist}</strong>}
+            <span>
+              {[index >= 0 ? `Song ${index + 1} of ${order.length}` : 'Set aside', song.album, song.seconds && formatTime(song.seconds), song.audio?.kind === 'apple' && !stuck ? '30-second clip' : tag.text].filter(Boolean).join(' · ')}
+            </span>
+            <Numbers song={song} />
+          </p>
+        </div>
+      )}
+      {stuck && !asking && (
+        <div className="sheet-trouble">
+          <p>{problemWords(song)}</p>
+          <button type="button" className="button" onClick={() => finder.retry(id)}>
+            Try again
+          </button>
+        </div>
+      )}
+      {!stuck && !asking && (
+        <button type="button" className="button" aria-pressed={alone} onClick={() => (alone ? session.player.stop() : void session.player.playSong(id))}>
+          <Icon name={alone ? 'stop' : 'play'} size={14} /> {alone ? 'Stop' : 'Hear this song on its own'}
+        </button>
+      )}
+      {!asking && <Pasted song={song} />}
+      {!asking && song.audio?.kind === 'apple' && (
+        <details open={picking} onToggle={(e) => setPicking(e.currentTarget.open)}>
+          <summary>
+            <Icon name="open" size={14} /> Wrong song? Pick another version
+          </summary>
+          <Versions key={id} id={id} searching={picking} onChosen={onLeave} />
+        </details>
+      )}
+      {!asking && song.audio?.kind !== 'demo' && (
+        <div className="sheet-actions">
+          <OwnFile id={id} words={song.audio?.kind === 'file' ? 'Use another file' : 'Use my own file'} />
+          {song.audio?.kind === 'file' && song.clip && (
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                finder.detach(id, `Went back to the clip of “${songName(song)}”`);
+                run.tellOf(id, { kind: 'recording', song: id, lines: [`“${songName(song)}” plays from its clip again.`] });
+              }}
+            >
+              Go back to the clip
+            </button>
+          )}
+          {index >= 0 && order.length + crate.length > 1 && (
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                onLeave();
+                run.explore(id);
+                follow(true);
+              }}
+            >
+              What could follow it?
+            </button>
+          )}
+        </div>
+      )}
+      <Place id={id} index={index} onLeave={onLeave} />
+      {song.audio && !stuck && <Corrections id={id} />}
+      <WholeSong key={`whole ${id}`} id={id} />
+      <div>
+        <button
+          type="button"
+          className="button"
+          onClick={() => {
+            run.remove(id);
+            onLeave();
+          }}
+        >
+          Remove from this set
+        </button>
+      </div>
+      {!asking && <Credits songs={[song]} />}
+    </>
+  );
+}
+
+function Place({ id, index, onLeave }: { id: string; index: number; onLeave: () => void }) {
   const { run, session } = useDesk();
-  const { close } = useUi();
   const ws = useWorkspace();
   const set = currentSet(ws);
   const total = set.order.length;
-  const inOrder = index >= 0;
+  const [wanted, setWanted] = useState(index);
+  useEffect(() => setWanted(index), [index]);
+  /** The songs as they stand once this one is taken out: place i is after the i-th of them. */
+  const rest = set.order.filter((x) => x !== id);
+
   return (
     <section className="place">
       <h3>Its place</h3>
-      <div className="sheet-actions">
-        {inOrder ? (
-          <>
-            <button type="button" className="button" disabled={index === 0} onClick={() => run.move(id, index - 1)}>
+      {index < 0 ? (
+        <div className="sheet-actions">
+          <button type="button" className="button" onClick={() => run.move(id, total)}>
+            Put back at the end
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="sheet-actions">
+            <button type="button" className="button" disabled={index === 0} onClick={() => run.move(id, index - 1)} aria-label={index > 0 ? `Up, to number ${index}` : 'Up'}>
               <Icon name="up" size={14} /> Up
             </button>
-            <button type="button" className="button" disabled={index === total - 1} onClick={() => run.move(id, index + 1)}>
+            <button type="button" className="button" disabled={index === total - 1} onClick={() => run.move(id, index + 1)} aria-label={index < total - 1 ? `Down, to number ${index + 2}` : 'Down'}>
               <Icon name="down" size={14} /> Down
             </button>
-            <label className="field place-number">
-              <span>Number</span>
-              <select value={index} onChange={(e) => run.move(id, Number(e.target.value))}>
-                {set.order.map((_, i) => (
-                  <option key={i} value={i}>
-                    {i + 1}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button type="button" className="button" aria-pressed={set.opener === id} onClick={() => session.store.act(set.opener === id ? 'Let go of the opener' : 'Chose the opener', (w) => pin(w, id, 'opener', set.opener !== id))}>
+            <button type="button" className="button" aria-pressed={set.opener === id} onClick={() => session.store.act(set.opener === id ? 'Let go of the first song' : 'Chose the first song', (w) => pin(w, id, 'opener', set.opener !== id))}>
               Always first
             </button>
-            <button type="button" className="button" aria-pressed={set.closer === id} onClick={() => session.store.act(set.closer === id ? 'Let go of the closer' : 'Chose the closer', (w) => pin(w, id, 'closer', set.closer !== id))}>
+            <button type="button" className="button" aria-pressed={set.closer === id} onClick={() => session.store.act(set.closer === id ? 'Let go of the last song' : 'Chose the last song', (w) => pin(w, id, 'closer', set.closer !== id))}>
               Always last
+            </button>
+          </div>
+          {total > 2 && (
+            <div className="sheet-actions">
+              <label className="field place-number">
+                <span>Place</span>
+                <select value={wanted} onChange={(e) => setWanted(Number(e.target.value))}>
+                  {set.order.map((_, i) => (
+                    <option key={i} value={i}>
+                      {i + 1}
+                      {i === 0 ? ', at the start' : `, after “${songName(ws.songs[rest[i - 1]])}”`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button type="button" className="button" disabled={wanted === index} onClick={() => run.move(id, wanted)}>
+                Move it there
+              </button>
+            </div>
+          )}
+          <div className="sheet-actions">
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                run.aside(id);
+                onLeave();
+              }}
+            >
+              Set aside
             </button>
             {index > 0 && index < total - 1 && (
               <button
@@ -295,39 +500,15 @@ function Place({ id, index }: { id: string; index: number }) {
                 className="button"
                 onClick={() => {
                   run.endAt(id);
-                  close();
+                  onLeave();
                 }}
               >
                 End the set here
               </button>
             )}
-            <button
-              type="button"
-              className="button"
-              onClick={() => {
-                run.aside(id);
-                close();
-              }}
-            >
-              Set aside
-            </button>
-          </>
-        ) : (
-          <button type="button" className="button" onClick={() => run.move(id, total)}>
-            Put back at the end
-          </button>
-        )}
-        <button
-          type="button"
-          className="button"
-          onClick={() => {
-            session.store.act(`Removed “${songName(ws.songs[id])}”`, (w) => removeSong(w, id));
-            close();
-          }}
-        >
-          Remove
-        </button>
-      </div>
+          </div>
+        </>
+      )}
     </section>
   );
 }
@@ -340,7 +521,7 @@ function Corrections({ id }: { id: string }) {
   const fix = song.fix ?? {};
   if (!finder.ready(id) || song.bpm === undefined || !song.key) return null;
   const count = fix.count ?? 1;
-  const doubt = song.audio?.kind === 'apple' && (song.keyTrust ?? 1) < 0.5;
+  const doubt = (song.keyTrust ?? 1) < KEY_SURE;
   return (
     <section className="corrections">
       <h3>Put the numbers right</h3>

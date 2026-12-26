@@ -65,6 +65,17 @@ export class Pace {
     return this.queue.length;
   }
 
+  /** How many requests could go right now. */
+  get free(): number {
+    const t = this.now();
+    return t < this.pausedUntil ? 0 : Math.floor(Math.min(this.options.burst, this.tokens + (t - this.last) / this.options.interval));
+  }
+
+  /** Milliseconds until a pause is over, 0 when there is none. */
+  get pausedFor(): number {
+    return Math.max(0, this.pausedUntil - this.now());
+  }
+
   private run(): void {
     if (this.timer) return;
     const t = this.now();

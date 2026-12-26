@@ -49,12 +49,19 @@ const OTHERS_KEPT = 8;
 type NameLookup = (link: { provider: LinkProvider; url: string }) => Promise<LinkInfo & { raw?: string; by?: string }>;
 
 export interface ResolverOptions {
-  apple: Pick<AppleSource, 'search' | 'byIds'> & Partial<Pick<AppleSource, 'songsBy' | 'artists' | 'answering'>>;
+  apple: Pick<AppleSource, 'search' | 'byIds'> & Partial<Pick<AppleSource, 'songsBy' | 'artists' | 'answering' | 'wasAnswering'>>;
   country: string;
   nameOf?: NameLookup;
   /** The best-known artist for a title, when only the title is known. */
   likelyArtist?: (title: string) => string | null;
   sleep?: (ms: number) => Promise<void>;
+}
+
+/** Remember an answer for whoever asks the same, unless there turns out to be nothing in it. */
+function keep(answers: Map<string, Promise<FoundSong[]>>, key: string, answer: Promise<FoundSong[]>): void {
+  answers.set(key, answer);
+  const forget = () => void answers.delete(key);
+  answer.then((songs) => songs.length || forget(), forget);
 }
 
 /** Runs at most `limit` jobs at a time. */
@@ -121,9 +128,11 @@ export function readings(info: { title: string; artist: string; raw?: string; by
 export class Resolver {
   private named: NameLookup;
   private nameGate = gate(5);
+  /** Answers with something in them. An empty one may mean anything, so it is never kept. */
   private searches = new Map<string, Promise<FoundSong[]>>();
   private artistSongs = new Map<string, Promise<FoundSong[]>>();
-  private idBatch: { ids: Map<string, Set<string>>; answer: Promise<Map<string, FoundSong>> } | null = null;
+  private made = 0;
+  private idBatch: { ids: Map<string, Set<string>>; answers: Promise<Map<string, Promise<Map<string, FoundSong>>>> } | null = null;
   private sleep: (ms: number) => Promise<void>;
 
   constructor(private options: ResolverOptions) {
@@ -175,9 +184,9 @@ export class Resolver {
     }
   }
 
-  /** Different searches made so far. */
+  /** Searches made so far. */
   get asked(): number {
-    return this.searches.size;
+    return this.made;
   }
 
   /** Look for a song again by words the person typed. Every result is offered. */
@@ -214,8 +223,12 @@ export class Resolver {
     let best: Match<FoundSong>[] = [];
     let meant = ways[0];
     const asked = new Set<string>();
+    /** When answers first and last came back with nothing in them. */
+    let empty: [number, number] | null = null;
+    const nothingCame = () => (empty = [empty?.[0] ?? Date.now(), Date.now()]);
     const sure = () => best.length > 0 && best[0].confidence >= SURE;
     const consider = (songs: FoundSong[]) => {
+      if (!songs.length) nothingCame();
       for (const s of songs) if (!pool.has(s.id)) pool.set(s.id, s);
       const results = [...pool.values()];
       for (const way of ways) {
@@ -233,6 +246,10 @@ export class Resolver {
     };
     const idInPool = () => (artist ? [...pool.values()].find((s) => s.artistId && sharesArtist(artist, s.artist))?.artistId : undefined);
 
+    // Going to the trouble is for nothing while Apple is not answering.
+    const { apple } = this.options;
+    if (deep && apple.answering && !(await apple.answering(signal))) return this.nothing(name, 'busy');
+
     // The full name first, then other readings of it, then fewer words. Each search costs part of a small allowance, so stop as soon as one fits.
     const tries = [...ways.map((want) => ({ want, text: searchText(want) })), { want: ways[0], text: shorter(ways[0]) }].slice(0, 3);
     let known: string | undefined;
@@ -247,19 +264,20 @@ export class Resolver {
     }
     if (deep && !best.length) {
       if (artist && !known && this.options.apple.artists) {
-        const named = (await this.options.apple.artists(artist, this.options.country, signal)).find((a) => sharesArtist(artist, a.name));
-        await lookByArtist(named?.id);
+        const artists = await this.options.apple.artists(artist, this.options.country, signal);
+        if (!artists.length) nothingCame();
+        await lookByArtist(artists.find((a) => sharesArtist(artist, a.name))?.id);
       }
       // Not sold here, perhaps, though it is elsewhere.
       if (!best.length) consider(await this.options.apple.search(searchText(ways[0]), this.options.country === 'us' ? 'gb' : 'us', { urgent, limit: 12, signal }));
     }
     const rest = [...pool.values()];
     if (!best.length) {
-      if (!pool.size && this.options.apple.answering && !(await this.options.apple.answering(signal))) {
-        // Nothing for a song that is certainly there either: this is a refusal, so nothing was learnt about the song.
-        for (const text of asked) for (const limit of [12, 25]) this.searches.delete(`${limit}|${text}`);
-        return this.nothing(name, 'busy');
-      }
+      // An empty answer may be a refusal, and then nothing was learnt about the song. The first time round it is enough
+      // that Apple is answering just now, because the song is asked for again; the second time it is the last word on it.
+      const [first, last] = empty ?? [0, 0];
+      const refused = empty && (deep ? apple.wasAnswering && !(await apple.wasAnswering(first, last, signal)) : apple.answering && !(await apple.answering(signal)));
+      if (refused) return this.nothing(name, 'busy');
       return { ...this.nothing(name, 'not-found'), others: rest.slice(0, OTHERS_KEPT) };
     }
 
@@ -276,8 +294,7 @@ export class Resolver {
     let known = this.artistSongs.get(artistId);
     if (!known) {
       known = this.options.apple.songsBy!(artistId, this.options.country, signal);
-      this.artistSongs.set(artistId, known);
-      known.catch(() => this.artistSongs.delete(artistId));
+      keep(this.artistSongs, artistId, known);
     }
     return known;
   }
@@ -294,8 +311,8 @@ export class Resolver {
     let known = this.searches.get(key);
     if (!known) {
       known = this.options.apple.search(text, this.options.country, { urgent, limit, signal });
-      this.searches.set(key, known);
-      known.catch(() => this.searches.delete(key));
+      this.made++;
+      keep(this.searches, key, known);
     }
     return known;
   }
@@ -313,21 +330,18 @@ export class Resolver {
     });
   }
 
-  /** Songs wanted by id within the same moment share one request. */
+  /** Songs wanted by id within the same moment share one request for each country, and only those of a country that does not answer go without. */
   private async byId(link: ParsedLink): Promise<FoundSong | null> {
     if (!this.idBatch) {
       const ids = new Map<string, Set<string>>();
-      const answer = this.sleep(15).then(async () => {
+      const answers = this.sleep(15).then(() => {
         this.idBatch = null;
-        const all = new Map<string, FoundSong>();
-        for (const [country, wantedIds] of ids) for (const [id, s] of await this.options.apple.byIds([...wantedIds], country)) all.set(id, s);
-        return all;
+        return new Map([...ids].map(([country, wantedIds]) => [country, this.options.apple.byIds([...wantedIds], country)]));
       });
-      answer.catch(() => undefined);
-      this.idBatch = { ids, answer };
+      this.idBatch = { ids, answers };
     }
     const country = link.country ?? this.options.country;
     this.idBatch.ids.set(country, (this.idBatch.ids.get(country) ?? new Set()).add(link.id));
-    return (await this.idBatch.answer).get(link.id) ?? null;
+    return (await (await this.idBatch.answers).get(country)!).get(link.id) ?? null;
   }
 }

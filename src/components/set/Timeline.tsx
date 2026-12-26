@@ -4,8 +4,59 @@ import type { Player, Take } from '../../set/player';
 import type { Part } from '../../set/words';
 import { PALETTE_A, PALETTE_B, drawWave, prepareCanvas } from '../waveDraw';
 
+/** One transition from start to end, with a line that shows where the sound is: as waves where there is room, as three blocks where there is not. */
+
 /** Slices the overlap is drawn in, each a little fainter or stronger than the one before. */
 const SLICES = 28;
+
+type Times = ReturnType<typeof timing>;
+
+/** How long each part of a transition lasts, or null while it is not planned. */
+export function timesOf(take: Take | null): Times | null {
+  return take && timing({ plan: take.pair.plan, a: take.a.side.analysis, b: take.b.side.analysis, leadBars: take.pair.leadBars, tailBars: take.pair.tailBars });
+}
+
+const seconds = (s: number): string => `${Math.round(s)} second${Math.round(s) === 1 ? '' : 's'}`;
+
+/** The whole of it in a sentence, for those who cannot see it. */
+export function inWords(times: Times | null, names: [string, string]): string {
+  if (!times) return 'Getting ready';
+  return times.overlap > 0
+    ? `“${names[0]}” alone for ${seconds(times.lead)}, both together for ${seconds(times.overlap)}, then “${names[1]}” alone for ${seconds(times.tail)}.`
+    : `“${names[0]}” for ${seconds(times.lead)}, then straight into “${names[1]}” for ${seconds(times.tail)}.`;
+}
+
+type Progress = NonNullable<ReturnType<Player['progress']>>;
+
+/** Moves a line along with the sound, and tells which part is heard. */
+function useHead(player: Player, playing: boolean, onPart: (part: Part | null) => void, left: (p: Progress, part: Part) => string) {
+  const headRef = useRef<HTMLDivElement>(null);
+  const place = useRef(left);
+  place.current = left;
+  useEffect(() => {
+    const head = headRef.current;
+    if (!head || !playing) {
+      onPart(null);
+      if (head) head.style.opacity = '0';
+      return;
+    }
+    let frame = 0;
+    let last: Part | null = null;
+    const step = () => {
+      const p = player.progress();
+      if (p) {
+        const now: Part = p.elapsed < p.inAt ? 'first' : p.elapsed < p.outAt ? 'both' : 'second';
+        head.style.opacity = '1';
+        head.style.left = place.current(p, now);
+        if (now !== last) onPart((last = now));
+      }
+      frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+  }, [playing, player, onPart]);
+  return headRef;
+}
 
 interface Props {
   take: Take | null;
@@ -16,18 +67,11 @@ interface Props {
   onPart: (part: Part | null) => void;
 }
 
-const seconds = (s: number): string => `${Math.round(s)} second${Math.round(s) === 1 ? '' : 's'}`;
-
-/**
- * One transition from start to end: the song going out above, the one coming in
- * below, bar under bar, with a line that shows where the sound is.
- */
+/** The song going out above, the one coming in below, bar under bar. */
 export function Timeline({ take, names, player, playing, part, onPart }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const headRef = useRef<HTMLDivElement>(null);
-
-  const plan = take?.pair.plan;
-  const times = take && plan ? timing({ plan, a: take.a.side.analysis, b: take.b.side.analysis, leadBars: take.pair.leadBars, tailBars: take.pair.tailBars }) : null;
+  const headRef = useHead(player, playing, onPart, (p) => `${(p.elapsed / p.total) * 100}%`);
+  const times = timesOf(take);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -37,12 +81,13 @@ export function Timeline({ take, names, player, playing, part, onPart }: Props) 
       if (!prepared) return;
       const { ctx, width, height } = prepared;
       const mid = height / 2;
-      if (!take || !plan || !times) {
+      if (!take || !times) {
         ctx.fillStyle = 'rgba(154, 156, 184, 0.25)';
         ctx.fillRect(0, mid / 2 - 1, width * 0.6, 2);
         ctx.fillRect(width * 0.4, mid + mid / 2 - 1, width * 0.6, 2);
         return;
       }
+      const { plan } = take.pair;
       const { aOffset, lead, overlap, tail } = times;
       const total = lead + overlap + tail;
       const x = (t: number) => (t / total) * width;
@@ -82,39 +127,11 @@ export function Timeline({ take, names, player, playing, part, onPart }: Props) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [take]);
 
-  useEffect(() => {
-    const head = headRef.current;
-    if (!head || !playing) {
-      onPart(null);
-      if (head) head.style.opacity = '0';
-      return;
-    }
-    let frame = 0;
-    let last: Part | null = null;
-    const step = () => {
-      const p = player.progress();
-      if (p) {
-        head.style.opacity = '1';
-        head.style.left = `${(p.elapsed / p.total) * 100}%`;
-        const now: Part = p.elapsed < p.inAt ? 'first' : p.elapsed < p.outAt ? 'both' : 'second';
-        if (now !== last) onPart((last = now));
-      }
-      frame = requestAnimationFrame(step);
-    };
-    frame = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(frame);
-  }, [playing, player, onPart]);
-
-  const label = times
-    ? times.overlap > 0
-      ? `“${names[0]}” alone for ${seconds(times.lead)}, both together for ${seconds(times.overlap)}, then “${names[1]}” alone for ${seconds(times.tail)}.`
-      : `“${names[0]}” for ${seconds(times.lead)}, then straight into “${names[1]}” for ${seconds(times.tail)}.`
-    : 'Getting ready';
   const parts: [Part, string, number][] = times ? [['first', names[0], times.lead], ...(times.overlap > 0 ? [['both', 'Both together', times.overlap] as [Part, string, number]] : []), ['second', names[1], times.tail]] : [];
 
   return (
     <div className="timeline">
-      <div className="timeline-waves" role="img" aria-label={label}>
+      <div className="timeline-waves" role="img" aria-label={inWords(times, names)}>
         <canvas ref={canvasRef} />
         <div className="timeline-head" ref={headRef} />
       </div>
@@ -125,6 +142,40 @@ export function Timeline({ take, names, player, playing, part, onPart }: Props) 
           </span>
         ))}
       </div>
+    </div>
+  );
+}
+
+/** Pixels taken by "Both" and the gaps beside it. */
+const MIDDLE = 64;
+const GAP = 2;
+
+/** For a phone: the two songs as buttons, "Both" between them, and the one that is heard lit up. */
+export function Blocks({ take, names, player, playing, part, onPart, onOpen }: Props & { onOpen: (which: 0 | 1) => void }) {
+  const times = timesOf(take);
+  const overlap = !times || times.overlap > 0;
+  const headRef = useHead(player, playing, onPart, (p, now) => {
+    const between = overlap ? MIDDLE + 2 * GAP : GAP;
+    const side = `(100% - ${between}px) / 2`;
+    if (now === 'first') return `calc(${side} * ${p.elapsed / Math.max(0.01, p.inAt)})`;
+    if (now === 'both') return `calc(${side} + ${GAP + (MIDDLE * (p.elapsed - p.inAt)) / Math.max(0.01, p.outAt - p.inAt)}px)`;
+    return `calc(${side} + ${between}px + ${side} * ${(p.elapsed - p.outAt) / Math.max(0.01, p.total - p.outAt)})`;
+  });
+  return (
+    <div className="blocks" style={{ gridTemplateColumns: overlap ? `minmax(0, 1fr) ${MIDDLE}px minmax(0, 1fr)` : 'minmax(0, 1fr) minmax(0, 1fr)' }}>
+      <p className="visually-hidden">{inWords(times, names)}</p>
+      <button type="button" className={`block block-a ${part === 'first' || part === 'both' ? 'on' : ''}`} onClick={() => onOpen(0)} aria-label={`${names[0]}. Look at this song`}>
+        {names[0]}
+      </button>
+      {overlap && (
+        <span className={`block block-both ${part === 'both' ? 'on' : ''}`} aria-hidden="true">
+          Both
+        </span>
+      )}
+      <button type="button" className={`block block-b ${part === 'second' || part === 'both' ? 'on' : ''}`} onClick={() => onOpen(1)} aria-label={`${names[1]}. Look at this song`}>
+        {names[1]}
+      </button>
+      <div className="timeline-head" ref={headRef} />
     </div>
   );
 }

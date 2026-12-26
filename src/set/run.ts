@@ -1,27 +1,12 @@
 import type { ArcId } from '../lib/order';
 import { GRADE_NAME, type AuditionLength, type MixStyle } from '../lib/pair';
 import { bestOrder, followUps, growOrder, numbersFit, sortable, sounds, type FollowUp } from './arrange';
+import { onlyExamples } from './bring';
 import type { Finder } from './finder';
-import {
-  bringBehind,
-  chainFrom,
-  changeOvers,
-  currentSet,
-  notePair,
-  orderAsPasted,
-  pairKey,
-  placeSong,
-  setAside,
-  setAuto,
-  setOrder,
-  splitPair,
-  verdictOn,
-  type PairNote,
-  type Workspace,
-} from './model';
+import { addPair, bringBehind, chainFrom, changeOvers, currentSet, notePair, orderAsPasted, pairKey, placeSong, removeSong, setAside, setAuto, setOrder, splitPair, verdictOn, type PairNote, type Workspace } from './model';
 import type { Player, Playing } from './player';
 import type { SetStore } from './store';
-import { endWords } from './words';
+import { backWords, endWords, workCount } from './words';
 
 /**
  * Going through a set one change-over at a time.
@@ -46,8 +31,10 @@ export interface Place {
 
 /** What was just changed in the list. The player says so until something is played. */
 export interface News {
-  kind: 'moved' | 'aside' | 'arranged' | 'recording' | 'file' | 'back' | 'other';
+  kind: 'moved' | 'aside' | 'arranged' | 'recording' | 'file' | 'back';
   lines: string[];
+  /** The song it is about. */
+  song?: string;
 }
 
 export interface RunState {
@@ -80,13 +67,15 @@ export interface RunState {
   /** For screen readers: what just happened. The number changes with every message. */
   said: { text: string; n: number };
   /** Something about what is playing that is worth reading for a few seconds. */
-  remark: { text: string; n: number } | null;
+  remark: { text: string; short: string; n: number } | null;
+  /** How often the end has been reached since the set was opened. */
+  ends: number;
 }
 
 export interface RunDeps {
   store: SetStore;
   finder: Pick<Finder, 'phase' | 'progress' | 'subscribe' | 'ready' | 'fix'>;
-  player: Pick<Player, 'playPair' | 'stop' | 'get' | 'anticipate' | 'onFinished' | 'isOn' | 'wake' | 'progress'> & Partial<Pick<Player, 'keyLock'>>;
+  player: Pick<Player, 'playPair' | 'stop' | 'get' | 'anticipate' | 'onFinished' | 'onInterrupted' | 'isOn' | 'wake' | 'progress'> & Partial<Pick<Player, 'keyLock'>>;
   now?: () => number;
 }
 
@@ -112,6 +101,7 @@ const START: RunState = {
   moved: null,
   said: { text: '', n: 0 },
   remark: null,
+  ends: 0,
 };
 /** A second press this soon is a slip of the finger, about something nobody has heard yet. */
 const DOUBLE_PRESS_MS = 400;
@@ -166,12 +156,15 @@ export class Run {
     // A set from last time is in order already, unless the page was closed half way through finding its songs.
     this.fullOrder = set.order.every((id) => ws.songs[id]?.numbers === 'measured' || ws.songs[id]?.problem !== undefined);
     this.firstOrder = this.fullOrder || this.decided(ws);
+    // Somebody comes back to a set they were working on.
+    if (this.decided(ws) && !onlyExamples(ws)) this.state = { ...START, news: { kind: 'back', lines: backWords(ws) } };
   }
 
   /** Follow the set and the search. Returns a function that stops. */
   start(): () => void {
     this.stops = [this.deps.store.subscribe(this.check), this.deps.finder.subscribe(this.tend)];
     this.deps.player.onFinished = this.finished;
+    this.deps.player.onInterrupted = this.interrupted;
     this.check();
     this.tend();
     this.getFirstReady();
@@ -184,6 +177,7 @@ export class Run {
       this.occupied.clear();
       if (this.state.listening || this.state.starting) this.set({ listening: false, starting: false });
       if (this.deps.player.onFinished === this.finished) this.deps.player.onFinished = null;
+      if (this.deps.player.onInterrupted === this.interrupted) this.deps.player.onInterrupted = null;
     };
   }
 
@@ -204,9 +198,9 @@ export class Run {
     this.set({ said: { text, n: this.state.said.n + 1 } });
   }
 
-  /** For the eyes, on the player for a moment. */
-  private remark(text: string): void {
-    this.set({ remark: { text, n: (this.state.remark?.n ?? 0) + 1 } });
+  /** For the eyes, on the player for a moment. `short` is for a phone. */
+  private remark(text: string, short: string): void {
+    this.set({ remark: { text, short, n: (this.state.remark?.n ?? 0) + 1 } });
   }
 
   private now(): number {
@@ -268,11 +262,16 @@ export class Run {
   private check = (): void => {
     const ws = this.deps.store.get();
     const set = currentSet(ws);
-    if (set.id !== this.setId) {
+    // The example songs make room for the first songs of the person's own, and then it is a new set as well.
+    const all = [...set.order, ...set.crate];
+    const gone = this.state.at && set.order.length > 1 && !all.includes(this.state.at.from) && !all.includes(this.state.at.to) && !this.decided(ws);
+    if (set.id !== this.setId || gone) {
+      // A set that comes with its songs measured was in order when it was last here: it opens the way it was left.
+      const known = set.id !== this.setId && set.order.every((id) => ws.songs[id]?.numbers === 'measured' || ws.songs[id]?.problem !== undefined);
       this.setId = set.id;
       this.size = 0;
       this.waitedFrom = null;
-      this.firstOrder = this.fullOrder = set.order.length > 1 && this.decided(ws);
+      this.firstOrder = this.fullOrder = set.order.length > 1 && (known || this.decided(ws));
       this.hold();
       this.deps.player.stop();
       this.set({ ...START, rolling: this.state.rolling, quiet: this.state.quiet, said: this.state.said, at: this.top() });
@@ -489,6 +488,12 @@ export class Run {
     this.deps.player.stop();
   }
 
+  /** A call came in, or the screen went off. It does not start again by itself. */
+  private interrupted = (): void => {
+    this.hold();
+    if (this.state.starting || this.state.listening) this.set({ starting: false, listening: false });
+  };
+
   toggle(): void {
     if (this.sounding() || this.nextTimer || this.state.starting) this.stop();
     else if (this.state.news && this.state.joins.length) this.playJoins();
@@ -580,7 +585,7 @@ export class Run {
     const { works, all } = this.tally();
     this.stop();
     this.round = null;
-    this.set({ over: true, joins: [], joinCount: 0, news: null });
+    this.set({ over: true, joins: [], joinCount: 0, news: null, ends: this.state.ends + 1 });
     this.say(`${what} ${endWords(works, all)}`.trim());
     this.refineSoon();
   }
@@ -653,7 +658,7 @@ export class Run {
     this.justEnded = null;
     this.heading = before.trying ? 'other' : 'on';
     this.set({ ...before, over: false, exhausted: false });
-    if (before.at) this.remark(`That was about “${this.name(before.at.from)}” into “${this.name(before.at.to)}”.`);
+    if (before.at) this.remark(`That was about “${this.name(before.at.from)}” into “${this.name(before.at.to)}”.`, 'Noted for the one before.');
     return before.at;
   }
 
@@ -710,7 +715,7 @@ export class Run {
     this.goOn(
       parted
         ? `Works. ${this.name(to)} comes after ${this.name(from)} now. It was kept after ${this.name(parted)}, and that place is open again.`
-        : `Works. ${works} of ${all} ${works === 1 ? 'works' : 'work'}.`,
+        : `Works. ${workCount(works, all)}.`,
       currentSet(store.get()).order.indexOf(to),
     );
     this.refineSoon(trying);
@@ -761,18 +766,29 @@ export class Run {
     this.say(`${what} No other song is left to try after ${this.name(at.from)}.`.trim());
   }
 
-  private tryLook(id: string, what = ''): void {
-    const { at } = this.state;
-    if (!at) return;
-    this.look(at.from, id);
+  private tryLook(id: string, what = '', from = this.state.at?.from): void {
+    if (!from) return;
+    this.look(from, id);
     this.heading = 'other';
-    const fit = numbersFit(this.deps.store.get(), at.from, id, this.keyLock);
-    this.say([what, `Trying ${this.name(id)}, number ${this.state.tried.indexOf(id) + 1} of ${this.followers(at.from).length}.`, fit && `${GRADE_NAME[fit.grade]}.`].filter(Boolean).join(' '));
+    const fit = numbersFit(this.deps.store.get(), from, id, this.keyLock);
+    this.say([what, `Trying ${this.name(id)}, number ${this.state.tried.indexOf(id) + 1} of ${this.followers(from).length}.`, fit && `${GRADE_NAME[fit.grade]}.`].filter(Boolean).join(' '));
   }
 
-  /** Hear a particular song in this place. */
-  tryOut(id: string): void {
-    this.tryLook(id);
+  /** Put the place after a song on the player, to choose what comes there. Makes no sound. */
+  explore(id: string): void {
+    const { order } = currentSet(this.deps.store.get());
+    const i = order.indexOf(id);
+    if (i < 0) return;
+    const to = order[i + 1] ?? this.followers(id)[0]?.id;
+    if (!to) return;
+    this.stop();
+    this.look(id, to);
+    void this.deps.player.anticipate([[id, to]]);
+  }
+
+  /** Hear a particular song in this place, or after another song of the set. */
+  tryOut(id: string, from = this.state.at?.from): void {
+    this.tryLook(id, '', from);
     this.sound(false);
     this.refineSoon();
   }
@@ -855,7 +871,8 @@ export class Run {
     this.sound(false, this.deps.player.get().length);
     const back = (this.shifting.times = (this.shifting.times + 1) % 4) === 0;
     this.say(back ? `${this.name(id)} is back where it started.` : `Moved ${this.name(id)} by one beat.`);
-    this.remark(back ? `“${this.name(id)}” is back where it started.` : `Moved “${this.name(id)}” by one beat. Press again if it still clashes.`);
+    if (back) this.remark(`“${this.name(id)}” is back where it started.`, 'Back where it started.');
+    else this.remark(`Moved “${this.name(id)}” by one beat. Press again if it still clashes.`, 'Moved by one beat.');
     return id;
   }
 
@@ -919,6 +936,19 @@ export class Run {
 
   aside(id: string): void {
     if (this.rearrangedByHand(`Set ${this.name(id)} aside`, (ws) => setAside(ws, id), 'aside', () => `“${this.name(id)}” is set aside.`)) this.say(this.state.news!.lines.join(' '));
+  }
+
+  /** Two songs that are known to go together come into this set. */
+  addPair(from: string, to: string): void {
+    const names = `“${this.name(from)}” and “${this.name(to)}”`;
+    if (!this.rearrangedByHand(`Added ${names}`, (ws) => addPair(ws, from, to), 'moved', () => `${names} are in the set now.`)) return;
+    this.say(this.state.news!.lines.join(' '));
+  }
+
+  /** Take a song out of the set altogether. */
+  remove(id: string): void {
+    const name = this.name(id);
+    if (this.rearrangedByHand(`Removed ${name}`, (ws) => removeSong(ws, id), 'aside', () => `“${name}” is removed.`)) this.say(this.state.news!.lines.join(' '));
   }
 
   /** Set several songs aside in one step. */

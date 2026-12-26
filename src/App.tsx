@@ -3,11 +3,13 @@ import type { DecksPart, DecksState } from './components/DecksPage';
 import { SetPage } from './components/set/SetPage';
 import type { Notice } from './components/set/ui';
 import { putIn } from './set/bring';
+import { withExamples } from './set/examples';
 import { applyShared, readShareHash } from './set/exports';
-import type { Desk } from './set/hooks';
+import { DeskContext, type Desk } from './set/hooks';
 import { addSongs, createSet, currentSet, renameSet, type NewSong } from './set/model';
 import { Run } from './set/run';
 import { Session } from './set/session';
+import { reportLines } from './set/words';
 import { LIBRARY_PREFIX } from './useDeck';
 import { useLibrary } from './useLibrary';
 
@@ -28,19 +30,22 @@ const partOf = (hash: string): DecksPart | null => PARTS.find((p) => p.part && `
 
 function openDesk(): Desk {
   const session = new Session();
+  if (session.store.isNew) session.store.learn(withExamples);
   return { session, run: new Run({ store: session.store, finder: session.finder, player: session.player }) };
 }
 
 /** A set that came in a link opens beside the sets that are here already. */
 function openShared({ session }: Desk): Notice | null {
-  const shared = readShareHash(window.location.hash);
-  if (!shared) return null;
+  const { hash } = window.location;
+  if (!hash.startsWith('#set=')) return null;
+  const shared = readShareHash(hash);
   // The address is only an errand: loading the page again must not bring the set in twice.
   try {
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
   } catch {
     // Not allowed inside some frames, where the address is not the person's to reload either.
   }
+  if (!shared) return { lines: ['That link is damaged, or a part of it is missing, so the set in it could not be opened. Ask for the link once more.'], tone: 'bad' };
   session.store.act(`Opened “${shared.name}”`, (ws) => {
     const set = currentSet(ws);
     let next = set.order.length + set.crate.length ? createSet(ws, shared.name) : renameSet(ws, shared.name);
@@ -112,6 +117,15 @@ export function App({ saved = {} }: { saved?: SavedState }) {
   );
 
   const addToSet = useCallback((songs: NewSong[]) => putIn(session, songs).added.length, [session]);
+  const bringToSet = useCallback(
+    (text: string) => {
+      const report = session.bringText(text);
+      const lines = reportLines(report);
+      setGreeting({ lines: lines.length ? lines : ['Added to your set.'], undo: report.added.length > 0 });
+      window.location.hash = '#set';
+    },
+    [session],
+  );
 
   return (
     <div className="page">
@@ -138,7 +152,9 @@ export function App({ saved = {} }: { saved?: SavedState }) {
         <SetPage desk={desk} greeting={greeting} onDecks={onDecks} />
       ) : (
         <Suspense fallback={<p className="page-loading">Loading…</p>}>
-          <DecksPage library={library} saved={decks.current} goTo={goTo} onState={onState} onAddToSet={addToSet} />
+          <DeskContext.Provider value={desk}>
+            <DecksPage library={library} saved={decks.current} goTo={goTo} onState={onState} onAddToSet={addToSet} onBring={bringToSet} />
+          </DeskContext.Provider>
         </Suspense>
       )}
 

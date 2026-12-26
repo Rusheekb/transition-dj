@@ -10,6 +10,7 @@ import type { NewSong } from '../set/model';
 import { LIBRARY_PREFIX, useDeck } from '../useDeck';
 import type { LibraryState } from '../useLibrary';
 import { Deck } from './Deck';
+import { glide } from './glide';
 import { Guide } from './Guide';
 import { Library } from './Library';
 import { Recommendations } from './Recommendations';
@@ -36,6 +37,8 @@ interface Props {
   onState: (state: DecksState) => void;
   /** Put songs into the set. Says how many are new there. */
   onAddToSet: (songs: NewSong[]) => number;
+  /** Take a link or a name to the set, where it is found and can be heard. */
+  onBring: (text: string) => void;
 }
 
 type Playing = null | 'mix' | 'A' | 'B';
@@ -58,7 +61,7 @@ function rememberedDecks(): { a?: unknown; b?: unknown } {
 }
 
 /** Two songs looked at closely: every bar of both, the best moments to mix, and what could come after. */
-export default function DecksPage({ library, saved, goTo, onState, onAddToSet }: Props) {
+export default function DecksPage({ library, saved, goTo, onState, onAddToSet, onBring }: Props) {
   const [remembered] = useState(rememberedDecks);
   const startA = [saved.a, remembered.a].find(isSource) ?? 'glasshouse';
   const startB = [saved.b, remembered.b].find(isSource) ?? 'northern-line';
@@ -80,7 +83,7 @@ export default function DecksPage({ library, saved, goTo, onState, onAddToSet }:
   const engine = useCallback(() => {
     if (!engineRef.current) {
       engineRef.current = new MixEngine();
-      engineRef.current.onEnded = () => setPlaying(null);
+      engineRef.current.onEnded = engineRef.current.onInterrupted = () => setPlaying(null);
     }
     return engineRef.current;
   }, []);
@@ -146,7 +149,7 @@ export default function DecksPage({ library, saved, goTo, onState, onAddToSet }:
         b: counted.analysis,
         plan,
         keyLock: planOptions.keyLock,
-        stretch: (channels, sampleRate, rate) => analysisClient.stretch(channels, sampleRate, rate),
+        stretch: (channels, sampleRate, rate, beats) => analysisClient.stretch(channels, sampleRate, rate, beats),
       })
       .then(() => {
         setPreparing(false);
@@ -181,7 +184,7 @@ export default function DecksPage({ library, saved, goTo, onState, onAddToSet }:
     (id: string, deck: 'A' | 'B') => {
       stop();
       (deck === 'A' ? deckA : deckB).loadSaved(id);
-      document.getElementById(`deck-${deck.toLowerCase()}-title`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      document.getElementById(`deck-${deck.toLowerCase()}-title`)?.scrollIntoView({ block: 'center', behavior: glide() });
     },
     [stop, deckA, deckB],
   );
@@ -272,7 +275,7 @@ export default function DecksPage({ library, saved, goTo, onState, onAddToSet }:
               song: { title: t.title, artist: t.artist, bpm: t.bpm, key: t.key, energy: t.energy, url: t.url, origin: 'library', libraryId: t.id },
               nonce: (prev?.nonce ?? 0) + 1,
             }));
-            document.getElementById('next')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+            document.getElementById('next')?.scrollIntoView({ block: 'start', behavior: glide() });
           }}
         />
       </div>
@@ -287,6 +290,7 @@ export default function DecksPage({ library, saved, goTo, onState, onAddToSet }:
           library={library.tracks}
           onLoad={loadSaved}
           onAddToSet={onAddToSet}
+          onBring={onBring}
           onSaveSong={onSaveSong}
           seedRequest={seedRequest}
         />

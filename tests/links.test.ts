@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LinkError, loadSongIndex, matchSongs, normalise, oembedUrl, parseSongIndex, parseSongLink, readLinkInfo, resolveSongLink, searchSongs, stripUploadNoise } from '../src/lib/links';
+import { LinkError, loadSongIndex, matchSongs, normalise, oembedUrl, parseSongIndex, parseSongLink, plainWords, readLinkInfo, resolveSongLink, searchSongs, stripUploadNoise } from '../src/lib/links';
 
 describe('song links', () => {
   it('recognises track links and tidies them', () => {
@@ -100,6 +100,14 @@ describe('song database lookup', () => {
     expect(normalise("Don't Start Now")).toBe('don t start now');
     expect(normalise('Bésame Mucho')).toBe('besame mucho');
     expect(normalise('Dancing With A Stranger (with Normani)')).toBe('dancing with a stranger');
+  });
+
+  it('keeps names apart in every alphabet', () => {
+    expect(plainWords('Héllo — Wörld & (Friends)')).toBe('hello world and friends');
+    expect(plainWords('Кино — Группа крови!')).toBe('кино группа крови');
+    const names = ['夜に駆ける', '群青', 'ガラス', 'カラス', 'Кино', '방탄소년단', 'दिल', 'दुल', 'ليلى'];
+    expect(new Set(names.map(plainWords)).size).toBe(names.length);
+    expect(names.map(plainWords)).not.toContain('');
   });
 
   it('matches a link’s title and artist to the right song', () => {

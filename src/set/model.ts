@@ -34,6 +34,8 @@ export interface SetSong {
   /** Length of the whole recording in seconds. */
   seconds?: number;
   audio: SongAudio | null;
+  /** The clip it had before the person's own file, to go back to. */
+  clip?: Extract<SongAudio, { kind: 'apple' }>;
   bpm?: number;
   key?: MusicalKey;
   /** 1–10. */
@@ -91,6 +93,8 @@ export interface DjSet {
   auto: boolean;
   /** Song ids in the order they came in, to go back to. */
   pasted: string[];
+  /** Minutes that are played of each song, for how long the set will be. Not set: whole songs. */
+  perSong?: number;
   changedAt: number;
 }
 
@@ -126,6 +130,12 @@ export function emptyWorkspace(): Workspace {
 }
 
 export const currentSet = (ws: Workspace): DjSet => ws.sets.find((s) => s.id === ws.current) ?? ws.sets[0];
+
+/** The set was worked on just now, although nothing in it has moved. */
+export const touchSet = (ws: Workspace): Workspace => withSet(ws, (s) => ({ ...s }));
+
+/** Plan with so many minutes of each song, or with whole songs. */
+export const planMinutes = (ws: Workspace, perSong: number | undefined): Workspace => withSet(ws, (s) => (s.perSong === perSong ? s : { ...s, perSong }));
 
 /** Neighbouring songs of the running order, as pairs. */
 export function changeOvers(set: DjSet): [string, string][] {
@@ -210,6 +220,13 @@ export const fromCatalog = (s: { title: string; artist: string; bpm: number; key
   asked: { text: `${s.artist} - ${s.title}`, title: s.title, artist: s.artist },
 });
 
+/** The song of the current set that this one is, if it is there already. */
+export function songInSet(ws: Workspace, song: NewSong): string | null {
+  const wanted = new Set(identities(song));
+  const { order, crate } = currentSet(ws);
+  return [...order, ...crate].find((id) => ws.songs[id] && identities(ws.songs[id]).some((k) => wanted.has(k))) ?? null;
+}
+
 export interface Added {
   ws: Workspace;
   /** Songs now in the set that were not before, in the order given. */
@@ -288,6 +305,18 @@ export function bringBehind(ws: Workspace, from: string, id: string): Workspace 
     const at = rest.indexOf(from) + 1;
     if (!at) return s;
     return { ...s, order: [...rest.slice(0, at), ...chain, ...rest.slice(at)], crate: s.crate.filter((x) => x !== id) };
+  });
+}
+
+/** Put two songs that go together into the running order, one after the other. One that is there already stays where it is. */
+export function addPair(ws: Workspace, from: string, to: string): Workspace {
+  if (!ws.songs[from] || !ws.songs[to] || from === to) return ws;
+  return withSet(ws, (s) => {
+    const more = [from, to].filter((id) => !s.order.includes(id));
+    if (!more.length) return s;
+    const [a, b] = [s.order.indexOf(from), s.order.indexOf(to)];
+    const at = a >= 0 ? a + 1 : b >= 0 ? b : s.order.length;
+    return { ...s, order: [...s.order.slice(0, at), ...more, ...s.order.slice(at)], crate: s.crate.filter((id) => !more.includes(id)), pasted: [...s.pasted, ...more.filter((id) => !s.pasted.includes(id))] };
   });
 }
 
@@ -403,7 +432,14 @@ export function deleteSet(ws: Workspace, id: string): Workspace {
   return { ...ws, sets, current: ws.current === id ? sets[sets.length - 1].id : ws.current };
 }
 
-export const openSet = (ws: Workspace, id: string): Workspace => (ws.sets.some((s) => s.id === id) && ws.current !== id ? { ...ws, current: id } : ws);
+/** A set that was started and then left with nothing in it. */
+const isBlank = (set: DjSet): boolean => /^My set( \d+)?$/.test(set.name) && set.order.length + set.crate.length === 0;
+
+/** Turn to another set. A blank one that is left behind goes, so that they do not pile up. */
+export function openSet(ws: Workspace, id: string): Workspace {
+  if (ws.current === id || !ws.sets.some((s) => s.id === id)) return ws;
+  return { ...ws, sets: ws.sets.filter((s) => s.id === id || !isBlank(s)), current: id };
+}
 
 // ── What is found out about a song ──────────────────────────────────────────
 
@@ -491,6 +527,7 @@ export function attachFile(ws: Workspace, id: string, file: { id: string; title:
     artist: song.artist || file.artist,
     seconds: file.duration || song.seconds,
     audio: { kind: 'file', id: file.id },
+    clip: song.audio?.kind === 'apple' ? song.audio : song.clip,
     bpm: file.bpm,
     key: file.key,
     energy: file.energy,
@@ -507,6 +544,15 @@ export function attachFile(ws: Workspace, id: string, file: { id: string; title:
   return { ...ws, songs: { ...ws.songs, [id]: next } };
 }
 
+/** Play a song from its clip again. The library is not to give it a file again by itself, which `byHand` sees to. */
+export function backToClip(ws: Workspace, id: string): Workspace {
+  const song = ws.songs[id];
+  if (!song?.clip) return ws;
+  const { clip, ...rest } = song;
+  const next: SetSong = { ...rest, audio: clip, byHand: true, bpm: undefined, key: undefined, energy: undefined, numbers: undefined, keyTrust: undefined, barTrust: undefined, fix: song.fix?.key ? { key: song.fix.key } : undefined, problem: undefined };
+  return { ...ws, songs: { ...ws.songs, [id]: next } };
+}
+
 export function patchSong(ws: Workspace, id: string, change: Partial<SetSong>): Workspace {
   const song = ws.songs[id];
   return song ? { ...ws, songs: { ...ws.songs, [id]: { ...song, ...change, id } } } : ws;
@@ -514,11 +560,27 @@ export function patchSong(ws: Workspace, id: string, change: Partial<SetSong>): 
 
 // ── Saving and reading back ─────────────────────────────────────────────────
 
-/** Songs no set uses, and pairs about them, are not worth keeping. */
+/** Songs that no set holds any more are remembered for what was said about them, up to this many. */
+const REMEMBERED = 1000;
+
+/**
+ * What is worth keeping: the songs of all sets, and those that were taken out
+ * after somebody had said how they go with another song. Pasted again, they
+ * still have their answers. Of those the oldest go first. Everybody has the
+ * example songs, so nothing about them is kept once they are gone.
+ */
 export function tidy(ws: Workspace): Workspace {
   const used = new Set(ws.sets.flatMap((s) => [...s.order, ...s.crate]));
-  const songs = Object.fromEntries(Object.entries(ws.songs).filter(([id]) => used.has(id)));
-  const pairs = Object.fromEntries(Object.entries(ws.pairs).filter(([key]) => splitPair(key).every((id) => used.has(id))));
+  const isOwn = (id: string) => used.has(id) || (ws.songs[id] !== undefined && ws.songs[id].audio?.kind !== 'demo');
+  const said = new Set<string>();
+  for (const [key, note] of Object.entries(ws.pairs)) {
+    const both = splitPair(key);
+    if ((note.verdict || note.note) && both.every(isOwn)) for (const id of both) if (!used.has(id)) said.add(id);
+  }
+  const kept = new Set(Object.keys(ws.songs).filter((id) => said.has(id)).slice(-REMEMBERED));
+  for (const id of used) kept.add(id);
+  const songs = Object.fromEntries(Object.entries(ws.songs).filter(([id]) => kept.has(id)));
+  const pairs = Object.fromEntries(Object.entries(ws.pairs).filter(([key]) => splitPair(key).every((id) => kept.has(id))));
   return { ...ws, songs, pairs };
 }
 
@@ -542,6 +604,11 @@ function readAudio(v: unknown): SongAudio | null {
   if (!a || typeof a !== 'object' || !isText(a.id)) return null;
   if (a.kind === 'apple') return /^\d+$/.test(a.id) ? { kind: 'apple', id: a.id, country: isText(a.country) && /^[a-z]{2}$/.test(a.country) ? a.country : 'us' } : null;
   return a.kind === 'file' || a.kind === 'demo' ? { kind: a.kind, id: a.id } : null;
+}
+
+function readClip(v: unknown): SetSong['clip'] {
+  const audio = readAudio(v);
+  return audio?.kind === 'apple' ? audio : undefined;
 }
 
 function readFix(v: unknown): Correction | undefined {
@@ -568,6 +635,7 @@ function readSong(v: unknown, id: string): SetSong | null {
     page: webAddress(s.page),
     seconds: isNumber(s.seconds, 1, 36000) ? s.seconds : undefined,
     audio: readAudio(s.audio),
+    clip: readClip(s.clip),
     bpm: isNumber(s.bpm, 30, 260) ? s.bpm : undefined,
     key: isKey(s.key) ? { pc: s.key.pc, mode: s.key.mode } : undefined,
     energy: isNumber(s.energy, 1, 10) ? s.energy : undefined,
@@ -621,6 +689,7 @@ export function readWorkspace(data: unknown): Workspace | null {
       arc: isText(raw.arc) && ARCS.has(raw.arc) ? raw.arc : 'peak',
       auto: raw.auto === true,
       pasted: isList(raw.pasted) ? raw.pasted.filter((id) => seen.has(id)) : [],
+      ...(isNumber(raw.perSong, 0.5, 20) ? { perSong: raw.perSong } : {}),
       changedAt: isNumber(raw.changedAt, 0, Number.MAX_SAFE_INTEGER) ? raw.changedAt : 0,
     });
   }

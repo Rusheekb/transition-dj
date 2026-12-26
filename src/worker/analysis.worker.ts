@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 import { analyzeFeatures } from '../lib/dsp/analyze';
 import { buildWaveform, extractFeatures } from '../lib/dsp/features';
-import { stretchChannels } from '../lib/dsp/stretch';
+import { stretchChannels, varispeed } from '../lib/dsp/stretch';
 import { phraseOffset } from '../lib/pair';
 import { suggestTempoMultiplier } from '../lib/planner';
 import { DEMO_TRACKS, demoClip, renderDemoTrack } from '../lib/synth';
@@ -12,7 +12,7 @@ export type WorkerRequest =
   | { type: 'file'; job: number; mono: Float32Array; sampleRate: number }
   | { type: 'clip'; job: number; mono: Float32Array; sampleRate: number; bpmHint?: number }
   | { type: 'demo-clip'; job: number; id: string; sampleRate: number }
-  | { type: 'stretch'; job: number; channels: Float32Array[]; sampleRate: number; rate: number };
+  | { type: 'stretch'; job: number; channels: Float32Array[]; sampleRate: number; rate: number; beats: number[] | null };
 
 export type WorkerResponse =
   | { type: 'progress'; job: number; stage: string; fraction: number }
@@ -35,7 +35,7 @@ scope.onmessage = (event: MessageEvent<WorkerRequest>) => {
   const post = (r: WorkerResponse, transfer: Transferable[] = []) => scope.postMessage(r, transfer);
   try {
     if (msg.type === 'stretch') {
-      const channels = stretchChannels(msg.channels, msg.sampleRate, msg.rate);
+      const channels = msg.beats ? stretchChannels(msg.channels, msg.sampleRate, msg.rate, msg.beats) : varispeed(msg.channels, msg.rate);
       post({ type: 'stretched', job: msg.job, channels }, channels.map((c) => c.buffer));
       return;
     }

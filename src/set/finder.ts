@@ -5,7 +5,7 @@ import { matchSongs, type SongIndex } from '../lib/links';
 import { SURE, rankMatches } from '../lib/match';
 import type { Resolver } from '../lib/resolve';
 import type { AppleSource, FoundSong } from '../lib/sources/apple';
-import { attachFile, changeRecording, currentSet, patchSong, settleSong, type SetSong, type SongAudio, type Workspace } from './model';
+import { attachFile, backToClip, changeRecording, currentSet, patchSong, settleSong, type SetSong, type SongAudio, type Workspace } from './model';
 import type { SetStore } from './store';
 
 /**
@@ -39,13 +39,15 @@ export interface Progress {
   busy: number;
   /** Rough seconds until every song has been looked up. */
   secondsLeft: number;
+  /** Apple has asked for a pause, so nothing is looked up for up to a minute. */
+  held?: boolean;
 }
 
 export interface FinderDeps {
   store: SetStore;
   shelf: Pick<Shelf, 'measure' | 'drop'>;
   resolver: Pick<Resolver, 'resolve' | 'search'> & { asked?: number };
-  apple: Pick<AppleSource, 'byIds' | 'waiting'> & Partial<Pick<AppleSource, 'answering'>>;
+  apple: Pick<AppleSource, 'byIds' | 'waiting'> & Partial<Pick<AppleSource, 'answering' | 'free' | 'heldFor' | 'onWait'>>;
   /** Tracks saved in this browser. A song the person owns is played from their own file. */
   library?: () => LibraryTrack[];
   /** Whether a file is still on its way into the library, so its song has to wait for it. */
@@ -109,7 +111,13 @@ export class Finder {
   /** Not found at first: looked for more thoroughly once every other song has had its turn. */
   private later = new Set<string>();
 
-  constructor(private deps: FinderDeps) {}
+  constructor(private deps: FinderDeps) {
+    // The page says that it has to wait, and how far it is once that is over.
+    deps.apple.onWait = (ms) => {
+      this.tell();
+      setTimeout(() => this.tell(), ms + 50);
+    };
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -169,24 +177,41 @@ export class Finder {
     return url ? { kind: 'preview', url } : null;
   }
 
+  /** Songs of the set that a person should look at: the page is not sure of them, or has found nothing to play. */
+  toCheck(): string[] {
+    const ws = this.deps.store.get();
+    const { songs } = ws;
+    const { order, crate } = currentSet(ws);
+    return [...order, ...crate].filter((id) => songs[id]?.check || (this.phase(id) === 'stuck' && songs[id]?.problem !== 'busy' && songs[id]?.problem !== 'offline'));
+  }
+
   progress(): Progress {
     const { store } = this.deps;
     const ws = store.get();
     const ids = [...currentSet(ws).order, ...currentSet(ws).crate];
     const p: Progress = { total: ids.length, ready: 0, check: 0, stuck: 0, busy: 0, secondsLeft: 0 };
-    let unfound = 0;
+    let inLine = 0;
+    let finding = 0;
     for (const id of ids) {
       const phase = this.phase(id);
       // One that was measured on an earlier visit only has to be fetched again.
       if (phase === 'ready' || phase === 'resting' || (phase === 'loading' && ws.songs[id]?.numbers === 'measured')) p.ready++;
       else if (phase === 'stuck') p.stuck++;
       else p.busy++;
-      if (phase === 'waiting' || phase === 'finding') if (!ws.songs[id]?.audio) unfound++;
+      if (!ws.songs[id]?.audio) {
+        if (phase === 'waiting') inLine++;
+        else if (phase === 'finding') finding++;
+      }
       if (ws.songs[id]?.check && phase !== 'stuck') p.check++;
+      if (phase === 'stuck' && ws.songs[id]?.problem === 'busy') p.held = true;
     }
+    if (!inLine && !finding) return p;
+    const { waiting, free = 0, heldFor = 0 } = this.deps.apple;
+    if (heldFor) p.held = true;
     // The first few answers come at once; after that the service allows about one every few seconds. A song that is hard to find takes up to three.
     const asks = this.answered >= 3 ? Math.min(3, Math.max(1, (this.deps.resolver.asked ?? 0) / this.answered)) : 1.2;
-    p.secondsLeft = unfound > 4 ? Math.round(unfound * asks * PACE_SECONDS) : unfound ? 5 : 0;
+    const requests = waiting + inLine * asks + finding * (asks - 1);
+    p.secondsLeft = Math.round(heldFor / 1000 + Math.max(5, (requests - free) * PACE_SECONDS));
     return p;
   }
 
@@ -280,6 +305,14 @@ export class Finder {
       const own = this.ownFile(song);
       if (own) this.attach(id, own);
     }
+  }
+
+  /** Play a song from its clip again instead of from the person's own file. */
+  detach(id: string, label: string): void {
+    this.deps.store.act(label, (ws) => backToClip(ws, id));
+    this.phases.delete(id);
+    this.prefer([id]);
+    this.tell();
   }
 
   /** Songs may have got another recording back by undoing: go by what they are now. */

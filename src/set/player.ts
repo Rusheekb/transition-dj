@@ -24,6 +24,8 @@ export type Playing =
 export type PlayProblem =
   /** The browser wants another press before it lets sound out. */
   | 'blocked'
+  /** Something else took the sound away: a call, another app, or the screen going off. */
+  | 'interrupted'
   /** One of the songs has no sound to play. */
   | 'no-sound'
   /** A clip is too short, or something went wrong. */
@@ -37,6 +39,8 @@ export interface PlayerState {
   /** Songs that a 'no-sound' or 'failed' is about. */
   about: string[];
   length: AuditionLength;
+  /** It played to its end, and was not stopped on the way. */
+  ended: boolean;
 }
 
 /** One change-over, planned. */
@@ -50,14 +54,14 @@ export interface Take {
 }
 
 export interface PlayerDeps {
-  engine: Pick<MixEngine, 'playTransition' | 'playDeck' | 'prepare' | 'stop' | 'wake' | 'progress' | 'position' | 'onEnded'>;
+  engine: Pick<MixEngine, 'playTransition' | 'playDeck' | 'prepare' | 'stop' | 'wake' | 'progress' | 'position' | 'onEnded' | 'onInterrupted'>;
   shelf: Pick<Shelf, 'part'>;
   finder: Pick<Finder, 'ready' | 'whenReady' | 'prefer' | 'ref'>;
   store: SetStore;
   stretch: PreviewRequest['stretch'];
 }
 
-const IDLE: PlayerState = { now: null, phase: 'idle', problem: null, about: [], length: 'short' };
+const IDLE: PlayerState = { now: null, phase: 'idle', problem: null, about: [], length: 'short', ended: false };
 const TAKES_KEPT = 300;
 /** How much of a whole song is played when it is heard on its own. */
 const ALONE_SECONDS = 75;
@@ -72,12 +76,19 @@ export class Player {
   keyLock = true;
   /** Called when something has played to its end by itself, not when it was stopped. */
   onFinished: ((what: Playing) => void) | null = null;
+  /** Called when something else has taken the sound away. */
+  onInterrupted: (() => void) | null = null;
 
   constructor(private deps: PlayerDeps) {
     deps.engine.onEnded = () => {
       const { now } = this.state;
-      this.set({ ...this.state, phase: 'idle' });
+      this.set({ ...this.state, phase: 'idle', ended: true });
       if (now) this.onFinished?.(now);
+    };
+    deps.engine.onInterrupted = () => {
+      this.stop();
+      this.fail('interrupted', []);
+      this.onInterrupted?.();
     };
   }
 
@@ -144,8 +155,8 @@ export class Player {
     if (!refA || !refB) throw new Error('no sound');
     const { plan, leadBars, tailBars } = take.pair;
     const what = { plan, a: take.a.side.analysis, b: take.b.side.analysis, leadBars, tailBars };
-    const { aOffset, bSpan } = timing(what);
-    const [a, b] = await Promise.all([this.deps.shelf.part(refA, aOffset, plan.aEnd + 0.2), this.deps.shelf.part(refB, plan.bStart, plan.bStart + bSpan + 0.1)]);
+    const { aOffset, bFrom, bSpan } = timing(what);
+    const [a, b] = await Promise.all([this.deps.shelf.part(refA, aOffset, plan.aEnd + 0.2), this.deps.shelf.part(refB, bFrom, plan.bStart + bSpan + 0.1)]);
     return { ...what, bufferA: a.buffer, fromA: a.from, bufferB: b.buffer, fromB: b.from, keyLock: this.keyLock, stretch: this.deps.stretch, gainA: take.a.gain, gainB: take.b.gain };
   }
 
@@ -235,7 +246,7 @@ export class Player {
     this.unnoteHeard();
     this.deps.engine.stop();
     const turn = ++this.turn;
-    this.set({ now, phase: 'getting-ready', problem: null, about: [], length });
+    this.set({ now, phase: 'getting-ready', problem: null, about: [], length, ended: false });
     return turn;
   }
 

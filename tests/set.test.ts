@@ -3,8 +3,10 @@ import { readIntake } from '../src/lib/intake';
 import type { Resolution } from '../src/lib/resolve';
 import type { FoundSong } from '../src/lib/sources/apple';
 import {
+  addPair,
   addSongs,
   attachFile,
+  backToClip,
   changeRecording,
   copySet,
   createSet,
@@ -20,6 +22,7 @@ import {
   placeSong,
   readWorkspace,
   removeSong,
+  renameSet,
   setAside,
   setOrder,
   settleSong,
@@ -140,6 +143,75 @@ describe('what was decided about a pair', () => {
   });
 });
 
+describe('what is remembered about songs that were taken out', () => {
+  const answered = () => {
+    let ws = start();
+    const [a, b, c, d] = currentSet(ws).order;
+    ws = notePair(ws, a, b, { verdict: 'works', heard: true });
+    ws = notePair(ws, b, c, { verdict: 'no', heard: true });
+    ws = notePair(ws, c, d, { heard: true });
+    return { ws, a, b, c, d };
+  };
+
+  it('is there again when the same song is pasted again, also after a reload', () => {
+    const { ws, a, b, c, d } = answered();
+    const left = [a, b, d].reduce(removeSong, ws);
+    const kept = readWorkspace(JSON.parse(JSON.stringify(tidy(left))))!;
+    expect(currentSet(kept).order).toEqual([c]);
+    // Nothing but having been heard is known about this one.
+    expect(kept.songs[d]).toBeUndefined();
+    const again = addSongs(kept, paste('Bicep - Glue\nFisher - Losing It')).ws;
+    expect(currentSet(again).order).toEqual([c, b, a]);
+    expect(again.pairs[pairKey(a, b)]?.verdict).toBe('works');
+    expect(again.pairs[pairKey(b, c)]?.verdict).toBe('no');
+  });
+
+  it('goes when there is too much of it, the oldest first', () => {
+    let ws = addSongs(emptyWorkspace(), paste('Bicep - Glue')).ws;
+    const [glue] = currentSet(ws).order;
+    const songs = { ...ws.songs };
+    const pairs = { ...ws.pairs };
+    for (let i = 0; i < 1003; i++) {
+      songs[`old${i}`] = { ...songs[glue], id: `old${i}`, title: `Song ${i}` };
+      pairs[pairKey(glue, `old${i}`)] = { verdict: 'works' };
+    }
+    ws = tidy({ ...ws, songs, pairs });
+    expect(Object.keys(ws.songs)).toHaveLength(1001);
+    expect([ws.songs.old0, ws.songs.old2, ws.songs.old3?.title, ws.songs[glue]?.title]).toEqual([undefined, undefined, 'Song 3', 'Glue']);
+    expect(Object.keys(ws.pairs)).toHaveLength(1000);
+  });
+
+  it('leaves out the example songs', () => {
+    let ws = addSongs(emptyWorkspace(), [
+      { title: 'One', artist: 'Page', audio: { kind: 'demo', id: 'one' }, asked: { text: '', title: 'One', artist: 'Page' } },
+      { title: 'Two', artist: 'Page', audio: { kind: 'demo', id: 'two' }, asked: { text: '', title: 'Two', artist: 'Page' } },
+    ]).ws;
+    const [one, two] = currentSet(ws).order;
+    ws = notePair(ws, one, two, { verdict: 'works' });
+    expect(Object.keys(tidy(ws).pairs)).toHaveLength(1);
+    ws = [one, two].reduce(removeSong, ws);
+    expect(tidy(ws)).toMatchObject({ songs: {}, pairs: {} });
+  });
+});
+
+describe('bringing in two songs that go together', () => {
+  it('puts the missing one next to the one that is there, or both at the end', () => {
+    let ws = start('Fisher - Losing It\nBicep - Glue\nEric Prydz - Opus\nCamelPhat - Cola\nMoby - Go');
+    const [a, b, c, d, e] = currentSet(ws).order;
+    ws = [b, d, e].reduce(setAside, ws);
+    expect(currentSet(addPair(ws, a, b)).order).toEqual([a, b, c]);
+    expect(currentSet(addPair(ws, b, c)).order).toEqual([a, b, c]);
+    const both = currentSet(addPair(ws, d, e));
+    expect(both.order).toEqual([a, c, d, e]);
+    expect(both.crate).toEqual([b]);
+    expect(addPair(ws, a, c)).toBe(ws);
+    expect(addPair(ws, a, a)).toBe(ws);
+    // One that comes from another set was never pasted into this one, and going back to that order must not lose it.
+    const other = addPair(createSet(ws), a, b);
+    expect(currentSet(other).pasted).toEqual([a, b]);
+  });
+});
+
 describe('finding out what a song is', () => {
   it('fills in the song and keeps its place', () => {
     const ws = start();
@@ -160,6 +232,23 @@ describe('finding out what a song is', () => {
     expect(currentSet(joined.ws).order).toEqual([losing, glue]);
     expect(joined.ws.pairs).toEqual({ [pairKey(losing, glue)]: { verdict: 'works' } });
     expect(joined.ws.songs[link]).toBeUndefined();
+  });
+
+  it('can go back from a file to the clip there was before', () => {
+    let ws = start('Bicep - Glue\nEric Prydz - Opus');
+    const [glue, opus] = currentSet(ws).order;
+    ws = settleSong(ws, glue, found(apple('9', 'Glue', 'Bicep'))).ws;
+    ws = notePair(ws, glue, opus, { verdict: 'works', clips: true });
+    ws = attachFile(ws, glue, { id: 'f1', title: 'Glue', artist: 'Bicep', bpm: 130, key: { pc: 0, mode: 'minor' }, energy: 7, duration: 270 });
+    expect(ws.songs[glue].audio).toEqual({ kind: 'file', id: 'f1' });
+    // The clip is still known after the page was closed.
+    ws = readWorkspace(JSON.parse(JSON.stringify(ws)))!;
+    ws = backToClip(ws, glue);
+    // Its numbers were those of the file, and the page is not to give it that file again by itself.
+    expect(ws.songs[glue]).toMatchObject({ audio: { kind: 'apple', id: '9', country: 'us' }, bpm: undefined, numbers: undefined, byHand: true });
+    expect(ws.songs[glue].clip).toBeUndefined();
+    expect(ws.pairs[pairKey(glue, opus)]?.verdict).toBe('works');
+    expect(backToClip(ws, opus)).toBe(ws);
   });
 
   it('keeps the place when a recording is swapped by hand, and everything when it is replaced by a file', () => {
@@ -198,6 +287,19 @@ describe('several sets', () => {
     expect(currentSet(ws).order).toEqual([]);
     expect(Object.keys(tidy(ws).songs)).toEqual([]);
   });
+
+  it('leaves no blank sets behind, but keeps one that has got a name', () => {
+    let ws = start('Fisher - Losing It\nBicep - Glue');
+    const first = ws.current;
+    ws = openSet(createSet(ws), first);
+    expect(ws.sets.map((s) => s.name)).toEqual(['My set']);
+    ws = openSet(renameSet(createSet(ws), 'Friday, late'), first);
+    expect(ws.sets.map((s) => s.name)).toEqual(['My set', 'Friday, late']);
+    // Nothing is lost by turning to the set one is in, or to one that is not there.
+    ws = createSet(ws);
+    expect(openSet(ws, ws.current)).toBe(ws);
+    expect(openSet(ws, 'nowhere')).toBe(ws);
+  });
 });
 
 describe('the store', () => {
@@ -222,6 +324,29 @@ describe('the store', () => {
     store.undo();
     store.act('Removed Glue', (ws) => removeSong(ws, b));
     expect(store.redoLabel).toBeNull();
+  });
+
+  it('counts an answer as work on the set, but not a play or a look at another set', () => {
+    vi.useFakeTimers({ now: 1_000 });
+    try {
+      const store = new SetStore(memory());
+      store.act('Added 2 songs', (ws) => addSongs(ws, paste('Fisher - Losing It\nBicep - Glue')).ws);
+      const [a, b] = currentSet(store.get()).order;
+      vi.setSystemTime(2_000);
+      store.learn((ws) => notePair(ws, a, b, { heard: true }));
+      expect(currentSet(store.get()).changedAt).toBe(1_000);
+      vi.setSystemTime(3_000);
+      store.act('Works', (ws) => notePair(ws, a, b, { verdict: 'works' }));
+      expect(currentSet(store.get()).changedAt).toBe(3_000);
+      const first = store.get().current;
+      vi.setSystemTime(4_000);
+      store.act('Started a new set', (ws) => createSet(ws));
+      vi.setSystemTime(5_000);
+      store.act('Opened the first', (ws) => openSet(ws, first));
+      expect(currentSet(store.get()).changedAt).toBe(3_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('ignores an action that changes nothing', () => {
@@ -261,7 +386,7 @@ describe('the store', () => {
       const store = new SetStore(disk);
       store.act('Added songs', (ws) => addSongs(ws, paste('Fisher - Losing It (125 BPM, 8A)\nBicep - Glue')).ws);
       const [a, b] = currentSet(store.get()).order;
-      store.act('Marked', (ws) => notePair(ws, a, b, { verdict: 'no', style: 'echo', spot: 2, note: 'too busy', heard: true }));
+      store.act('Changed the transition', (ws) => notePair(ws, a, b, { style: 'echo', spot: 2, heard: true }));
       expect(disk.writes).toBe(0);
       vi.advanceTimersByTime(400);
       expect(disk.writes).toBe(1);

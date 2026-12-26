@@ -108,8 +108,9 @@ class AnalysisClient {
     return r;
   }
 
-  async stretch(channels: Float32Array[], sampleRate: number, rate: number): Promise<Float32Array[]> {
-    const r = await this.send(STRETCH_WORKER, (job) => ({ type: 'stretch', job, channels, sampleRate, rate }), channels.map((c) => c.buffer));
+  /** Faster or slower: with the pitch kept and the hits near these beats in time, or without beats like a record. */
+  async stretch(channels: Float32Array[], sampleRate: number, rate: number, beats: number[] | null): Promise<Float32Array[]> {
+    const r = await this.send(STRETCH_WORKER, (job) => ({ type: 'stretch', job, channels, sampleRate, rate, beats }), channels.map((c) => c.buffer));
     if (r.type !== 'stretched') throw new Error('Unexpected worker reply');
     return r.channels;
   }

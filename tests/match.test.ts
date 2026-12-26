@@ -124,6 +124,13 @@ describe('choosing the song that was meant', () => {
     expect(alone.map((m) => m.candidate.artist)).toEqual(['FISHER', 'Anna Clendening']);
   });
 
+  it('tells songs in other alphabets apart, down to the small signs', () => {
+    const results = [have('ヨルシカ', 'カラス'), have('ヨルシカ', 'ガラス'), have('ヨルシカ', '花')];
+    expect(best(want('ヨルシカ', 'ガラス'), results)?.name).toBe('ヨルシカ – ガラス');
+    expect(rankMatches(want('ヨルシカ', 'ガラス'), results).map((m) => m.confidence > 0.95)).toEqual([true]);
+    expect(best(want('Кино', 'Группа крови'), [have('Кино', 'Пачка сигарет'), have('КИНО', 'Группа Крови')])).toEqual({ name: 'КИНО – Группа Крови', sure: true });
+  });
+
   it('forgives small typos and nothing larger', () => {
     expect(best(want('Fischer', 'Loosing It'), [have('FISHER', 'Losing It')])?.name).toBe('FISHER – Losing It');
     expect(best(want('Bicep', 'Glue'), [have('Bicep', 'Apricots'), have('Glue', 'Sticky')])).toBeNull();

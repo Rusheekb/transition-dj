@@ -77,6 +77,46 @@ describe('reading Apple’s answers', () => {
     expect([songs.length, total]).toEqual([2, 3]);
   });
 
+  it('tells explicit and cleaned versions apart, and says whose song it is', () => {
+    const [explicit, cleaned, plain] = ['explicit', 'cleaned', 'notExplicit'].map((trackExplicitness) => readSong(raw(1, { trackExplicitness, artistId: 480113 }), 'us')!);
+    expect([explicit.explicit, explicit.clean]).toEqual([true, undefined]);
+    expect([cleaned.explicit, cleaned.clean]).toEqual([false, true]);
+    expect([plain.explicit, plain.clean]).toEqual([false, undefined]);
+    expect(plain.artistId).toBe('480113');
+  });
+
+  it('lists everything by an artist, the explicit songs included', async () => {
+    const calls: string[] = [];
+    const apple = source(async (url) => {
+      calls.push(String(url));
+      return answer([{ wrapperType: 'artist', artistId: 480113, artistName: 'FISHER' }, raw(1), raw(2, { trackExplicitness: 'explicit' })]);
+    });
+    // The first row is the artist, not a song.
+    expect((await apple.songsBy('480113', 'gb')).map((s) => [s.id, s.explicit, s.country])).toEqual([
+      ['1', false, 'gb'],
+      ['2', true, 'gb'],
+    ]);
+    const sent = new URL(calls[0]);
+    expect(sent.pathname).toBe('/lookup');
+    expect(Object.fromEntries(sent.searchParams)).toEqual({ id: '480113', entity: 'song', limit: '200', country: 'GB' });
+    expect(await apple.songsBy('not-an-id', 'gb')).toEqual([]);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('finds artists by name', async () => {
+    const calls: string[] = [];
+    const apple = source(async (url) => {
+      calls.push(String(url));
+      return answer([{ wrapperType: 'artist', artistId: 480113, artistName: 'FISHER' }, { wrapperType: 'artist', artistName: 'No Id' }, { wrapperType: 'artist', artistId: 9 }]);
+    });
+    expect(await apple.artists('Fisher', 'us')).toEqual([{ id: '480113', name: 'FISHER' }]);
+    const sent = new URL(calls[0]);
+    expect(sent.pathname).toBe('/search');
+    expect(Object.fromEntries(sent.searchParams)).toEqual({ term: 'Fisher', entity: 'musicArtist', limit: '5', country: 'US' });
+    expect(await apple.artists(' ', 'us')).toEqual([]);
+    expect(calls).toHaveLength(1);
+  });
+
   it('works out a storefront from the browser’s languages', () => {
     expect(likelyCountry(['en-GB', 'en'])).toBe('gb');
     expect(likelyCountry(['fr', 'fr-CA'])).toBe('ca');
@@ -107,6 +147,62 @@ describe('when Apple does not answer', () => {
     const err = await result;
     expect(err).toBeInstanceOf(SourceError);
     expect((err as SourceError).reason).toBe('busy');
+  });
+
+  it('tells an empty answer about one song from no answers at all', async () => {
+    const calls: string[] = [];
+    let silent = false;
+    const apple = source(async (url) => {
+      calls.push(new URL(String(url)).search);
+      return answer(silent || String(url).includes('nowhere') ? [] : [raw(1)]);
+    });
+    const known = '?id=1613600188&entity=song&country=US';
+
+    // Nothing has been heard from Apple yet, so a song that is certainly there is asked for.
+    expect(await apple.search('nowhere', 'us')).toEqual([]);
+    expect(await apple.answering()).toBe(true);
+    expect(calls.slice(1)).toEqual([known]);
+
+    // That answer is still fresh, so there is no need to ask again.
+    silent = true;
+    expect(await apple.search('x', 'us')).toEqual([]);
+    expect(await apple.answering()).toBe(true);
+    expect(calls).toHaveLength(3);
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await apple.answering()).toBe(false);
+    silent = false;
+    expect(await apple.answering()).toBe(true);
+    expect(calls.slice(3)).toEqual([known, known]);
+  });
+
+  it('believes an empty answer for good only between two full ones without a minute of silence', async () => {
+    let silent = false;
+    const apple = source(async (url) => answer(silent || String(url).includes('nowhere') ? [] : [raw(1)]));
+    const empty = async () => {
+      await apple.search('nowhere', 'us');
+      return Date.now();
+    };
+    // Before the first full answer, nobody knows.
+    const first = await empty();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await apple.wasAnswering(first, first)).toBe(false);
+
+    const second = await empty();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await apple.wasAnswering(second, second)).toBe(true);
+    expect(await apple.wasAnswering(first, second)).toBe(false);
+
+    // A minute of silence, and an answer again after it: what came back empty in that minute may be there.
+    silent = true;
+    const third = await empty();
+    expect(await apple.wasAnswering(third, third)).toBe(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    silent = false;
+    expect(await apple.wasAnswering(third, third)).toBe(false);
+    const fourth = await empty();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await apple.wasAnswering(fourth, fourth)).toBe(true);
   });
 
   it('switches to the sandboxed fallback when direct requests are refused', async () => {

@@ -2,20 +2,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { analysisClient } from './audio/analysisClient';
 import { decodeFile, monoMix } from './audio/engine';
 import type { MusicalKey } from './lib/camelot';
-import { analyzeFeatures } from './lib/dsp/analyze';
 import {
   FEATURE_VERSION,
   MemoryLibrary,
   fileId,
   linkId,
   looksLikeAudio,
-  nameFromFile,
+  measureTrack,
   openLibrary,
   summarise,
+  trackName,
   type LibraryStore,
   type LibraryTrack,
   type TrackPayload,
 } from './lib/library';
+import { NoDecoder, readTags, type FileTags } from './lib/tags';
 import type { FrameFeatures, TrackAnalysis, WaveformData } from './lib/types';
 
 export const MAX_TRACK_MINUTES = 20;
@@ -88,18 +89,25 @@ export interface LibraryState {
   clear: () => void;
 }
 
-function describe(file: File, analysis: TrackAnalysis, hasAudio: boolean): LibraryTrack {
+function describe(file: File, tags: FileTags, analysis: TrackAnalysis): LibraryTrack {
   return {
     id: fileId(file),
     kind: 'audio',
-    ...nameFromFile(file.name),
+    ...trackName(file.name, tags),
     addedAt: Date.now(),
-    ...summarise(analysis),
-    hasAudio,
+    ...summarise(analysis, tags),
+    tags: { bpm: tags.bpm, key: tags.key },
+    hasAudio: false,
     fileName: file.name,
     size: file.size,
     v: FEATURE_VERSION,
   };
+}
+
+/** A track saved before tags were read, whose file has turned up again: call it what the file does. */
+async function retell(s: LibraryStore, track: LibraryTrack, file: File): Promise<LibraryTrack> {
+  const { bpm, key, ...name } = await readTags(file);
+  return (await s.patch(track.id, { ...trackName(file.name, name), key: key ?? track.key, tags: { bpm, key } })) ?? track;
 }
 
 export function useLibrary(): LibraryState {
@@ -153,9 +161,9 @@ export function useLibrary(): LibraryState {
       try {
         const s = await store();
         const existing = await s.get(fileId(file));
-        const options = existing?.v === FEATURE_VERSION ? existing.options : {};
-        const analysis = analyzeFeatures(features, options);
-        const record = describe(file, analysis, false);
+        const tags = await readTags(file);
+        const analysis = measureTrack(features, tags, existing?.v === FEATURE_VERSION ? existing.options : {});
+        const record = describe(file, tags, analysis);
         if (existing) record.addedAt = existing.addedAt;
         // Ask the browser not to evict the library under storage pressure. Best effort.
         navigator.storage?.persist?.().catch(() => undefined);
@@ -186,13 +194,13 @@ export function useLibrary(): LibraryState {
         const existing = await s.get(fileId(file));
         if (existing && existing.v === FEATURE_VERSION && existing.hasAudio) {
           already++;
-          track = existing;
+          track = existing.tags ? existing : await retell(s, existing, file);
         } else {
           let buffer: AudioBuffer;
           try {
             buffer = await decodeFile(file);
-          } catch {
-            throw new Error('could not be read as audio');
+          } catch (error) {
+            throw new Error(error instanceof NoDecoder ? error.problem : 'could not be read as audio');
           }
           if (buffer.duration > MAX_TRACK_MINUTES * 60) throw new Error(`is longer than ${MAX_TRACK_MINUTES} minutes (a full mix, not a single track)`);
           if (buffer.duration < MIN_TRACK_SECONDS) throw new Error('is too short to find phrases in');
@@ -230,7 +238,7 @@ export function useLibrary(): LibraryState {
     (files, onFile) => {
       const audio = files.filter(looksLikeAudio);
       if (!audio.length) {
-        setProblems([files.length ? 'None of those files are audio. Add MP3, WAV, FLAC, M4A or OGG files.' : 'No files were found there.']);
+        setProblems([files.length ? 'None of those files are audio. Add MP3, WAV, AIFF, FLAC, M4A or OGG files.' : 'No files were found there.']);
         return;
       }
       setProblems([]);
@@ -301,7 +309,7 @@ export function useLibrary(): LibraryState {
   const saveGrid = useCallback<LibraryState['saveGrid']>(
     (id, analysis) => {
       store()
-        .then((s) => s.patch(id, summarise(analysis)))
+        .then(async (s) => s.patch(id, summarise(analysis, (await s.get(id))?.tags)))
         .then(refresh)
         .catch(() => undefined);
     },
@@ -315,7 +323,7 @@ export function useLibrary(): LibraryState {
         const current = await s.get(id);
         if (!current) return;
         // A grid correction made under the old analysis may not fit the new one, so it is dropped.
-        await s.put({ ...current, ...summarise(analyzeFeatures(features, {})), v: FEATURE_VERSION }, { features, waveform });
+        await s.put({ ...current, ...summarise(measureTrack(features, current.tags ?? {}), current.tags), v: FEATURE_VERSION }, { features, waveform });
         await refresh();
       } catch {
         // The track still plays from what was just analysed; it will be retried next time.

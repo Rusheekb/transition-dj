@@ -4,10 +4,10 @@ import { parseLink } from './intake';
 /**
  * Song links.
  *
- * Streaming services do not let a web page read a song's audio, so a link can
- * never produce a bar-by-bar transition plan. What a link can give is the
- * song's name, through each service's public oEmbed endpoint; the name is then
- * looked up in a table of known tempos and keys.
+ * Streaming services do not let a web page read a song's audio. What a link can
+ * give is the song's name, through each service's public oEmbed endpoint. With
+ * the name, a set finds a clip that can be played (see `resolve.ts`), and the
+ * table of known tempos and keys in here says what the song goes with.
  */
 
 export type LinkProvider = 'spotify' | 'youtube' | 'soundcloud';
@@ -159,14 +159,14 @@ interface RawIndex {
   songs: [string, string, number, number, number, number, number][];
 }
 
-/** Lower-case and unaccented, punctuation turned into spaces. Keeps every word. */
+/** Lower-case and unaccented, punctuation turned into spaces. Keeps every word, in any alphabet. */
 export function plainWords(text: string): string {
   return text
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/&/g, ' and ')
-    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
     .trim();
 }
 

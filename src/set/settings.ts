@@ -1,8 +1,8 @@
 /** Choices about how the set page looks and plays, kept in this browser. */
 
 export interface Settings {
-  /** Show tempo and key next to each song. */
-  numbers: boolean;
+  /** Show tempo and key next to each song. 'fits': where there is room for them. */
+  numbers: 'fits' | 'on' | 'off';
   /** Keep a song's pitch when its speed changes. */
   keepPitch: boolean;
   /** Go on to the next change-over without being asked. */
@@ -17,16 +17,18 @@ export interface Settings {
 
 const KEY = 'transition-dj:set-settings';
 
-export const DEFAULTS: Settings = { numbers: true, keepPitch: true, goOn: false, onlyPlay: false, knowsAnswers: false, toldToSave: false };
+export const DEFAULTS: Settings = { numbers: 'fits', keepPitch: true, goOn: false, onlyPlay: false, knowsAnswers: false, toldToSave: false };
 
 export function readSettings(): Settings {
   const settings = { ...DEFAULTS };
   try {
     const saved: unknown = JSON.parse(window.localStorage.getItem(KEY) ?? 'null');
     if (saved && typeof saved === 'object') {
+      const { numbers, ...switches } = saved as Partial<Settings>;
+      if (numbers === 'on' || numbers === 'off') settings.numbers = numbers;
       for (const name of Object.keys(DEFAULTS) as (keyof Settings)[]) {
-        const value = (saved as Partial<Settings>)[name];
-        if (typeof value === 'boolean') settings[name] = value;
+        const value = name === 'numbers' ? undefined : switches[name];
+        if (name !== 'numbers' && typeof value === 'boolean') settings[name] = value;
       }
     }
   } catch {

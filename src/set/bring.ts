@@ -142,23 +142,28 @@ export function bring(deps: BringDeps, intake: Intake, where: 'order' | 'crate' 
 // ── Files ───────────────────────────────────────────────────────────────────
 
 const LIST_FILE = /\.(txt|text|csv|tsv|m3u8?|xml|nml)$/i;
+/** What `saveCopy` makes. Whether it really is one is only known when it is read. */
+const COPY_FILE = /\.json$/i;
 /** A rekordbox collection of tens of thousands of tracks is still under this. */
 const LIST_FILE_LIMIT = 80 * 1024 * 1024;
 
 export interface SortedFiles {
   audio: File[];
   lists: File[];
-  /** Names of files that are neither. */
+  /** Copies of all sets, to be opened with `readCopy`. */
+  copies: File[];
+  /** Names of files that are none of these. */
   other: string[];
 }
 
 export function sortFiles(files: File[]): SortedFiles {
-  const out: SortedFiles = { audio: [], lists: [], other: [] };
+  const out: SortedFiles = { audio: [], lists: [], copies: [], other: [] };
   for (const file of files) {
     // Folders bring along hidden files and cover pictures that nobody meant to add.
     if (/^\.|^(thumbs\.db|desktop\.ini)$/i.test(file.name)) continue;
     // Playlist files are often announced as "audio/x-mpegurl", so the name decides first.
     if (LIST_FILE.test(file.name) && file.size <= LIST_FILE_LIMIT) out.lists.push(file);
+    else if (COPY_FILE.test(file.name) && file.size <= LIST_FILE_LIMIT) out.copies.push(file);
     else if (looksLikeAudio(file)) out.audio.push(file);
     else if (/^text\//.test(file.type) && file.size <= LIST_FILE_LIMIT) out.lists.push(file);
     else out.other.push(file.name);

@@ -1,14 +1,15 @@
 import { memo, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { GRADE_NAME, type PairFit } from '../../lib/pair';
+import { GRADE_NAME, KEY_SURE, type PairFit } from '../../lib/pair';
 import { formatBpm } from '../../lib/format';
 import { numbersFit } from '../../set/arrange';
 import { useDesk, useFinder, usePlayerState, useRunState, useSessionNews, useWorkspace } from '../../set/hooks';
 import { currentSet, ownFiles, pairKey, type SetSong } from '../../set/model';
 import { VERDICT_WORDS, reasons, songName, songTag, verdictWords, type Tag } from '../../set/words';
 import { KeyChip } from '../bits';
+import { glide } from '../glide';
 import { FitMark } from './FitMark';
 import { Icon } from './icons';
-import { useUi } from './ui';
+import { useNumbers, useUi } from './ui';
 
 /** The running order: every song, and between every two a button that plays one into the other. */
 
@@ -28,7 +29,8 @@ export function Cover({ song }: { song: SetSong | undefined }) {
 
 export function Numbers({ song }: { song: SetSong }) {
   if (song.bpm === undefined && !song.key) return null;
-  const sure = song.numbers !== 'measured' || (song.keyTrust ?? 1) >= 0.5;
+  // The same limit as for the words, so that a key without a question mark never stands beside "probably".
+  const sure = song.numbers !== 'measured' || (song.keyTrust ?? 1) >= KEY_SURE;
   return (
     <span className={`song-numbers ${song.numbers === 'measured' ? '' : 'song-numbers-told'}`}>
       {song.bpm !== undefined && (
@@ -69,6 +71,7 @@ const Join = memo(function Join({ from, to, names, fit, state, words: said, here
       type="button"
       className={`join ${state ? `join-${state}` : ''} ${here ? 'join-here' : ''}`}
       data-join={pairKey(from, to)}
+      aria-current={here || undefined}
       aria-pressed={sounding}
       aria-label={`Hear “${names[0]}” go into “${names[1]}”. ${fit ? `${GRADE_NAME[fit.grade]}: ${reasons(fit)}` : 'Fit not known yet'}.${words ? ` ${words}.` : ''}`}
       onClick={(e) => {
@@ -146,20 +149,19 @@ function useKeepInView(joinKey: string | null, sounding: boolean, listRef: React
       window.removeEventListener('touchmove', note);
     };
   }, []);
-  const first = useRef(true);
+  const last = useRef({ joinKey, sounding });
   useEffect(() => {
-    if (first.current || !joinKey) {
-      first.current = false;
-      return;
-    }
+    const before = last.current;
+    last.current = { joinKey, sounding };
+    // Only when something was started or gone to. Whatever is on the player when the page opens can wait.
+    if (!joinKey || (before.joinKey === joinKey && (before.sounding || !sounding))) return;
     if (performance.now() - scrolledAt.current < READING_MS) return;
     const join = listRef.current?.querySelector<HTMLElement>(`[data-join="${CSS.escape(joinKey)}"]`);
     if (!join) return;
     const { top, bottom } = join.getBoundingClientRect();
     const player = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--player-height')) || 0;
     if (top > 90 && bottom < window.innerHeight - player - 90) return;
-    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    join.scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' });
+    join.scrollIntoView({ block: 'center', behavior: glide() });
   }, [joinKey, sounding, listRef]);
 }
 
@@ -171,6 +173,7 @@ export function SongList() {
   const news = useSessionNews();
   const state = useRunState();
   const player = usePlayerState();
+  const numbers = useNumbers();
   const set = currentSet(ws);
   const listRef = useRef<HTMLOListElement>(null);
   const [dragging, setDragging] = useState<{ id: string; to: number } | null>(null);
@@ -230,6 +233,7 @@ export function SongList() {
         grip.removeEventListener('pointerup', done);
         grip.removeEventListener('pointercancel', done);
         setDragging(null);
+        run.occupy('drag', false);
         if (m.type === 'pointerup' && to !== from) run.move(id, to);
       };
       grip.addEventListener('pointermove', move);
@@ -237,6 +241,7 @@ export function SongList() {
       grip.addEventListener('pointercancel', done);
       frame = requestAnimationFrame(scroll);
       setDragging({ id, to });
+      run.occupy('drag', true);
     },
     [run, session],
   );
@@ -258,7 +263,7 @@ export function SongList() {
       names={[songName(ws.songs[from]), songName(ws.songs[to])]}
       fit={numbersFit(ws, from, to, settings.keepPitch)}
       state={stateOf(from, to)}
-      words={number ? `Trying, number ${number}` : verdictWords(ws.pairs[pairKey(from, to)], ownFiles(ws, from, to))}
+      words={number ? (verdictWords(ws.pairs[pairKey(from, to)], ownFiles(ws, from, to)) ?? `Trying, number ${number}`) : verdictWords(ws.pairs[pairKey(from, to)], ownFiles(ws, from, to))}
       here={isHere(from, to)}
       onPress={press}
     />
@@ -276,19 +281,19 @@ export function SongList() {
         const drop = !dragging || dragging.to === dragFrom ? '' : dragging.to === i ? (dragging.to < dragFrom ? 'drop-before' : 'drop-after') : '';
         return (
           <li key={id} data-row className={`${dragging?.id === id ? 'dragging' : ''} ${drop}`}>
-            {triedHere && at && <Tried song={triedHere} number={tried.indexOf(at.to) + 1} join={join(at.from, at.to, tried.indexOf(at.to) + 1)} />}
+            {triedHere && at && <Tried song={triedHere} join={join(at.from, at.to, tried.indexOf(at.to) + 1)} />}
             {before && !triedHere && join(before, id)}
             <Row
               song={song}
               number={i + 1}
               total={total}
               tag={songTag(song, finder.phase(id), news.isReading(id))}
-              numbers={settings.numbers}
+              numbers={numbers}
               part={over || !at ? null : at.from === id ? 'first' : at.to === id && !trying ? 'second' : null}
               onOpen={openSong}
               onGrip={onGrip}
             />
-            {last && at && <Tried song={last} number={tried.indexOf(at.to) + 1} join={join(at.from, at.to, tried.indexOf(at.to) + 1)} />}
+            {last && at && <Tried song={last} join={join(at.from, at.to, tried.indexOf(at.to) + 1)} />}
           </li>
         );
       })}
@@ -297,7 +302,7 @@ export function SongList() {
 }
 
 /** A song being tried in a place that is not its own. */
-function Tried({ song, number, join }: { song: SetSong; number: number; join: React.ReactNode }) {
+function Tried({ song, join }: { song: SetSong; join: React.ReactNode }) {
   return (
     <div className="tried">
       {join}
@@ -307,7 +312,7 @@ function Tried({ song, number, join }: { song: SetSong; number: number; join: Re
           <strong>{songName(song)}</strong>
           {song.artist && <span>{song.artist}</span>}
         </span>
-        <span className="tried-note">{number > 1 ? `Number ${number} here. ` : ''}“Works” puts it in this place</span>
+        <span className="tried-note">Nothing has changed yet. “Works” puts it in this place.</span>
       </div>
     </div>
   );
