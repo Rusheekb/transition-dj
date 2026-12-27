@@ -357,6 +357,38 @@ function withLinks(lines: string[]): string[] {
   return out;
 }
 
+const wordsIn = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/** An unreleased track in a tracklist has no name to look up: "ID - ID", "Unknown Artist - ID (Unreleased)", "???". */
+function isUnnamed(text: string): boolean {
+  const words = wordsIn(text);
+  if (!words.length) return text.includes('?');
+  const none = (list: string[]) => list.some((w) => w === 'id' || w === 'unknown') && list.every((w) => ['id', 'unknown', 'artist', 'track', 'title'].includes(w));
+  const outside = wordsIn(text.replace(/[([][^()[\]]*[)\]]/g, ' '));
+  // "Unknown (To You)" is a song, so one such word in front of a bracket is not enough.
+  return none(words) || (none(outside) && (outside.length > 1 || /unreleased|forthcoming|dub ?plate/i.test(text)));
+}
+
+/** The reason given for a line that stands above or between the songs of a list and is none. */
+export const HEADING = 'A heading';
+const LIST_WORDS = /^(?:(?:the|full|complete|official)\s+)*(?:track\s?list(?:ing)?|set\s?list|play\s?list|song\s?list|tracks|songs)$/i;
+
+/** "Tracklist:", "--- later ---", "## Closing". Whatever has a number, a time or an artist is one of the songs. */
+function isHeading(line: string): boolean {
+  const text = line.trim();
+  if (text.length > 80 || /https?:/i.test(text) || /^[[(#]?\d{1,3}(?:[.):\]]|\s+[-–—]\s)/.test(text)) return false;
+  const words = text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+  if (!words || /\t|\s[-–—]\s/.test(words)) return false;
+  return /:$|^#{1,6}\s|^([-–—=*~_+|•·<>#])\1.*\1\1$/.test(text) || LIST_WORDS.test(words);
+}
+
+/** What the list is called, in its first line: "SATURDAY @ THE BASEMENT", or anything without an artist above songs that all have one. */
+function isListName(first: string, below: string[]): boolean {
+  const songs = below.filter((line) => !isHeading(line));
+  if (songs.length < 3 || first.length > 80 || /https?:|^\s*[[(#]?\d{1,3}[.):\]]|\t/i.test(first) || splitName(first.trim()).artist) return false;
+  return /\s@\s+\p{L}/u.test(first) || (songs.length > 3 && songs.every((line) => /https?:|\S\s+[-–—]\s+\S/i.test(line)));
+}
+
 function readLine(raw: string, out: Intake): void {
   const line = raw.trim();
   if (!line) return;
@@ -389,13 +421,11 @@ function readLine(raw: string, out: Intake): void {
     return;
   }
   const { text, bpm, key, seconds } = readNumbers(stripLead(row));
-  // An unreleased track in a tracklist has no name to look up: "ID - ID", "Unknown", "???".
-  const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  if (words.length ? words.length <= 2 && words.every((w) => w === 'id' || w === 'unknown') : text.includes('?')) {
+  if (isUnnamed(text)) {
     out.skipped.push({ raw: line, reason: 'An unidentified track' });
     return;
   }
-  if (words.join('').length < 2) return;
+  if (wordsIn(text).join('').length < 2) return;
   out.songs.push({ ...splitName(text), text: text.replace(/\t/g, ' '), bpm, key, seconds, raw: line });
 }
 
@@ -701,7 +731,13 @@ export function readIntake(text: string): Intake {
     out.ordered = true;
   } else if (!tryTable(clean, out)) {
     const lines = linesOf(clean);
-    for (const line of withLinks(lines)) readLine(line, out);
+    const [top, ...below] = lines.filter((line) => line.trim());
+    const name = top !== undefined && isListName(top, below) ? top : null;
+    for (const line of withLinks(lines)) {
+      // On its own, even "Setlist:" may be a song that somebody looks for.
+      if (line === name || (below.length && isHeading(line))) out.skipped.push({ raw: line.trim(), reason: HEADING });
+      else readLine(line, out);
+    }
     if (countsUp(lines)) out.ordered = true;
   }
 

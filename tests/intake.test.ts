@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { camelotLabel } from '../src/lib/camelot';
-import { MAX_INTAKE, decodeText, parseLink, readCopiedPage, readIntake, readKey, readLength } from '../src/lib/intake';
+import { HEADING, MAX_INTAKE, decodeText, parseLink, readCopiedPage, readIntake, readKey, readLength } from '../src/lib/intake';
 
 const names = (text: string) => readIntake(text).songs.map((s) => [s.artist, s.title]);
 
@@ -100,7 +100,7 @@ w/ ID - ID`);
   it('reads a set that was copied from this page back in without what stands around the songs', () => {
     const list = [
       '01. FISHER - Losing It (125 BPM, 8A)',
-      '    ↓ works, at 3:10 into the next at 0:32: take the bass out early',
+      '    ↓ works, full mix at 3:10 into the next at 0:32: take the bass out early',
       '02. Bicep - Glue (130 BPM, 4A)',
       '03. Skepta - Shutdown',
       '',
@@ -117,6 +117,41 @@ w/ ID - ID`);
     expect([read.ordered, read.skipped]).toEqual([true, []]);
     // Somebody who copied only the songs that are still to get wants those.
     expect(readIntake(list.slice(5, 7).join('\r\n')).songs.map((s) => [s.artist, s.title, s.link?.id])).toEqual([['FISHER', 'Losing It', '1']]);
+  });
+
+  it('leaves out what stands above and between the songs of a list', () => {
+    const read = (...lines: string[]) => {
+      const { songs, skipped } = readIntake(lines.join('\n'));
+      return [songs.map((s) => [s.artist, s.title].filter(Boolean).join(' - ')), skipped.map((s) => [s.raw, s.reason])];
+    };
+    expect(read('Tracklist:', '00:00 Inner City - Good Life', '03:45 Bicep - Glue', '07:30 ID - ID (Unreleased)', '11:10 ID - ID')).toEqual([
+      ['Inner City - Good Life', 'Bicep - Glue'],
+      [
+        ['Tracklist:', HEADING],
+        ['07:30 ID - ID (Unreleased)', 'An unidentified track'],
+        ['11:10 ID - ID', 'An unidentified track'],
+      ],
+    ]);
+    const songs = ['FISHER - Losing It', 'Strobe', 'Kölsch - Grey'];
+    expect(read('SATURDAY @ THE BASEMENT', ...songs, '--- maybe later ---', 'Opus', '=== Set 2 ===', '## Closing', 'Encore (or not):', 'TRACK LIST', '-----')).toEqual([
+      ['FISHER - Losing It', 'Strobe', 'Kölsch - Grey', 'Opus'],
+      ['SATURDAY @ THE BASEMENT', '--- maybe later ---', '=== Set 2 ===', '## Closing', 'Encore (or not):', 'TRACK LIST'].map((raw) => [raw, HEADING]),
+    ]);
+    // A line without an artist above songs that all have one is what the list is called.
+    const four = ['A - One', 'B - Two', '-- warm up --', 'C - Three', 'https://youtu.be/5NV6Rdv1a3I'];
+    expect(read('Birthday in Lisbon', ...four)[1]).toEqual([['Birthday in Lisbon', HEADING], ['-- warm up --', HEADING]]);
+    expect(read('1. Strobe', ...four)[0]).toContain('Strobe');
+    expect(read('Strobe', 'A - One', 'B - Two', 'Opus', 'C - Three', 'D - Four')[1]).toEqual([]);
+  });
+
+  it('does not take songs for headings', () => {
+    const songs = ['01. Warm Up:', '**FISHER - Losing It**', '- Bicep - Glue', '* Strobe', 'My Song', 'Song 2', 'B.O.T.A. (Baddest Of Them All)', '*NSYNC - Bye Bye Bye', '#1 Crush', '#Selfie', 'Unknown (To You)', 'Unknown T - Mission', 'Avicii - ID', 'Kygo - ID (Radio Edit)', 'ID (Someone Remix)', '50 Cent - In Da Club', '99 Luftballons', '- - Opus - -'];
+    const read = readIntake(songs.join('\n'));
+    expect(read.skipped).toEqual([]);
+    expect(read.songs).toHaveLength(songs.length);
+    // With nothing around it, it may be a song somebody looks for.
+    for (const alone of ['Setlist', 'Losing It:', '-- Strobe --']) expect(readIntake(alone).songs).toHaveLength(1);
+    expect(readIntake('FISHER - Losing It:\nhttps://tidal.com/browse/track/123456').songs[0]).toMatchObject({ artist: 'FISHER' });
   });
 
   it('says so when it leaves songs out', () => {

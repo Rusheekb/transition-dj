@@ -1,6 +1,6 @@
 import { camelotLabel, type RelationId } from '../lib/camelot';
 import { formatBpm } from '../lib/format';
-import { SERVICE_NAME, type ParsedLink } from '../lib/intake';
+import { HEADING, SERVICE_NAME, type ParsedLink } from '../lib/intake';
 import { BEAT_SURE, KEY_SURE, type PairFit } from '../lib/pair';
 import { isSealed } from '../lib/sealed';
 import { numbersOf } from './arrange';
@@ -354,8 +354,11 @@ export function reportLines(report: Report & Partial<Pick<FileReport, 'replacing
   if (replacing) lines.push(replacing === 1 ? 'Your file takes the place of a song that is in the set.' : `${replacing} of your files take the place of songs that are in the set.`);
   if (over) lines.push(`Only the first 200 songs were added. ${over} were left out.`);
   if (repeats) lines.push(added.length ? `${plural(repeats, 'repeat')} left out.` : new Set(report.there).size === 1 ? alreadyWords(ws, report.there[0]) : 'Those songs are in the set already.');
+  const headings = report.skipped.filter((s) => s.reason === HEADING).map((s) => `“${s.raw}”`);
+  if (headings.length > 2) lines.push(`${headings.length} headings were left out.`);
+  else if (headings.length) lines.push(`${headings.join(' and ')} ${headings.length === 1 ? 'was taken for a heading' : 'were taken for headings'} and left out.`);
   const reasons = new Map<string, number>();
-  for (const s of report.skipped) reasons.set(s.reason, (reasons.get(s.reason) ?? 0) + 1);
+  for (const s of report.skipped) if (s.reason !== HEADING) reasons.set(s.reason, (reasons.get(s.reason) ?? 0) + 1);
   for (const [reason, n] of reasons) lines.push(`${plural(n, 'line')} skipped: ${reason}.`);
   if (other.length === 1) lines.push(`“${other[0]}” is not a music file or a list of songs.`);
   else if (other.length) lines.push(`${other.length} files are neither music nor lists of songs.`);
