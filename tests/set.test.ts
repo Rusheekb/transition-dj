@@ -502,18 +502,16 @@ describe('the store', () => {
       const { id: first, order } = currentSet(two.get());
       const [x, y, z] = order;
       // The first tab still looks for songs, while somebody works in the second.
-      for (const [wait, own] of [[200, false], [0, false], [299, false], [200, true]] as const) {
-        const label = two.undoLabel;
+      for (const [wait, own] of [[200, false], [0, false], [299, false], [5, true], [200, true]] as const) {
         two.act('Works', (ws) => createSet(notePair(ws, x, y, { verdict: 'works', note: `waited ${wait}` })));
         const sets = two.get().sets.length;
         vi.advanceTimersByTime(wait);
         one.learn((ws) => patchSong(ws, z, { bpm: 120 + wait / 100 }), own);
         vi.advanceTimersByTime(2000);
         const kept = [one, two].map((tab) => [tab.get().sets.length, tab.get().pairs[pairKey(x, y)]?.note]);
-        // Both did something within a third of a second, which nobody can: then the later one counts.
-        expect(kept).toEqual(Array(2).fill(own ? [sets - 1, 'waited 299'] : [sets, `waited ${wait}`]));
-        if (!own) expect(two.undoLabel).toBe('Works');
-        else expect(label).toBe('Works');
+        // Also when both did something in quick succession: files that are being read there, and answers given here.
+        expect(kept).toEqual(Array(2).fill([sets, `waited ${wait}`]));
+        expect(two.undoLabel).toBe('Works');
         // Neither of them has anything left to tell the other.
         expect(vi.getTimerCount()).toBe(0);
       }

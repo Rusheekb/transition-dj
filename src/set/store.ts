@@ -12,6 +12,7 @@ const KEY = 'transition-dj:sets';
 /** What was there and could not be read, for whoever can repair it. */
 const DAMAGED_KEY = `${KEY}:damaged`;
 const UNDO_LIMIT = 100;
+/** What is found out comes in quick succession and is saved together. */
 const SAVE_AFTER_MS = 300;
 
 interface Step {
@@ -178,8 +179,11 @@ export class SetStore {
     if (own) {
       this.unsaved = true;
       this.borrowed = false;
+      // What somebody does is saved at once. Two tabs that both had something to save would write over each other.
+      if (this.timer) clearTimeout(this.timer);
+      this.timer = null;
     }
-    this.timer ??= setTimeout(() => this.save(), SAVE_AFTER_MS);
+    this.timer ??= setTimeout(() => this.save(), own ? 0 : SAVE_AFTER_MS);
     this.tell();
   }
 
