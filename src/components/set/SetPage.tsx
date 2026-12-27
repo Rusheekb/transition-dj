@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { filesFromDrop } from '../../lib/dropFiles';
 import { plural } from '../../lib/format';
+import { isSealed } from '../../lib/sealed';
 import { glide } from '../glide';
 import { onlyExamples, putIn, type Report } from '../../set/bring';
 import { exampleSongs } from '../../set/examples';
@@ -8,7 +9,7 @@ import { DeskContext, useDesk, useFinder, useHistory, useMedia, useRunState, use
 import { changeOvers, createSet, currentSet, pairKey, type SetSong } from '../../set/model';
 import { readSettings, saveSettings, type Settings } from '../../set/settings';
 import type { FileReport } from '../../set/session';
-import { fileNews, lengthLine, numberWords, reportLines, songName, songTag, statusLine } from '../../set/words';
+import { SEALED, fileNews, lengthLine, numberWords, reportLines, songName, songTag, statusLine } from '../../set/words';
 import { AddBox, HowToBring, PASTE_KEYS, TOUCH } from './AddBox';
 import { focusSoon, giveFocus, idleWhen } from './focus';
 import { FollowList } from './FollowList';
@@ -509,10 +510,17 @@ function SetHead() {
         </p>
         {failed.length > 0 && (
           <p className="set-look">
-            {failed.length === 1 ? '1 song did not load.' : `${failed.length} songs did not load.`} Check your connection.{' '}
-            <button type="button" className="link-button" onClick={() => finder.retry(failed[0])}>
-              Try again
-            </button>
+            {failed.length === 1 ? '1 song did not load.' : `${failed.length} songs did not load.`}{' '}
+            {isSealed() ? (
+              SEALED
+            ) : (
+              <>
+                Check your connection.{' '}
+                <button type="button" className="link-button" onClick={() => finder.retry(failed[0])}>
+                  Try again
+                </button>
+              </>
+            )}
           </p>
         )}
         {unnamed.length > 0 && (

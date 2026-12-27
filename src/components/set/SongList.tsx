@@ -22,7 +22,7 @@ export function Cover({ song }: { song: SetSong | undefined }) {
     <img className="cover" src={song.artwork} alt="" width={40} height={40} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setBroken(true)} />
   ) : (
     <span className="cover cover-none" aria-hidden="true">
-      {song?.audio?.kind === 'demo' ? <Icon name="note" size={20} /> : (songName(song)[0] ?? '?').toUpperCase()}
+      {song?.audio?.kind === 'demo' ? <Icon name="note" size={20} /> : (/[\p{L}\p{N}]/u.exec(songName(song))?.[0] ?? '?').toUpperCase()}
     </span>
   );
 }

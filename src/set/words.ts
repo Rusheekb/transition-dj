@@ -2,6 +2,7 @@ import { camelotLabel, type RelationId } from '../lib/camelot';
 import { formatBpm } from '../lib/format';
 import { SERVICE_NAME, type ParsedLink } from '../lib/intake';
 import { BEAT_SURE, KEY_SURE, type PairFit } from '../lib/pair';
+import { isSealed } from '../lib/sealed';
 import { numbersOf } from './arrange';
 import type { FileReport } from './session';
 import type { Report } from './bring';
@@ -107,6 +108,9 @@ function problemTag(song: SetSong): string {
   }
 }
 
+/** Said where nothing from Apple gets in. */
+export const SEALED = 'This page is shown in a place that lets nothing in from Apple. Your own files still play.';
+
 /** Why a song cannot be played, and what helps. */
 export function problemWords(song: SetSong): string {
   const service = song.asked.link ? SERVICE_NAME[song.asked.link.service] : 'The service';
@@ -122,6 +126,7 @@ export function problemWords(song: SetSong): string {
     case 'unnamed':
       return `${service} did not answer, so this page does not know the name of this song yet. It asks again by itself. You can also type the name.`;
     case 'offline':
+      if (isSealed()) return SEALED;
       return song.audio ? 'The clip did not load. Check your connection and try again.' : 'Apple’s song search cannot be reached from here. Your own files still work.';
     case 'cannot-play':
       return 'This browser cannot play Apple’s clips. Use your own file, or open this page in another browser.';
