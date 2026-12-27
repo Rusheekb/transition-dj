@@ -944,7 +944,13 @@ button.join-play:disabled {
 }
 
 .follow-words .song-name {
-  flex: 1 1 6rem;
+  flex: 1 1 auto;
+}
+
+/* Only the title makes room for itself, not who it is by. */
+.follow-words .song-name span {
+  width: 0;
+  min-width: 100%;
 }
 
 .ideas-style {

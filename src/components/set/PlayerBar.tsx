@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { formatTime, plural } from '../../lib/format';
 import { GRADE_NAME, STYLE_NAME, type MixStyle, type PairFit } from '../../lib/pair';
 import { numbersFit } from '../../set/arrange';
-import { useDesk, useFinder, useHistory, usePlayerState, useRunState, useWorkspace } from '../../set/hooks';
+import { useDesk, useFinder, useHistory, useMedia, usePlayerState, useRunState, useWorkspace } from '../../set/hooks';
 import { changeOvers, currentSet, ownFiles, pairKey, type PairNote, type SetSong } from '../../set/model';
 import type { Take } from '../../set/player';
 import { pressedTwice } from '../../set/press';
@@ -220,6 +220,8 @@ function Listening(props: Props) {
           : `${run.index() + 1} of ${currentSet(ws).order.length - 1}`,
   };
   const openSong = useCallback((which: 0 | 1) => open({ kind: 'song', id: which ? to : from, versions: true }), [open, from, to]);
+  /** Below this the buttons have shorter names. */
+  const roomy = useMedia('(min-width: 375px)');
 
   const about = player.now?.kind === 'pair' && player.now.from === from && player.now.to === to;
   const alone = player.phase !== 'idle' && player.now?.kind !== 'pair' ? player.now : null;
@@ -257,7 +259,7 @@ function Listening(props: Props) {
     // It starts within a moment, so what will be true then is said already.
     if (playing || waiting) return { text: nowWords(part ?? 'first', names[0], names[1], { short, overlap: s.overlap }) };
     if (alone) return { text: `Playing only “${alone.kind === 'song' ? songName(ws.songs[alone.id]) : alone.recording.title}”.` };
-    if (state.exhausted === 'but-kept') return { text: `No free song is left to try after “${names[0]}”. ${short ? (following ? 'The list above' : `“Show all ${others}”`) : 'The list beside it'} also has those that are kept with another.`, long: true };
+    if (state.exhausted === 'but-kept') return { text: `Only songs kept elsewhere are left. ${short ? (following ? 'The list above' : `“${roomy ? 'Show all' : 'All'} ${others}”`) : 'The list beside it'} has them.`, long: true };
     if (state.exhausted) return { text: `No other song is left to try after “${names[0]}”.`, long: true };
     if (firstEnding) return { text: FIRST_ENDING, long: true, first: true };
     const said = verdictWords(note, ownFiles(ws, from, to));
@@ -328,7 +330,10 @@ function Listening(props: Props) {
           {no}
           <button type="button" className="small-button" id="show-follow" aria-expanded={following} onClick={showOthers} aria-label={following ? 'Back to set' : others > 1 ? `Show all ${others} songs that could follow “${names[0]}”` : `Find others: songs that could follow “${names[0]}”`}>
             {following ? (
-              'Back to set'
+              <>
+                <span className="roomy">Back to set</span>
+                <span className="tight">Back</span>
+              </>
             ) : others < 2 ? (
               'Find others'
             ) : (
