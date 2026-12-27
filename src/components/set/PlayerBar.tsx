@@ -345,7 +345,7 @@ function Listening(props: Props) {
             {next}
           </div>
           {answers}
-          <CreditLine songs={songs} />
+          <CreditLine songs={songs} short />
         </div>
       </>
     );
@@ -400,20 +400,20 @@ function Listening(props: Props) {
             {moreButton}
           </div>
         </div>
-        <Credits songs={songs} />
+        <CreditLine songs={songs} />
       </div>
     </>
   );
 }
 
 /** Keeps its place in a set that has clips, so that the buttons above it stay where they are from one transition to the next. */
-function CreditLine({ songs }: { songs: SetSong[] }) {
+function CreditLine({ songs, short = false }: { songs: SetSong[]; short?: boolean }) {
   const ws = useWorkspace();
   const { order, crate } = currentSet(ws);
   const clips = [...order, ...crate].some((id) => ws.songs[id]?.audio?.kind === 'apple');
   return clips ? (
     <div className="credit-place">
-      <Credits songs={songs} short />
+      <Credits songs={songs} short={short} />
     </div>
   ) : null;
 }

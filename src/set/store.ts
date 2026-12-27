@@ -124,23 +124,28 @@ export class SetStore {
     return true;
   }
 
-  /** The step that is the last one now, for something that begins now and is done later. */
-  here = (): unknown => this.past.at(-1) ?? null;
+  /** The steps there are now, for something that begins now and is done later. */
+  steps = (): readonly unknown[] => [...this.past];
 
   /**
-   * Something that was begun when `since` was the last step is done only now:
-   * a file has been read. Undo first takes back what somebody did meanwhile,
-   * and what was undone can still be done again. `label` is told whether this
-   * is a step of its own or goes to an earlier one of the same group.
+   * Something that was begun when there were only the steps in `since` is done
+   * now: a file has been read. Undo first takes back what somebody has done
+   * meanwhile, or done again, and Redo is still there. `label` is told whether
+   * this is a step of its own or goes to an earlier one of the same group.
    */
-  finish(change: (ws: Workspace) => Workspace, { since, group, label }: { since: unknown; group: string; label: (own: boolean) => string }): void {
+  finish(change: (ws: Workspace) => Workspace, { since = this.past, group, label }: { since?: readonly unknown[]; group: string; label: (own: boolean) => string }): void {
     const next = change(this.ws);
     if (next === this.ws) return;
     const songs = changedSongs(this.ws, next);
-    let at = this.past.length - 1;
-    while (at >= 0 && this.past[at].group !== group) at--;
-    const its: Step | undefined = this.past[at];
-    const place = its || since === null ? at + 1 : this.past.indexOf(since as Step) + 1 || this.past.length;
+    /** How many steps there are up to the last one that is meant. */
+    const upTo = (meant: (step: Step) => boolean) => {
+      let n = this.past.length;
+      while (n > 0 && !meant(this.past[n - 1])) n--;
+      return n;
+    };
+    const known = upTo((step) => step.group === group);
+    const its: Step | undefined = this.past[known - 1];
+    const place = known || upTo((step) => since.includes(step));
     // What was done to the same songs meanwhile has to be undone after this, or they would not get back what they had.
     const last = this.past.slice(place).some((step) => Object.keys(songs).some((id) => step.songs[id]));
     if (its && !last) {

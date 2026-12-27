@@ -369,6 +369,21 @@ describe('a file dropped on the set', () => {
     expect(v.songs().filter((s) => s.byHand)).toEqual([]);
   });
 
+  it('leaves Undo also to what was taken back and done again meanwhile', async () => {
+    const v = await visit();
+    const { store } = v.session;
+    const [a, b] = v.songs();
+    store.act('Works', (ws) => notePair(ws, a.id, b.id, { verdict: 'works' }));
+    const file = mp3('Gala - Freed From Desire.mp3');
+    await v.session.bringFiles([file]);
+    store.undo();
+    store.redo();
+    await v.arrive([file]);
+    expect([store.undo(), store.undo()]).toEqual(['Works', 'Used your own file for “Freed From Desire”']);
+    expect(v.sources()).toEqual(CLIPS);
+    expect([store.redo(), store.redo(), store.redo()]).toEqual(['Used your own file for “Freed From Desire”', 'Works', null]);
+  });
+
   it('is taken back first where the song was changed by hand while it was being read', async () => {
     const v = await visit();
     const { store } = v.session;

@@ -57,6 +57,8 @@ Bon Iver - 715 - CREEKS`),
       '#1': (line, n) => `#${n} ${line}`,
       '1 |': (line, n) => `${n} | ${line}`,
       'a cell of its own': (line, n) => `${n}\t${line}`,
+      'a line of its own': (line, n) => `${n}\n${line}`,
+      'a box of its own on a web page': (line, n) => `0${n}\n\n${line}\n`,
       'cells for everything': (line, n) => [n, ...line.split(' - ').reverse(), `4:0${n}`].join('\t'),
       'Track 1:': (line, n) => `Track ${n}: ${line}`,
       '1 in a box': (line, n) => `${n}\uFE0F\u20E3 ${line}`,
@@ -100,6 +102,8 @@ Bon Iver - 715 - CREEKS`),
       ['50 Cent - In Da Club', '99 Souls - The Girl Is Mine', '112 - Dance With Me', '187 Lockdown - Gunman', '808 State - Pacific'],
       ['50 Cent - In Da Club', '50 Cent - Candy Shop', '50 Cent - P.I.M.P.', '50 Cent - 21 Questions'],
       ['2 Chainz - Birthday Song', '21 Savage - Bank Account', '6LACK - PRBLMS', 'U2 - One', 'U2 - Vertigo'],
+      // From A to Z, they stand one after the other.
+      ['2 Unlimited - No Limit', '3 Of A Kind - Baby Cakes', '4 Strings - Take Me Away', 'A-ha - Take On Me', 'Baccara - Yes Sir', 'Cher - Believe', 'Dido - Thank You'],
     ]) {
       expect(names(lines.join('\n'))).toEqual(lines.map((line) => line.split(' - ')));
     }

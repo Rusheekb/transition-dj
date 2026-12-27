@@ -1214,6 +1214,11 @@ button.join-play:disabled {
   min-height: 40px;
 }
 
+.player-wide .credit-place {
+  grid-area: credits;
+  min-height: 24px;
+}
+
 .blocks {
   position: relative;
   display: grid;
@@ -1329,6 +1334,11 @@ button.block {
   color: var(--muted);
   font-size: var(--small);
   white-space: nowrap;
+}
+
+/* As large as ever for the pointer, but its line stays as high as without it. */
+.player-place .link-button {
+  margin-block: -6px;
 }
 
 .player-why {

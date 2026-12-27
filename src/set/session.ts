@@ -129,8 +129,8 @@ export class Session {
   /** Files read a moment ago, which the list of the library may not have yet. */
   private arrived = new Set<string>();
   private drops = 0;
-  /** The step that gives songs the files of a drop: after which one it comes, which songs so far, and what it is called. */
-  private given = new Map<string, { since: unknown; songs: string[]; label: string }>();
+  /** The step that gives songs the files of a drop: after which others it comes, which songs so far, and what it is called. */
+  private given = new Map<string, { since?: readonly unknown[]; songs: string[]; label: string }>();
   /** Songs that have got a file in this visit, and which. */
   private gave = new Map<string, string>();
   /** What was asked for before the file of a song had its say, and after. */
@@ -299,7 +299,7 @@ export class Session {
         const doubt = song.audio?.kind === 'file' ? maybe.get(song.audio.id) : undefined;
         if (doubt && doubt.song !== song.id) this.doubts = [...this.doubts.filter((d) => d.row !== song.id), { ...doubt, row: song.id }];
       }
-      this.given.set(drop, { since: this.store.here(), songs: [], label: '' });
+      this.given.set(drop, { since: this.store.steps(), songs: [], label: '' });
       this.library.addFiles(audio, (done) => this.fileDone(done));
       this.finder.start();
       this.tell();

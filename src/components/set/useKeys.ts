@@ -120,11 +120,11 @@ export function useKeys(off: boolean): void {
         if (!e.repeat) run.toggle();
         return;
       }
+      // A browser presses a button again and again for as long as the key is held, and what comes next has not been heard yet.
+      if (e.key === 'Enter' && e.repeat) return e.preventDefault();
       const free = target === document.body || target === document.documentElement;
       const inside = target.closest(INSIDE) !== null;
       if (!free && !inside) return;
-      // A browser presses a button again and again for as long as the key is held, and what comes next has not been heard yet.
-      if (e.key === 'Enter' && e.repeat) return e.preventDefault();
       const row = target.closest<HTMLElement>('[data-song]')?.dataset.song;
       // What answers change is the lists. In the player, buttons stay where they are.
       const inList = target.closest(`[data-join], ${FOLLOW}`) !== null;

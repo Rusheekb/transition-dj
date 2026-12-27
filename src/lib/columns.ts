@@ -56,6 +56,8 @@ function takePlaces(rows: Row[]): boolean {
   let found: Front[] = [];
   let down = false;
   const filled = rows.filter((row) => row.rest.trim()).length;
+  // "2 Unlimited", "3 Of A Kind" and "4 Strings" follow each other in a list from A to Z. Numbers that count begin at one, or stand before most of the songs.
+  if (fronts[0].n > 1 && !most(fronts.length, filled)) return false;
   // Some of the songs may have been taken out of the list since. Three names with numbers in them can look like that too.
   const gaps = fronts.length > 4 && pairs.every(([a, b]) => a.side === b.side && b.n > a.n) && fronts.at(-1)!.n - fronts[0].n <= fronts.length * 4 && fronts[0].n < 60;
   if (gaps && most(fronts.length, filled)) found = fronts;
@@ -87,8 +89,27 @@ function takeNotes(rows: Row[], front: RegExp, least: number, note: (text: strin
 
 const camelot = (text: string): string => camelotLabel(readKey(text)!);
 
+/** On many web pages the number stands in a box of its own. It is copied as a line of its own above the song. */
+const ONLY_PLACE = /^\s*#?(\d{1,3})[.):]?\s*$/;
+
+/** Put such numbers in front of the song below them, if they count the songs. */
+function joinPlaces(lines: string[]): string[] {
+  const own = lines.map((line) => ONLY_PLACE.exec(line)?.[1]);
+  const n = own.flatMap((x) => (x ? [Number(x)] : []));
+  if (n.length < 3 || n.some((x, i) => i > 0 && x !== n[i - 1] + 1) || lines.filter((line) => line.trim()).length < n.length * 2) return lines;
+  let place = '';
+  return lines.map((line, i) => {
+    if (own[i]) place = `${own[i]}. `;
+    if (own[i] || !line.trim()) return '';
+    const joined = place + line;
+    place = '';
+    return joined;
+  });
+}
+
 /** The lines of a list with nothing in front of the names but a number such as "3. ", and with key and tempo behind them. */
-export function withoutColumns(lines: string[]): string[] {
+export function withoutColumns(written: string[]): string[] {
+  const lines = joinPlaces(written);
   // "1️⃣" is a digit with two signs that draw the box around it.
   const rows = lines.map((line): Row => ({ place: '', rest: line.replace(/(\d)\uFE0F?\u20E3(?!\d)/g, '$1. ').replace(/(\d)\uFE0F?\u20E3/g, '$1'), notes: [] }));
   let counted = false;
