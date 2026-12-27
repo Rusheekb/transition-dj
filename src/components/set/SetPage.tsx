@@ -83,7 +83,7 @@ export function SetPage({ desk, greeting, onDecks }: { desk: Desk; greeting: Not
         const lines = fileNews(done, songs, run.get().at);
         // Whoever is listening goes on listening.
         if (run.sounding()) run.say(lines.join(' '));
-        else run.tellOf(done[0], { kind: 'file', song: done[0], lines });
+        else run.tellOf(done[0], { kind: 'file', song: done[0], lines, passed: !session.gaveLast() });
       }),
     [session, run],
   );

@@ -1,5 +1,4 @@
-import type { MusicalKey } from './camelot';
-import { readKey } from './intake';
+import { readKey, type MusicalKey } from './camelot';
 
 /**
  * What a music file says about itself.

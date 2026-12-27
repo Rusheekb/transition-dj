@@ -37,7 +37,11 @@ export interface News {
   lines: string[];
   /** The song it is about. */
   song?: string;
+  /** Something else has been done since, so Undo would take that back and not what this is about. */
+  passed?: boolean;
 }
+
+const newWords = (n: number): string => (n === 1 ? '1 new transition.' : `${n} new transitions.`);
 
 export interface RunState {
   /** The change-over on the player. Null with fewer than two songs. */
@@ -152,6 +156,8 @@ export class Run {
   private ranking: { from: string; known: number; ids: string[] } | null = null;
   /** Change-overs there were before a series of moves. */
   private before: Set<string> | null = null;
+  /** The step that the news is about. */
+  private newsFrom = 0;
   /** Which way things go by themselves: on through the set, or on through the alternatives. */
   private heading: 'on' | 'other' = 'on';
   /** Playing the whole set from the top, which goes on until Stop or the end. */
@@ -209,6 +215,7 @@ export class Run {
   get = (): RunState => this.state;
 
   private set(change: Partial<RunState>): void {
+    if (change.news) this.newsFrom = this.deps.store.turns;
     this.state = { ...this.state, ...change };
     for (const l of [...this.listeners]) l();
   }
@@ -320,7 +327,12 @@ export class Run {
     // Of the new transitions that wait to be heard, only those that are still in the set.
     const joins = this.state.joins.filter(([a, b]) => set.order.some((id, i) => id === a && set.order[i + 1] === b));
     if (joins.length < this.state.joins.length) this.set({ joins, joinCount: Math.max(0, this.state.joinCount - (this.state.joins.length - joins.length)) });
-    const { at, trying } = this.state;
+    const { at, trying, news } = this.state;
+    // Something else was done since, such as adding songs. What waits to be heard still does.
+    if (news && news.kind !== 'back' && this.newsFrom !== this.deps.store.turns && !this.returning) {
+      const n = this.state.joins.length;
+      this.set({ news: n ? { kind: news.kind, lines: [newWords(n)], passed: true } : null });
+    }
     if (this.state.fresh) {
       const top = this.top();
       if (top?.from !== at?.from || top?.to !== at?.to) this.set({ at: top, trying: false, tried: [] });
@@ -1045,7 +1057,7 @@ export class Run {
     const pairs = changeOvers(currentSet(store.get()));
     const joins = pairs.filter(([a, b]) => !before.has(pairKey(a, b)) && !this.note(a, b)?.verdict);
     const lines = [what()];
-    if (joins.length) lines.push(joins.length === 1 ? '1 new transition.' : `${joins.length} new transitions.`);
+    if (joins.length) lines.push(newWords(joins.length));
     if (aside && listening && !over && at) {
       // The two songs on the player are still there. The new transition is come to in its turn.
       const now = this.state.at;

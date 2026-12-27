@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { camelotLabel } from '../src/lib/camelot';
-import { MAX_INTAKE, NO_SONG, decodeText, parseLink, readCopiedPage, readIntake, readKey, readLength } from '../src/lib/intake';
+import { camelotLabel, readKey } from '../src/lib/camelot';
+import { MAX_INTAKE, NO_SONG, decodeText, parseLink, readCopiedPage, readIntake, readLength } from '../src/lib/intake';
 
 const names = (text: string) => readIntake(text).songs.map((s) => [s.artist, s.title]);
 
@@ -41,6 +41,70 @@ Bon Iver - 715 - CREEKS`),
       ['The Weeknd', 'Blinding Lights'],
       ['Bon Iver', '715 - CREEKS'],
     ]);
+  });
+
+  const LIST = ['50 Cent - In Da Club', 'Daft Punk - One More Time', '99 Souls - The Girl Is Mine', 'FISHER - Losing It', 'Darude - Sandstorm'];
+  const asNames = LIST.map((line) => line.split(' - '));
+
+  it('takes the numbers off that count the songs, in whichever way they are written', () => {
+    const ways: Record<string, (line: string, n: number) => string> = {
+      '01 ': (line, n) => `0${n} ${line}`,
+      '1 ': (line, n) => `${n} ${line}`,
+      '1.': (line, n) => `${n}.${line}`,
+      '01-': (line, n) => `0${n}-${line}`,
+      '(1)': (line, n) => `(${n}) ${line}`,
+      '[01]': (line, n) => `[0${n}] ${line}`,
+      '#1': (line, n) => `#${n} ${line}`,
+      '1 |': (line, n) => `${n} | ${line}`,
+      'a cell of its own': (line, n) => `${n}\t${line}`,
+      'cells for everything': (line, n) => [n, ...line.split(' - ').reverse(), `4:0${n}`].join('\t'),
+      'Track 1:': (line, n) => `Track ${n}: ${line}`,
+      '1 in a box': (line, n) => `${n}\uFE0F\u20E3 ${line}`,
+      '01 [00:00]': (line, n) => `0${n} [0${n}:00] ${line}`,
+      'the sides of a record': (line, n) => `${'AABBC'[n - 1]}${n % 2 || 2} ${line}`,
+      'from the middle of a list': (line, n) => `${n + 13} ${line}`,
+      'with some taken out': (line, n) => `${[1, 2, 4, 5, 9][n - 1]} ${line}`,
+      'names of files': (line, n) => `0${n} ${line}.mp3`,
+      'paths of files': (line, n) => `"C:\\Music\\Set 1\\0${n}_${line.replace(/ /g, '_')}.wav"`,
+    };
+    for (const [way, write] of Object.entries(ways)) {
+      const read = readIntake(LIST.map((line, i) => write(line, i + 1)).join('\n'));
+      expect([read.songs.map((s) => [s.artist, s.title]), read.ordered], way).toEqual([asNames, true]);
+    }
+    // A chart is written from the last to the first.
+    expect(names(LIST.map((line, i) => `${5 - i} ${line}`).join('\n'))).toEqual(asNames);
+  });
+
+  it('takes the list out of what stands around it, and keeps its order', () => {
+    const read = readIntake(`2 hours of house from last night\n\n${LIST.map((line, i) => `0${i + 1} ${line}`).join('\n')}\n\nThanks for listening\nBook me for 2027`);
+    expect([read.songs.map((s) => [s.artist, s.title]), read.ordered]).toEqual([asNames, true]);
+    expect(read.skipped.map((s) => s.raw)).toEqual(['2 hours of house from last night', 'Thanks for listening', 'Book me for 2027']);
+  });
+
+  it('takes the key and the tempo off that DJ programs put in front of the names', () => {
+    const [keys, tempi] = [['3A', '12B', '8A', '8A', '5A'], [124, 126.5, 124, 122, 128]];
+    const both = (write: (line: string, i: number) => string) => {
+      const { songs } = readIntake(LIST.map(write).join('\n'));
+      expect(songs.map((s) => [s.artist, s.title])).toEqual(asNames);
+      return [songs.map((s) => s.key && camelotLabel(s.key)), songs.map((s) => s.bpm)];
+    };
+    expect(both((line, i) => `${keys[i]} - ${tempi[i]} - ${line}`)).toEqual([keys, tempi]);
+    expect(both((line, i) => `${i + 1}\t${tempi[i]}\t${keys[i]}\t${line}`)).toEqual([keys, tempi]);
+    expect(both((line, i) => `[${keys[i]}] ${line}`)[0]).toEqual(keys);
+    expect(both((line, i) => `${tempi[i]} ${line}`)[1]).toEqual(tempi);
+    expect(names('8A - 124 - FISHER - Losing It')).toEqual([['FISHER', 'Losing It']]);
+  });
+
+  it('leaves names alone that begin with a number, also where there are several', () => {
+    for (const lines of [
+      ['50 Cent - In Da Club', '99 Souls - The Girl Is Mine', '112 - Dance With Me', '187 Lockdown - Gunman', '808 State - Pacific'],
+      ['50 Cent - In Da Club', '50 Cent - Candy Shop', '50 Cent - P.I.M.P.', '50 Cent - 21 Questions'],
+      ['2 Chainz - Birthday Song', '21 Savage - Bank Account', '6LACK - PRBLMS', 'U2 - One', 'U2 - Vertigo'],
+    ]) {
+      expect(names(lines.join('\n'))).toEqual(lines.map((line) => line.split(' - ')));
+    }
+    expect(names('4 Minutes\n7 Rings\n9 to 5')).toEqual([['', '4 Minutes'], ['', '7 Rings'], ['', '9 to 5']]);
+    expect(names('- [ ] FISHER - Losing It\n- [x] A-ha - Take On Me')).toEqual([['FISHER', 'Losing It'], ['A-ha', 'Take On Me']]);
   });
 
   it('picks up tempo and key notes without putting them in the name', () => {

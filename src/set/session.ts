@@ -414,6 +414,9 @@ export class Session {
     return label;
   }
 
+  /** Whether what Undo takes back is that songs got files, and nothing that was done since. */
+  gaveLast = (): boolean => [...this.given.values()].some((g) => g.label === this.store.undoLabel);
+
   /** Take out the rows of files that cannot be read, also when Undo has gone back to a time when that was not known. */
   private keepOut(): void {
     for (const [file, { song, set }] of this.unreadable) {

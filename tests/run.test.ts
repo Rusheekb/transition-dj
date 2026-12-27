@@ -930,6 +930,26 @@ describe('undo while songs are still coming in', () => {
 });
 
 describe('moving songs', () => {
+  it('says no longer what was moved once something else was done, but keeps what is new to hear', () => {
+    const d = desk(FIVE);
+    d.run.start();
+    d.run.remove(d.id('C'));
+    expect(d.run.get().news).toMatchObject({ lines: ['“C” is removed.', '1 new transition.'] });
+    expect(d.run.get().news?.passed).toBeUndefined();
+    d.store.act('Added 1 song', (ws) => addSongs(ws, [{ title: 'F', artist: 'f', audio: null, asked: { text: 'F', title: 'F', artist: 'f' } }]).ws);
+    expect([d.run.get().news, d.run.get().joinCount]).toEqual([{ kind: 'aside', lines: ['1 new transition.'], passed: true }, 1]);
+    d.run.toggle();
+    expect(d.played.at(-1)).toBe('BD');
+    // With nothing new to hear, nothing is left to say. What was only found out about a song changes nothing.
+    const e = desk(FIVE);
+    e.run.start();
+    e.run.aside(e.id('E'));
+    e.store.learn((ws) => patchSong(ws, e.id('B'), { bpm: 125 }));
+    expect(e.run.get().news?.lines).toEqual(['“E” is set aside.']);
+    e.store.act('Renamed the set', (ws) => ({ ...ws, sets: ws.sets.map((set) => ({ ...set, name: 'Friday' })) }));
+    expect(e.run.get().news).toBeNull();
+  });
+
   it('counts the new transitions of this set only, and only since it was last put in order', () => {
     const d = desk(FIVE);
     d.run.start();

@@ -160,11 +160,25 @@ export function verdictWords(note: PairNote | undefined, ownFiles: boolean): str
 
 export type Part = 'first' | 'both' | 'second';
 
+/** A name inside a sentence, near a place where all of it is shown: a long one without what is in brackets, and none longer than this. */
+export function brief(name: string): string {
+  if (name.length <= 32) return name;
+  const bare = name.replace(/\s*[([][^()[\]]*[)\]]/g, '').trim() || name;
+  return bare.length <= 40 ? bare : `${bare.slice(0, 38).trimEnd()}…`;
+}
+
+/** As many letters as fit into two lines of the player in the narrowest wide window. */
+const TWO_LINES = 60;
+/** What is said on the player with names in it, or something shorter where that would not fit. */
+export const fitting = (words: string, shorter: string): string => (words.length <= TWO_LINES ? words : shorter);
+
 /** What is heard at this moment. On a phone the names are lit up just below, so they are not repeated. */
 export function nowWords(part: Part, a: string, b: string, { short = false, overlap = true } = {}): string {
   if (part === 'both') return short ? 'Now: both together' : 'Now: both songs together';
-  if (short) return part === 'first' ? 'Now: the first song' : 'Now: the second song';
-  return `Now: only “${part === 'first' ? a : b}”${part === 'second' && !overlap ? '. Straight over, no overlap.' : ''}`;
+  const which = part === 'first' ? 'Now: the first song' : 'Now: the second song';
+  if (short) return which;
+  const over = part === 'second' && !overlap ? '. Straight over, no overlap.' : '';
+  return fitting(`Now: only “${brief(part === 'first' ? a : b)}”${over}`, which + over);
 }
 
 /** Said once, when somebody has heard a transition for the first time. */
@@ -172,8 +186,8 @@ export const FIRST_ENDING = 'That was a transition. If it sounds good to you, pr
 
 /** The one question, after a play. */
 export function askWords(a: string, b: string, { short = false, trying = false } = {}): string {
-  if (short) return trying ? 'Does it work here?' : 'Does it work?';
-  return `Does “${b}” work after “${a}”?`;
+  const brieflyAsked = trying ? 'Does it work here?' : 'Does it work?';
+  return short ? brieflyAsked : fitting(`Does “${brief(b)}” work after “${brief(a)}”?`, brieflyAsked);
 }
 
 /** The limit is the same as for the words of a fit, so that a key without a question mark never stands beside "probably". */
@@ -196,9 +210,9 @@ export function silenceWords(state: PlayerState, songs: Record<string, SetSong>)
   if (state.problem === 'no-sound') {
     // It may have found its sound since.
     if (song && !song.problem) return null;
-    return song ? `No sound for “${songName(song)}”. ${problemWords(song)}` : 'There is no sound for this song.';
+    return song ? `No sound for “${brief(songName(song))}”. ${problemWords(song)}` : 'There is no sound for this song.';
   }
-  if (state.problem === 'too-short') return `${song ? `“${songName(song)}”` : 'One of the two'} is too short to mix. Use a longer file, or another version.`;
+  if (state.problem === 'too-short') return `${song ? `“${brief(songName(song))}”` : 'One of the two'} is too short to mix. Use a longer file, or another version.`;
   return state.problem ? 'That did not play. Press Play to try again.' : null;
 }
 

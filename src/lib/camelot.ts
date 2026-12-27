@@ -57,6 +57,25 @@ export function parseCamelot(text: string): CamelotCode | null {
   return { n: Number(m[1]), letter: m[2].toUpperCase() as 'A' | 'B' };
 }
 
+const NOTE_PC: Record<string, number> = { c: 0, d: 2, e: 4, f: 5, g: 7, a: 9, b: 11 };
+
+/** Read a key as a Camelot code ("8A"), Open Key ("1m") or a name ("Am", "F# minor", "Db"). */
+export function readKey(text: string): MusicalKey | undefined {
+  const t = text.trim();
+  if (!t) return undefined;
+  const camelot = parseCamelot(t);
+  if (camelot) return fromCamelot(camelot);
+  const open = /^(1[0-2]|[1-9])\s*([dm])$/i.exec(t);
+  // Open Key numbers run seven behind Camelot: 1m is 8A.
+  if (open) return fromCamelot({ n: ((Number(open[1]) + 6) % 12) + 1, letter: open[2].toLowerCase() === 'm' ? 'A' : 'B' });
+  const name = /^([a-g])\s*(♯|#|♭|b)?\s*(m(?:in(?:or)?)?|maj(?:or)?)?$/i.exec(t);
+  if (!name) return undefined;
+  const accidental = name[2] === '#' || name[2] === '♯' ? 1 : name[2] ? -1 : 0;
+  const suffix = name[3] ?? '';
+  const minor = suffix === 'm' || /^min/i.test(suffix);
+  return { pc: (NOTE_PC[name[1].toLowerCase()] + accidental + 12) % 12, mode: minor ? 'minor' : 'major' };
+}
+
 /** Hue for a wheel slot, so the same key always has the same colour across the app. */
 export function camelotHue(code: CamelotCode): number {
   // 12 slots spread around the hue circle; the offset puts 8A/8B (A minor / C major) on a calm teal.

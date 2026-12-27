@@ -1,4 +1,6 @@
-import { fromCamelot, parseCamelot, type MusicalKey } from './camelot';
+import { fromCamelot, parseCamelot, readKey, type MusicalKey } from './camelot';
+import { withoutColumns } from './columns';
+import { nameFromFile } from './library';
 
 /**
  * Reading whatever someone pastes.
@@ -221,15 +223,17 @@ function whyNot(url: string): string {
 
 // ── Lines of text ───────────────────────────────────────────────────────────
 
-/** Remove list numbers, bullets and cue times from the front of a tracklist line. */
+/** Remove list numbers, bullets, boxes to tick and cue times from the front of a tracklist line. */
 function stripLead(line: string): string {
   let text = line.trim();
   for (;;) {
     const next = text
       .replace(/^[-–—•*·▶►>\s]+/, '')
+      .replace(/^\[[ x✓✔]?\]\s*/i, '')
       .replace(/^[[(]?\d{1,2}(:\d{2}){1,2}[\])]?\s*[-–—|.]?\s*/, '')
       .replace(/^#?\d{1,3}\s*[.):]\s+/, '')
-      .replace(/^\d{1,3}\s+[-–—]\s+/, '')
+      // "311 - Amber" is by a band called 311.
+      .replace(/^(?:\d{1,2}|\d{3}(?=\s+[-–—]\s.*\s[-–—]\s))\s+[-–—]\s+/, '')
       .replace(/^w\/\s*/i, '');
     if (next === text) return text;
     text = next;
@@ -333,6 +337,17 @@ function firstColumns(line: string): string | null {
   if (line.length <= MAX_NAME) return line;
   const end = line.lastIndexOf('\t', MAX_NAME);
   return end > 0 ? line.slice(0, end) : null;
+}
+
+const MUSIC_FILE = /\.(?:mp3|wave?|flac|m4a|aac|og[ga]|opus|aiff?|webm|mp4)["'”]?$/i;
+
+/** The name of a music file in a list of files, which may be a whole path: "C:\Music\01 FISHER - Losing It.mp3". */
+function withoutFolders(line: string): string {
+  const text = line.trim();
+  if (!MUSIC_FILE.test(text) || LINK.test(text)) return line;
+  const name = text.replace(/["'”]$/, '').split(/[\\/]/).at(-1)!.replace(/^["'“]/, '');
+  // Underscores stand for spaces, unless there are spaces too.
+  return /\s/.test(name) ? name : name.replace(/_/g, ' ');
 }
 
 const SHAZAMED = /^i(?:['’]ve)?(?: just)? used [#@]?shazam to discover\s+/i;
@@ -453,7 +468,9 @@ function readLine(raw: string, out: Intake): void {
     return;
   }
   if (wordsIn(text).join('').length < 2) return;
-  out.songs.push({ ...splitName(text), text: text.replace(/\t/g, ' '), bpm, key, seconds, raw: line });
+  const file = MUSIC_FILE.exec(text);
+  const name = file ? nameFromFile(text) : splitName(text);
+  out.songs.push({ ...name, text: (file ? text.slice(0, file.index) : text).replace(/\t/g, ' '), bpm, key, seconds, raw: line });
 }
 
 // ── Spreadsheets ────────────────────────────────────────────────────────────
@@ -516,25 +533,6 @@ function readHeadings(cells: string[]): Map<Column, number> {
     for (const [column, pattern] of HEADINGS) if (!found.has(column) && pattern.test(text)) found.set(column, i);
   });
   return found;
-}
-
-const NOTE_PC: Record<string, number> = { c: 0, d: 2, e: 4, f: 5, g: 7, a: 9, b: 11 };
-
-/** Read a key as a Camelot code ("8A"), Open Key ("1m") or a name ("Am", "F# minor", "Db"). */
-export function readKey(text: string): MusicalKey | undefined {
-  const t = text.trim();
-  if (!t) return undefined;
-  const camelot = parseCamelot(t);
-  if (camelot) return fromCamelot(camelot);
-  const open = /^(1[0-2]|[1-9])\s*([dm])$/i.exec(t);
-  // Open Key numbers run seven behind Camelot: 1m is 8A.
-  if (open) return fromCamelot({ n: ((Number(open[1]) + 6) % 12) + 1, letter: open[2].toLowerCase() === 'm' ? 'A' : 'B' });
-  const name = /^([a-g])\s*(♯|#|♭|b)?\s*(m(?:in(?:or)?)?|maj(?:or)?)?$/i.exec(t);
-  if (!name) return undefined;
-  const accidental = name[2] === '#' || name[2] === '♯' ? 1 : name[2] ? -1 : 0;
-  const suffix = name[3] ?? '';
-  const minor = suffix === 'm' || /^min/i.test(suffix);
-  return { pc: (NOTE_PC[name[1].toLowerCase()] + accidental + 12) % 12, mode: minor ? 'minor' : 'major' };
 }
 
 function readRows(rows: string[][], columns: Map<Column, number>, out: Intake): void {
@@ -694,6 +692,7 @@ function readTraktor(text: string, out: Intake): void {
 }
 
 function readM3u(text: string, out: Intake): void {
+  const found: { line: string; seconds?: number }[] = [];
   let named = false;
   for (const raw of text.split(/\r?\n/)) {
     // One letter more than a link can have still shows that it is too long.
@@ -701,19 +700,19 @@ function readM3u(text: string, out: Intake): void {
     if (!line) continue;
     const info = /^#EXTINF:\s*(-?[\d.]+)[^,]*,(.*)$/.exec(line);
     if (info) {
-      const before = out.songs.length;
-      readLine(info[2], out);
-      if (out.songs.length > before) out.songs.at(-1)!.seconds ??= readLength(info[1]);
+      found.push({ line: info[2], seconds: readLength(info[1]) });
       named = true;
     } else if (!line.startsWith('#')) {
-      if (!named) {
-        const file = (line.split(/[\\/]/).at(-1) ?? line).replace(/\.[a-z0-9]{2,5}$/i, '');
-        // Underscores stand for spaces in file names; a dash usually separates artist and song.
-        readLine(/^https?:/i.test(line) ? line : decoded(file).replace(/_/g, ' ').replace(/ {2,}/g, ' '), out);
-      }
+      if (!named) found.push({ line: /^https?:/i.test(line) ? line : withoutFolders(decoded(line)) });
       named = false;
     }
   }
+  const lines = withoutColumns(found.map((f) => f.line));
+  found.forEach(({ seconds }, i) => {
+    const before = out.songs.length;
+    readLine(lines[i], out);
+    if (out.songs.length > before) out.songs.at(-1)!.seconds ??= seconds;
+  });
 }
 
 // ── Everything ──────────────────────────────────────────────────────────────
@@ -757,13 +756,15 @@ export function readIntake(text: string): Intake {
     readM3u(clean, out);
     out.ordered = true;
   } else if (!tryTable(clean, out)) {
-    const lines = linesOf(clean);
+    const written = linesOf(clean);
+    const lines = withoutColumns(written.map(withoutFolders));
     const others = notSongs(lines);
+    const as = new Map(lines.map((line, i) => [line, written[i]]));
     for (const line of withLinks(lines)) {
-      if (others.has(line)) out.skipped.push({ raw: cut(line.trim()), reason: NO_SONG });
+      if (others.has(line)) out.skipped.push({ raw: cut(as.get(line)!.trim()), reason: NO_SONG });
       else readLine(line, out);
     }
-    if (countsUp(lines)) out.ordered = true;
+    if (countsUp(lines.filter((line) => !others.has(line)))) out.ordered = true;
   }
 
   out.songs = once(out.songs.map(inShort));

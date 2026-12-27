@@ -72,6 +72,8 @@ export class SetStore {
   private locked = false;
   /** The mark of the step that was last undone or redone. */
   returned: unknown = undefined;
+  /** Grows with every step that is taken, taken back or done again. While it stays the same, Undo is still about the same step. */
+  turns = 0;
   /** Called when songs may have become others than they were: after undoing, and when another tab has saved. */
   onSwitched: (() => void) | null = null;
 
@@ -107,7 +109,10 @@ export class SetStore {
     if (group !== undefined && last?.group === group) {
       last.songs = { ...songs, ...last.songs };
       last.label = label;
-    } else this.past.push({ ...this.snapshot(label, mark), songs, group });
+    } else {
+      this.past.push({ ...this.snapshot(label, mark), songs, group });
+      this.turns++;
+    }
     if (this.past.length > UNDO_LIMIT) this.past.shift();
     this.future = [];
     this.replace(next, true);
@@ -157,6 +162,7 @@ export class SetStore {
     const now = Object.fromEntries(Object.keys(step.songs).flatMap((id) => (this.ws.songs[id] ? [[id, this.ws.songs[id]]] : [])));
     to.push({ ...this.snapshot(step.label, step.mark), songs: now, group: step.group });
     this.returned = step.mark;
+    this.turns++;
     this.replace({ ...this.ws, sets: step.sets, current: step.current, pairs: step.pairs, songs: { ...this.ws.songs, ...step.songs } }, true);
     this.onSwitched?.();
     return step.label;

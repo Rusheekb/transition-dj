@@ -7,7 +7,7 @@ import { changeOvers, currentSet, ownFiles, pairKey, type PairNote, type SetSong
 import type { Take } from '../../set/player';
 import { pressedTwice } from '../../set/press';
 import type { RunState } from '../../set/run';
-import { FIRST_ENDING, askWords, endWords, listeningTime, nowWords, reasons, silenceWords, songName, verdictWords, type Part } from '../../set/words';
+import { FIRST_ENDING, askWords, brief, endWords, fitting, listeningTime, nowWords, reasons, silenceWords, songName, verdictWords, type Part } from '../../set/words';
 import { FitMark } from './FitMark';
 import { focusSoon, giveFocus, idleWhen } from './focus';
 import { Blocks, Timeline, timesOf } from './Timeline';
@@ -65,11 +65,9 @@ export function PlayerBar(props: Props) {
   const asking = at && !over && run.asking();
   return (
     <section className={`player ${props.wide ? 'player-wide' : 'player-narrow'} ${asking ? 'player-asking' : ''}`} aria-label="Player" id="player" ref={ref}>
-      <div className="player-inner">
-        <FocusLost.Provider value={lost}>
-          {over ? <TheEnd {...props} /> : at ? <Listening {...props} /> : <p className="player-empty">{order.length === 1 ? 'Add one more song to hear a transition.' : 'Two songs in the list make a transition.'}</p>}
-        </FocusLost.Provider>
-      </div>
+      <FocusLost.Provider value={lost}>
+        {at && !over ? <Listening {...props} /> : <div className="player-inner">{over ? <TheEnd {...props} /> : <p className="player-empty">{order.length === 1 ? 'Add one more song to hear a transition.' : 'Two songs in the list make a transition.'}</p>}</div>}
+      </FocusLost.Provider>
     </section>
   );
 }
@@ -252,19 +250,19 @@ function Listening(props: Props) {
     const short = !wide;
     if (silence) {
       const look = player.problem === 'no-sound' || player.problem === 'too-short' ? player.about[0] : undefined;
-      return { text: short && look ? (player.problem === 'too-short' ? `“${songName(ws.songs[look])}” is too short.` : `No sound for “${songName(ws.songs[look])}”.`) : silence, long: true, bad: true, look };
+      return { text: short && look ? (player.problem === 'too-short' ? `“${brief(songName(ws.songs[look]))}” is too short.` : `No sound for “${brief(songName(ws.songs[look]))}”.`) : silence, long: true, bad: true, look };
     }
     if (late) return { text: short ? 'Getting ready…' : 'Getting ready. It starts by itself.' };
-    if (remark) return { text: short ? remark.short : remark.text };
+    if (remark) return { text: short ? remark.short : fitting(remark.text, remark.short) };
     // It starts within a moment, so what will be true then is said already.
     if (playing || waiting) return { text: nowWords(part ?? 'first', names[0], names[1], { short, overlap: s.overlap }) };
-    if (alone) return { text: `Playing only “${alone.kind === 'song' ? songName(ws.songs[alone.id]) : alone.recording.title}”.` };
+    if (alone) return { text: `Playing only “${brief(alone.kind === 'song' ? songName(ws.songs[alone.id]) : alone.recording.title)}”.` };
     if (state.exhausted === 'but-kept') return { text: `Only songs kept elsewhere are left. ${short ? (following ? 'The list above' : `“${roomy ? 'Show all' : 'All'} ${others}”`) : 'The list beside it'} has them.`, long: true };
-    if (state.exhausted) return { text: `No other song is left to try after “${names[0]}”.`, long: true };
+    if (state.exhausted) return { text: `No other song is left to try after “${brief(names[0])}”.`, long: true };
     if (firstEnding) return { text: FIRST_ENDING, long: true, first: true };
     const said = verdictWords(note, ownFiles(ws, from, to));
     if (said) return { text: `You said: ${said[0].toLowerCase()}${said.slice(1)}.` };
-    if (!note?.heard) return { text: short ? 'Not heard yet.' : `Hear “${names[0]}” go into “${names[1]}”.` };
+    if (!note?.heard) return { text: short ? 'Not heard yet.' : fitting(`Hear “${brief(names[0])}” go into “${brief(names[1])}”.`, 'Not heard yet.') };
     if (about && !player.ended) return { text: 'Stopped. Does it work?' };
     return { text: askWords(names[0], names[1], { short, trying: state.trying }) };
   })();
@@ -301,52 +299,54 @@ function Listening(props: Props) {
     return (
       <>
         {panel}
-        <div className="narrow-top">
-          <div className="narrow-words">
-            {caption.long ? (
-              <p className={`narrow-long ${caption.bad ? 'player-trouble' : ''}`}>{caption.text}</p>
+        <div className="player-inner">
+          <div className="narrow-top">
+            <div className="narrow-words">
+              {caption.long ? (
+                <p className={`narrow-long ${caption.bad ? 'player-trouble' : ''}`}>{caption.text}</p>
+              ) : (
+                <>
+                  <p>
+                    {s.place}
+                    {s.fit && ` · ${GRADE_NAME[s.fit.grade]}`}
+                  </p>
+                  <p className="narrow-now">{caption.text}</p>
+                </>
+              )}
+            </div>
+            {caption.look ? (
+              <button type="button" className="small-button" onClick={() => open({ kind: 'song', id: caption.look! })}>
+                Fix it
+              </button>
             ) : (
-              <>
-                <p>
-                  {s.place}
-                  {s.fit && ` · ${GRADE_NAME[s.fit.grade]}`}
-                </p>
-                <p className="narrow-now">{caption.text}</p>
-              </>
+              !caption.long && beats
             )}
+            {(!caption.first || more) && moreButton}
           </div>
-          {caption.look ? (
-            <button type="button" className="small-button" onClick={() => open({ kind: 'song', id: caption.look! })}>
-              Fix it
+          <Blocks take={take} names={names} player={session.player} playing={playing} part={part} onPart={setPart} onOpen={openSong} />
+          <div className="narrow-side">
+            {previous}
+            {no}
+            <button type="button" className="small-button" id="show-follow" aria-expanded={following} onClick={showOthers} aria-label={following ? 'Back to set' : others > 1 ? `Show all ${others} songs that could follow “${names[0]}”` : `Find others: songs that could follow “${names[0]}”`}>
+              {following ? (
+                <>
+                  <span className="roomy">Back to set</span>
+                  <span className="tight">Back</span>
+                </>
+              ) : others < 2 ? (
+                'Find others'
+              ) : (
+                <>
+                  <span className="roomy">Show all</span>
+                  <span className="tight">All</span> {others}
+                </>
+              )}
             </button>
-          ) : (
-            !caption.long && beats
-          )}
-          {(!caption.first || more) && moreButton}
+            {next}
+          </div>
+          {answers}
+          <CreditLine songs={songs} />
         </div>
-        <Blocks take={take} names={names} player={session.player} playing={playing} part={part} onPart={setPart} onOpen={openSong} />
-        <div className="narrow-side">
-          {previous}
-          {no}
-          <button type="button" className="small-button" id="show-follow" aria-expanded={following} onClick={showOthers} aria-label={following ? 'Back to set' : others > 1 ? `Show all ${others} songs that could follow “${names[0]}”` : `Find others: songs that could follow “${names[0]}”`}>
-            {following ? (
-              <>
-                <span className="roomy">Back to set</span>
-                <span className="tight">Back</span>
-              </>
-            ) : others < 2 ? (
-              'Find others'
-            ) : (
-              <>
-                <span className="roomy">Show all</span>
-                <span className="tight">All</span> {others}
-              </>
-            )}
-          </button>
-          {next}
-        </div>
-        {answers}
-        <CreditLine songs={songs} />
       </>
     );
   }
@@ -354,53 +354,54 @@ function Listening(props: Props) {
   return (
     <>
       {panel}
-      <div className="player-what">
-        <p className="player-place">
-          <span className="mono">{s.place}</span>
-          <FitMark fit={s.fit} />
-        </p>
-        <p className="player-pair">
-          <button type="button" className="player-song ink-a" translate="no" onClick={() => openSong(0)} title="Wrong song? Look at it here">
-            {names[0]}
-          </button>
-          <Icon name="right" size={14} />
-          <span className="visually-hidden">into</span>
-          <button type="button" className="player-song ink-b" translate="no" onClick={() => openSong(1)} title="Wrong song? Look at it here">
-            {names[1]}
-          </button>
-        </p>
-        {!caption.long && s.fit && <p className="player-why">{reasons(s.fit)}</p>}
-        <p className={`player-caption ${caption.bad ? 'player-trouble' : ''}`}>
-          {caption.text}{' '}
-          {caption.look && (
-            <button type="button" className="link-button" onClick={() => open({ kind: 'song', id: caption.look! })}>
-              Fix it
+      <div className="player-inner">
+        <div className="player-what">
+          <p className="player-place">
+            <span className="mono">{s.place}</span>
+            {caption.look ? (
+              <button type="button" className="link-button" onClick={() => open({ kind: 'song', id: caption.look! })}>
+                Fix it
+              </button>
+            ) : (
+              <FitMark fit={s.fit} />
+            )}
+          </p>
+          <p className="player-pair">
+            <button type="button" className="player-song ink-a" translate="no" onClick={() => openSong(0)} title="Wrong song? Look at it here">
+              {names[0]}
             </button>
-          )}
-        </p>
-      </div>
-      <div className="player-middle">
-        <Timeline take={take} names={names} player={session.player} playing={playing} part={part} onPart={setPart} />
-        <div className="player-side">
-          {beats}
-          <Longer s={s} className="small-button" />
-          {state.trying && (
-            <button type="button" className="small-button" aria-pressed={note?.verdict === 'works'} onClick={() => run.alsoWorks()} aria-label={`Also works: “${names[0]}” into “${names[1]}”. The set stays as it is`}>
-              Also works
+            <Icon name="right" size={14} />
+            <span className="visually-hidden">into</span>
+            <button type="button" className="player-song ink-b" translate="no" onClick={() => openSong(1)} title="Wrong song? Look at it here">
+              {names[1]}
             </button>
-          )}
+          </p>
+          {!caption.long && s.fit && <p className="player-why">{reasons(s.fit)}</p>}
+          <p className={`player-caption ${caption.long ? 'player-caption-long' : ''} ${caption.bad ? 'player-trouble' : ''}`}>{caption.text}</p>
         </div>
-      </div>
-      <div className="player-right">
-        {answers}
-        <div className="player-side">
-          {previous}
-          {next}
-          {no}
-          {moreButton}
+        <div className="player-middle">
+          <Timeline take={take} names={names} player={session.player} playing={playing} part={part} onPart={setPart} />
+          <div className="player-side">
+            {beats}
+            <Longer s={s} className="small-button" />
+            {state.trying && (
+              <button type="button" className="small-button" aria-pressed={note?.verdict === 'works'} onClick={() => run.alsoWorks()} aria-label={`Also works: “${names[0]}” into “${names[1]}”. The set stays as it is`}>
+                Also works
+              </button>
+            )}
+          </div>
         </div>
+        <div className="player-right">
+          {answers}
+          <div className="player-side">
+            {previous}
+            {next}
+            {no}
+            {moreButton}
+          </div>
+        </div>
+        <Credits songs={songs} />
       </div>
-      <Credits songs={songs} />
     </>
   );
 }
@@ -527,34 +528,38 @@ function Before({ s, wide, more, setMore }: { s: Stage; wide: boolean; more: boo
                 : `Hear “${a}” go into “${b}”`;
 
   return (
-    <div className={`before ${news || starting ? 'before-news' : ''}`}>
+    <>
       {more && news && <More s={s} wide={wide} />}
-      {(news || (starting && late) || remark) && (
-        <div className="before-words">
-          <p>{starting && late ? 'Finding the first songs. It starts by itself.' : remark ? (wide ? remark.text : remark.short) : news?.lines.join(' ')}</p>
-          {news && news.kind !== 'back' && !starting && (
-            <>
-              {history.undo && (
-                <button type="button" className="small-button" onClick={() => run.undo()} aria-label={`Undo: ${history.undo}`}>
-                  Undo
-                </button>
+      <div className="player-inner">
+        <div className={`before ${news || starting ? 'before-news' : ''}`}>
+          {(news || (starting && late) || remark) && (
+            <div className="before-words">
+              <p>{starting && late ? 'Finding the first songs. It starts by itself.' : remark ? (wide ? remark.text : remark.short) : news?.lines.join(' ')}</p>
+              {news && news.kind !== 'back' && !starting && (
+                <>
+                  {history.undo && !news.passed && (
+                    <button type="button" className="small-button" onClick={() => run.undo()} aria-label={`Undo: ${history.undo}`}>
+                      Undo
+                    </button>
+                  )}
+                  <button type="button" className="small-button" aria-expanded={more} aria-controls="player-more" onClick={() => setMore(!more)}>
+                    {more ? 'Less' : 'More'}
+                  </button>
+                </>
               )}
-              <button type="button" className="small-button" aria-expanded={more} aria-controls="player-more" onClick={() => setMore(!more)}>
-                {more ? 'Less' : 'More'}
-              </button>
-            </>
+            </div>
           )}
+          <button type="button" id="play" ref={main} className="answer answer-first before-play" onClick={() => (news?.kind === 'file' && long && !starting ? run.play('long') : run.toggle())}>
+            <Icon name={starting && late ? 'stop' : 'play'} />
+            <span>{label}</span>
+            {long && <span className="mono">{long}</span>}
+            {top && <span className="fine">{listeningTime(currentSet(session.store.get()).order.length - 1)}</span>}
+          </button>
+          {/* One of the two can be heard on its own from here. */}
+          {session.player.get().phase !== 'idle' && !starting && <Credits songs={s.songs} short={!wide} />}
         </div>
-      )}
-      <button type="button" id="play" ref={main} className="answer answer-first before-play" onClick={() => (news?.kind === 'file' && long && !starting ? run.play('long') : run.toggle())}>
-        <Icon name={starting && late ? 'stop' : 'play'} />
-        <span>{label}</span>
-        {long && <span className="mono">{long}</span>}
-        {top && <span className="fine">{listeningTime(currentSet(session.store.get()).order.length - 1)}</span>}
-      </button>
-      {/* One of the two can be heard on its own from here. */}
-      {session.player.get().phase !== 'idle' && !starting && <Credits songs={s.songs} short={!wide} />}
-    </div>
+      </div>
+    </>
   );
 }
 
@@ -604,7 +609,7 @@ function More({ s, wide }: { s: Stage; wide: boolean }) {
           const on = session.player.isOnSong(id);
           return (
             <button key={id} type="button" className="button" aria-pressed={on} onClick={() => !pressedTwice(id) && (on ? session.player.stop() : void session.player.playSong(id))}>
-              <Icon name={on ? 'stop' : 'play'} size={13} /> Only “{names[i]}”
+              <Icon name={on ? 'stop' : 'play'} size={13} /> Only “{brief(names[i])}”
             </button>
           );
         })}
@@ -615,7 +620,7 @@ function More({ s, wide }: { s: Stage; wide: boolean }) {
         )}
         {order.includes(to) && order.length > 2 && (
           <button type="button" className="button" onClick={() => run.aside(to)} title="Take it out of the order, and keep it at hand below the list">
-            Set “{names[1]}” aside
+            Set “{brief(names[1])}” aside
           </button>
         )}
         {note?.verdict && (

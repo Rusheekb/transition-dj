@@ -39,8 +39,9 @@ export function useKeys(off: boolean): void {
 
     /**
      * After a click the space bar plays and stops, whatever was clicked, as in
-     * any player. For somebody who walks through the page with Tab, or with the
-     * keys of a screen reader, it presses the button it is on, as on any page.
+     * any player, and so it does after a key that has moved a song. For somebody
+     * who walks through the page with Tab, or with the keys of a screen reader,
+     * it presses the button it is on, as on any page.
      */
     let clicked = false;
     let clickedAt = -Infinity;
@@ -122,6 +123,8 @@ export function useKeys(off: boolean): void {
       const free = target === document.body || target === document.documentElement;
       const inside = target.closest(INSIDE) !== null;
       if (!free && !inside) return;
+      // A browser presses a button again and again for as long as the key is held, and what comes next has not been heard yet.
+      if (e.key === 'Enter' && e.repeat) return e.preventDefault();
       const row = target.closest<HTMLElement>('[data-song]')?.dataset.song;
       // What answers change is the lists. In the player, buttons stay where they are.
       const inList = target.closest(`[data-join], ${FOLLOW}`) !== null;
@@ -131,6 +134,7 @@ export function useKeys(off: boolean): void {
         if (!row || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || !order.includes(row)) return;
         const up = e.key === 'ArrowUp';
         if (!e.repeat) run.move(row, e.shiftKey ? (up ? 0 : order.length - 1) : order.indexOf(row) + (up ? -1 : 1));
+        clicked = true;
         focusSoon(song(row));
       } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
         if (!run.asking()) return;
@@ -148,6 +152,7 @@ export function useKeys(off: boolean): void {
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && row && order.includes(row)) {
         const after = order[order.indexOf(row) + 1] ?? order[order.indexOf(row) - 1];
         if (!e.repeat) run.aside(row);
+        clicked = true;
         if (after) focusSoon(song(after));
       } else return;
       e.preventDefault();

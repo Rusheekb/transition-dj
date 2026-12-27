@@ -5,7 +5,7 @@ import { pairFit } from '../src/lib/pair';
 import { addSongs, changeOvers, currentSet, emptyWorkspace, fromCatalog, fromTrack, notePair, patchSong, planMinutes, readWorkspace, verdictOn, type NewSong, type SetSong } from '../src/set/model';
 import { DEFAULTS } from '../src/set/settings';
 import type { FileReport } from '../src/set/session';
-import { NOTHING_READ, backWords, endWords, fileNews, keySure, lengthLine, listeningTime, minutesWords, numberWords, problemWords, reasons, reportLines, setLength, silenceWords, songTag, speedSure, statusLine, strength, verdictWords, whenWords } from '../src/set/words';
+import { NOTHING_READ, askWords, backWords, brief, endWords, fileNews, keySure, lengthLine, listeningTime, minutesWords, nowWords, numberWords, problemWords, reasons, reportLines, setLength, silenceWords, songTag, speedSure, statusLine, strength, verdictWords, whenWords } from '../src/set/words';
 
 const key = (c: string) => fromCamelot({ n: Number(c.slice(0, -1)), letter: c.at(-1) as 'A' | 'B' });
 const song = (more: Partial<SetSong> = {}): SetSong => ({ id: 's', title: 'Glue', artist: 'Bicep', audio: { kind: 'apple', id: '1', country: 'us' }, asked: { text: '', title: 'Glue', artist: 'Bicep' }, ...more });
@@ -261,5 +261,20 @@ describe('songs from elsewhere on the site', () => {
 describe('choices', () => {
   it('start with one change-over at a time', () => {
     expect(DEFAULTS.goOn).toBe(false);
+  });
+});
+
+describe('names in what the player says', () => {
+  const [short, long] = ['Losing It', 'I Could Be the One (Avicii vs. Nicky Romero) [Nicktim Radio Edit]'];
+  it('leaves the brackets out of a long name, and never says more than fits', () => {
+    expect([short, long, 'Freed From Desire (Extended Mix)', 'A'.repeat(90), `(${'b'.repeat(50)})`].map(brief)).toEqual([short, 'I Could Be the One', 'Freed From Desire (Extended Mix)', `${'A'.repeat(38)}…`, `(${'b'.repeat(37)}…`]);
+    const sentences = [short, long, 'A'.repeat(90)].flatMap((a) => [short, long, 'B'.repeat(90)].flatMap((b) => [askWords(a, b), askWords(a, b, { trying: true }), nowWords('first', a, b), nowWords('second', a, b), nowWords('second', a, b, { overlap: false })]));
+    expect(Math.max(...sentences.map((s) => s.length))).toBeLessThanOrEqual(60);
+  });
+  it('still says what matters when a name does not fit', () => {
+    expect(nowWords('second', short, long)).toBe('Now: only “I Could Be the One”');
+    expect(nowWords('second', short, 'B'.repeat(90), { overlap: false })).toBe('Now: the second song. Straight over, no overlap.');
+    expect(askWords(short, short)).toBe('Does “Losing It” work after “Losing It”?');
+    expect(askWords('A'.repeat(90), 'B'.repeat(90))).toBe('Does it work?');
   });
 });
