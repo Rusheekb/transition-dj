@@ -276,7 +276,7 @@ export class Player {
     this.heardTimer = setTimeout(
       () => {
         if (turn === this.turn && !this.deps.store.get().pairs[pairKey(from, to)]?.heard) {
-          this.deps.store.learn((ws) => notePair(ws, from, to, { heard: true }));
+          this.deps.store.learn((ws) => notePair(ws, from, to, { heard: true }), true);
         }
       },
       ((timeline.inAt + timeline.outAt) / 2 + 0.3) * 1000,

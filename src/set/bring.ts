@@ -32,6 +32,8 @@ export interface Report {
   opening: Promise<Report> | null;
   /** Something went wrong on the way to an album. */
   failed: 'busy' | 'offline' | null;
+  /** The set they went into, where another one has been opened since they were asked for. */
+  elsewhere: string | null;
 }
 
 export interface BringDeps {
@@ -40,7 +42,7 @@ export interface BringDeps {
   apple: Pick<AppleSource, 'album'>;
 }
 
-const nothing = (): Report => ({ added: [], repeats: 0, there: [], over: 0, skipped: [], closed: [], playlists: [], ordered: false, opening: null, failed: null });
+const nothing = (): Report => ({ added: [], repeats: 0, there: [], over: 0, skipped: [], closed: [], playlists: [], ordered: false, opening: null, failed: null, elsewhere: null });
 
 /** Text from the clipboard, with its HTML when the browser hands that over too. */
 export function readPaste(text: string, html = ''): Intake {
@@ -73,17 +75,20 @@ const songCount = (n: number): string => `${n} song${n === 1 ? '' : 's'}`;
 /**
  * Put songs into the set as one step that can be undone. The first songs of a
  * set decide who orders it: a list with an order of its own keeps that, and a
- * loose pile is put in order by the page.
+ * loose pile is put in order by the page. `into`: the set they were meant for,
+ * which need not be the one that is open by now.
  */
-export function putIn(deps: BringDeps, songs: NewSong[], where: 'order' | 'crate' = 'order', { at, ordered = false }: { at?: number; ordered?: boolean } = {}): Pick<Report, 'added' | 'repeats' | 'there'> {
+export function putIn(deps: BringDeps, songs: NewSong[], where: 'order' | 'crate' = 'order', { at, ordered = false, into }: { at?: number; ordered?: boolean; into?: string } = {}): Pick<Report, 'added' | 'repeats' | 'there'> {
   let added: string[] = [];
   let repeats = 0;
   let there: string[] = [];
   deps.store.act(`Added ${songCount(songs.length)}`, (ws) => {
-    const before = withoutExamples(ws);
+    // It may have been deleted meanwhile, and then nobody wants them any more.
+    if (into !== undefined && !ws.sets.some((s) => s.id === into)) return ws;
+    const before = withoutExamples({ ...ws, current: into ?? ws.current });
     const done = addSongs(isEmpty(before) ? setAuto(before, !ordered) : before, songs, where, at);
     ({ added, repeats, there } = done);
-    return done.added.length ? done.ws : ws;
+    return done.added.length ? { ...done.ws, current: ws.current } : ws;
   });
   if (added.length) deps.finder.start();
   return { added, repeats, there };
@@ -103,11 +108,13 @@ export const fromFoundSong = (s: FoundSong): NewSong => ({
 
 async function openAlbums(deps: BringDeps, albums: ParsedLink[], where: 'order' | 'crate'): Promise<Report> {
   const report = nothing();
+  // It can take a while until Apple answers, and somebody may be working on another set by then.
+  const into = currentSet(deps.store.get()).id;
   for (const album of albums) {
     try {
       const { songs } = await deps.apple.album(album.id, album.country ?? 'us');
       deps.finder.know(songs);
-      const { added, repeats, there } = putIn(deps, songs.map(fromFoundSong), where, { ordered: true });
+      const { added, repeats, there } = putIn(deps, songs.map(fromFoundSong), where, { ordered: true, into });
       report.added.push(...added);
       report.there.push(...there);
       report.repeats += repeats;
@@ -116,6 +123,8 @@ async function openAlbums(deps: BringDeps, albums: ParsedLink[], where: 'order' 
       report.failed = error instanceof SourceError ? error.reason : 'offline';
     }
   }
+  const { sets, current } = deps.store.get();
+  if (current !== into) report.elsewhere = sets.find((s) => s.id === into)?.name ?? null;
   return report;
 }
 
@@ -191,6 +200,7 @@ export function combine(reports: Report[]): Report {
     out.closed.push(...r.closed);
     out.playlists.push(...r.playlists);
     out.failed ??= r.failed;
+    out.elsewhere ??= r.elsewhere;
   }
   out.ordered = reports.length === 1 && reports[0].ordered;
   const opening = reports.map((r) => r.opening).filter((o): o is Promise<Report> => o !== null);

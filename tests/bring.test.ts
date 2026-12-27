@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { FoundSong } from '../src/lib/sources/apple';
 import { SourceError } from '../src/lib/sources/apple';
 import { bring, combine, onlyExamples, putIn, readPaste, sortFiles, type BringDeps } from '../src/set/bring';
-import { currentSet, setAside } from '../src/set/model';
+import { createSet, currentSet, deleteSet, openSet, setAside } from '../src/set/model';
 import { SetStore } from '../src/set/store';
+import { reportLines } from '../src/set/words';
 
 const found = (id: string, title: string, playable = true): FoundSong => ({
   id, title, artist: 'Someone', album: 'An album', artwork: null, preview: playable ? `https://audio-ssl.itunes.apple.com/${id}.m4a` : null, playable, page: `https://music.apple.com/us/song/${id}`, explicit: false, country: 'us',
@@ -97,6 +98,37 @@ describe('bringing songs in', () => {
       throw new SourceError('busy', 'slow down');
     });
     expect(await bring(failing.deps, readPaste('https://music.apple.com/gb/album/something/55')).opening).toMatchObject({ failed: 'busy', added: [] });
+  });
+
+  it('puts an album into the set it was pasted into, whichever is open when Apple answers', async () => {
+    const link = 'https://music.apple.com/gb/album/something/55';
+    let answer = () => {};
+    const d = desk(() => new Promise((resolve) => (answer = () => resolve({ songs: [found('1', 'First'), found('2', 'Second')], total: 2 }))));
+    bring(d.deps, readPaste('Bicep - Glue'));
+    const [mine] = d.store.get().sets;
+    const before = bring(d.deps, readPaste(link));
+    d.store.act('Started a new set', (ws) => createSet(ws));
+    bring(d.deps, readPaste('Robyn - Honey'));
+    const open = d.store.get().current;
+    answer();
+    const later = await before.opening!;
+    expect(later).toMatchObject({ elsewhere: mine.name });
+    expect(later.added).toHaveLength(2);
+    expect([d.store.get().current, d.titles()]).toEqual([open, ['Honey']]);
+    d.store.act('Opened', (ws) => openSet(ws, mine.id));
+    expect(d.titles()).toEqual(['Glue', 'First', 'Second']);
+    expect(reportLines({ ...later, added: [], repeats: 2, there: later.added }, d.store.get())).toEqual([`Those songs are in “${mine.name}” already.`]);
+
+    // The same set is still open, or it is gone.
+    const same = bring(d.deps, readPaste(link));
+    answer();
+    expect(await same.opening).toMatchObject({ elsewhere: null, repeats: 2 });
+    const gone = bring(d.deps, readPaste(link.replace('55', '56')));
+    d.store.act('Deleted', (ws) => deleteSet(ws, mine.id));
+    const left = d.store.get();
+    answer();
+    expect(await gone.opening).toMatchObject({ added: [], elsewhere: null });
+    expect(d.store.get()).toBe(left);
   });
 });
 

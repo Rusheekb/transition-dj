@@ -112,8 +112,12 @@ export function SetPage({ desk, greeting, onDecks }: { desk: Desk; greeting: Not
     const take = (report: Report | FileReport, before: number): boolean => {
       if (report.playlists.length) setPanel({ kind: 'playlists', playlists: report.playlists });
       const lines = reportLines(report, session.store.get());
-      const { added } = report;
-      if (added.length) {
+      const { added, elsewhere } = report;
+      if (elsewhere && added.length) {
+        // Nothing on the page has changed, so nobody would know.
+        lines.unshift(`${plural(added.length, 'song')} added to “${elsewhere}”.`);
+        run.say(lines.join(' '));
+      } else if (added.length) {
         run.say([`${plural(added.length, 'song')} added.`, ...lines].join(' '));
         // The next thing to do is to listen. Somebody who is typing one song after another stays in the box.
         const typing = document.activeElement?.closest('.add') && !document.activeElement.closest('.add-large');
@@ -127,6 +131,7 @@ export function SetPage({ desk, greeting, onDecks }: { desk: Desk; greeting: Not
       /** What somebody may want to do about it next. */
       const offer = ((): Notice['offer'] => {
         if (report.closed.length) return { label: 'Choose the file', go: () => document.querySelector<HTMLInputElement>('#add input[type="file"]')?.click() };
+        if (elsewhere) return undefined;
         if (known && !others.length) {
           const go = () => {
             setNotice(null);

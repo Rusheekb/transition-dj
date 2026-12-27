@@ -543,6 +543,25 @@ describe('trying other songs in a place', () => {
     expect(d.run.get().said.text).toMatch(/^Also works\. Trying D/);
   });
 
+  it('takes a late "Also works" for the song that is in this place, when that was the one that had ended', () => {
+    const d = desk(FIVE);
+    d.run.start();
+    d.run.setRolling(true);
+    // In the list of what could follow A somebody presses the song that follows it already.
+    d.run.press(d.id('A'), d.id('B'), true);
+    d.wait(13_000);
+    d.end();
+    vi.advanceTimersByTime(500);
+    d.player.elapsed = 1;
+    expect([d.at(), d.run.get().trying]).toEqual(['AC', true]);
+    d.press('alsoWorks');
+    // C is on the player and is heard, as before.
+    expect([d.says('AB'), d.says('AC'), d.at(), d.played]).toEqual(['works', undefined, 'AC', ['AB', 'AC']]);
+    d.player.elapsed = 8;
+    d.press('alsoWorks');
+    expect([d.says('AC'), d.at()]).toEqual(['works', 'AD']);
+  });
+
   it('goes back through the songs that were tried, to the one whose place it is', () => {
     const d = desk(FIVE);
     d.run.start();
@@ -1374,6 +1393,20 @@ describe('putting songs in order while they are being found', () => {
     expect(d.order()).toMatch(/^(AB|BA|XY|YX)/);
     expect(d.at()).toBe(d.order().slice(0, 2));
     expect(d.store.undoLabel).toBeNull();
+  });
+
+  it('starts as soon as nothing is left to decide, because songs were taken out after the press', () => {
+    for (const how of ['aside', 'remove'] as const) {
+      const d = desk([['A', 0, ''], ['B', 0, ''], ['C', 0, '']], { auto: true, busy: 3, pasted: true, unfound: 'ABC' });
+      d.run.toggle();
+      expect(d.run.get().starting).toBe(true);
+      d.run[how](d.id('C'));
+      d.find('A');
+      d.find('B');
+      d.finder.busy = 0;
+      d.news();
+      expect([d.run.get().starting, d.played.at(-1), d.at()]).toEqual([false, 'AB', 'AB']);
+    }
   });
 
   it('waits a moment for more songs when only a few are known', () => {

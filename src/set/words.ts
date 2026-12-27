@@ -353,7 +353,7 @@ export function reportLines(report: Report & Partial<Pick<FileReport, 'replacing
   if (failed) lines.push(failed === 'busy' ? 'Apple has asked this page to slow down. Try the album again in a minute.' : 'Apple’s song search cannot be reached from here, so the album could not be opened.');
   if (replacing) lines.push(replacing === 1 ? 'Your file takes the place of a song that is in the set.' : `${replacing} of your files take the place of songs that are in the set.`);
   if (over) lines.push(`Only the first 200 songs were added. ${over} were left out.`);
-  if (repeats) lines.push(added.length ? `${plural(repeats, 'repeat')} left out.` : new Set(report.there).size === 1 ? alreadyWords(ws, report.there[0]) : 'Those songs are in the set already.');
+  if (repeats) lines.push(added.length ? `${plural(repeats, 'repeat')} left out.` : report.elsewhere ? `Those songs are in “${report.elsewhere}” already.` : new Set(report.there).size === 1 ? alreadyWords(ws, report.there[0]) : 'Those songs are in the set already.');
   const others = report.skipped.filter((s) => s.reason === NO_SONG).map((s) => `“${s.raw}”`);
   if (others.length === 1) lines.push(`${others[0]} does not look like a song and was left out.`);
   else if (others.length) lines.push(`${others.length === 2 ? others.join(' and ') : `${others[0]}, ${others[1]} and ${plural(others.length - 2, 'more line')}`} do not look like songs and were left out.`);

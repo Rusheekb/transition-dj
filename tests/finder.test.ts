@@ -5,7 +5,7 @@ import type { LibraryTrack } from '../src/lib/library';
 import type { Resolution } from '../src/lib/resolve';
 import { NoSound, Unreadable, type FoundSong } from '../src/lib/sources/apple';
 import { Finder, type FinderDeps } from '../src/set/finder';
-import { addSongs, currentSet, fromIntake, notePair, pairKey, patchSong, removeSong } from '../src/set/model';
+import { addSongs, createSet, currentSet, fromIntake, notePair, openSet, pairKey, patchSong, removeSong } from '../src/set/model';
 import { SetStore } from '../src/set/store';
 
 const measuredAs = (bpm: number) => ({ side: { analysis: { bpm, key: { pc: 9, mode: 'minor', confidence: 0.6 }, energy: 6, barConfidence: 0.5, tempoConfidence: 1 }, phrase: 0, clip: true }, gain: 0 }) as unknown as ReadySong;
@@ -132,6 +132,25 @@ describe('finding a whole pasted list', () => {
     expect(w.store.get().songs[w.order()[0]].problem).toBeUndefined();
   });
 
+  it('tries again as well what another set was waiting for', async () => {
+    const w = world(list(2));
+    const first = currentSet(w.store.get()).id;
+    w.finder.start();
+    for (const l of [...w.lookups]) l.answer({ match: null, problem: 'busy' });
+    await settle();
+    expect(w.order().map(w.finder.phase)).toEqual(['stuck', 'stuck']);
+    const asked = w.lookups.length;
+    // Somebody goes to another set, and the time to try again passes there.
+    w.store.act('Started a new set', (ws) => createSet(ws));
+    w.finder.start();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(w.lookups).toHaveLength(asked);
+    w.store.act('Opened', (ws) => openSet(ws, first));
+    w.finder.start();
+    await settle();
+    expect(w.lookups).toHaveLength(asked + 2);
+  });
+
   it('looks harder for what was not found only after everything else has had its turn', async () => {
     const w = world(list(9));
     w.finder.start();
@@ -239,6 +258,22 @@ describe('finding a whole pasted list', () => {
     await vi.advanceTimersByTimeAsync(3_600_000);
     expect([w.measures.length, w.byIds.mock.calls.length]).toEqual([asked, 0]);
     expect(asked).toBeLessThanOrEqual(6);
+  });
+
+  it('plays what was chosen by hand without waiting for the search that is under way', async () => {
+    const w = world(list(1));
+    w.finder.start();
+    const [id] = w.order();
+    w.finder.choose(id, recording('77', 'Title A', 'Artist A'), 'Chose');
+    await settle();
+    expect(w.measures.map((m) => m.url)).toEqual(['https://audio-ssl.itunes.apple.com/77.m4a']);
+    w.measures[0].done();
+    await settle();
+    expect(w.finder.phase(id)).toBe('ready');
+    // The answer comes all the same, and changes nothing.
+    w.lookups[0].answer({});
+    await settle();
+    expect([w.finder.phase(id), w.store.get().songs[id].audio, w.measures.length]).toEqual(['ready', { kind: 'apple', id: '77', country: 'us' }, 1]);
   });
 
   it('ignores an answer for a song that has been removed', async () => {

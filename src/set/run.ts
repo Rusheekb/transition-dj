@@ -360,6 +360,8 @@ export class Run {
     const { store, finder } = this.deps;
     // The song at the top may just have turned out to have no sound.
     if (this.state.fresh && this.state.at && !this.playable(this.state.at.from, this.state.at.to)) this.check();
+    // Play was pressed, and since then so many songs were taken out that there is nothing left to decide.
+    if (this.state.starting && !this.undecided()) return this.sound(true);
     const ws = store.get();
     const set = currentSet(ws);
     if (this.returning || !set.auto || set.order.length < 3 || (this.firstOrder && this.fullOrder)) return;
@@ -843,11 +845,15 @@ export class Run {
     this.refineSoon();
   }
 
-  /** A good second choice for this place. It is remembered, the set stays as it is, and the next song gets its turn. */
+  /**
+   * A good second choice for this place. It is remembered, the set stays as it
+   * is, and the next song gets its turn. A moment late it may be about the song
+   * that is in this place already.
+   */
   alsoWorks(): void {
     if (!this.state.at || !this.state.trying || this.state.over || this.slip()) return;
     const at = this.meant();
-    if (!at || !this.state.trying) return;
+    if (!at) return;
     const label = `“${this.name(at.from)}” into “${this.name(at.to)}” works too`;
     this.deps.store.act(label, (ws) => notePair(ws, at.from, at.to, verdictOn(ws, at.from, at.to, 'works')), this.mark());
     this.tryNext('Also works.');

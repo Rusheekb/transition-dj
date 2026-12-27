@@ -329,7 +329,7 @@ export class Finder {
     const { analysis } = plain.side;
     const next: SetSong = { ...song, fix: Object.keys(fix).length ? fix : undefined, numbers: undefined };
     const heard = decideKey(next, analysis.key);
-    store.learn((ws) => patchSong(ws, id, { fix: next.fix, bpm: Math.round(decideSpeed(song, analysis) * (fix.count ?? 1) * 10) / 10, key: heard.key, keyTrust: heard.trust }));
+    store.learn((ws) => patchSong(ws, id, { fix: next.fix, bpm: Math.round(decideSpeed(song, analysis) * (fix.count ?? 1) * 10) / 10, key: heard.key, keyTrust: heard.trust }), true);
     this.tell();
   }
 
@@ -421,7 +421,8 @@ export class Finder {
       // A file of the person's own may have been given to it a moment ago.
       const song = store.get().songs[id];
       if (!song) continue;
-      if (this.finding.has(id) || this.measuring.has(id) || this.phases.get(id) === 'ready' || this.phases.get(id) === 'stuck') continue;
+      // One that got its sound by hand need not wait for the search that is still under way.
+      if ((this.finding.has(id) && !song.audio) || this.measuring.has(id) || this.phases.get(id) === 'ready' || this.phases.get(id) === 'stuck') continue;
       if (song.audio?.kind === 'file' && this.deps.importing?.(song.audio.id)) {
         // It is told when the file is in. Waiting for it here would keep other songs from being measured.
         if (this.phases.get(id) !== 'loading') {
@@ -671,7 +672,8 @@ export class Finder {
 
   private tryPassing(): void {
     const { store } = this.deps;
-    for (const id of this.queue()) {
+    // Those of the other sets as well: they are asked for when somebody goes back there.
+    for (const id of [...this.phases.keys()]) {
       const song = store.get().songs[id];
       if (this.phases.get(id) !== 'stuck' || !PASSING.has(song?.problem)) continue;
       this.phases.delete(id);

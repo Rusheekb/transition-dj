@@ -18,6 +18,7 @@ import {
   notePair,
   openSet,
   pairKey,
+  patchSong,
   pin,
   placeSong,
   readWorkspace,
@@ -475,6 +476,49 @@ describe('the store', () => {
     one.act('Removed', (ws) => removeSong(ws, idOf(ws, 'Opus')));
     one.adopt(written);
     expect(names(one.get())).toEqual(['Glue']);
+  });
+
+  it('never lets what one tab has found out undo what somebody did in another', () => {
+    vi.useFakeTimers();
+    try {
+      const disk = memory();
+      const tabs: SetStore[] = [];
+      // What one tab saves, the others hear of a moment later.
+      const open = () => {
+        const tab: SetStore = new SetStore({
+          ...disk,
+          setItem: (key, text) => {
+            disk.setItem(key, text);
+            for (const other of tabs) if (other !== tab) setTimeout(() => other.adopt(disk.getItem(key)), 2);
+          },
+        });
+        tabs.push(tab);
+        return tab;
+      };
+      const one = open();
+      one.act('Added', (ws) => addSongs(ws, paste('Bicep - Glue\nEric Prydz - Opus\nFisher - Losing It')).ws);
+      vi.advanceTimersByTime(1000);
+      const two = open();
+      const [x, y, z] = currentSet(two.get()).order;
+      // The first tab still looks for songs, while somebody works in the second.
+      for (const [wait, own] of [[200, false], [0, false], [299, false], [200, true]] as const) {
+        const label = two.undoLabel;
+        two.act('Works', (ws) => createSet(notePair(ws, x, y, { verdict: 'works', note: `waited ${wait}` })));
+        const sets = two.get().sets.length;
+        vi.advanceTimersByTime(wait);
+        one.learn((ws) => patchSong(ws, z, { bpm: 120 + wait / 100 }), own);
+        vi.advanceTimersByTime(2000);
+        const kept = [one, two].map((tab) => [tab.get().sets.length, tab.get().pairs[pairKey(x, y)]?.note]);
+        // Both did something within a third of a second, which nobody can: then the later one counts.
+        expect(kept).toEqual(Array(2).fill(own ? [sets - 1, 'waited 299'] : [sets, `waited ${wait}`]));
+        if (!own) expect(two.undoLabel).toBe('Works');
+        else expect(label).toBe('Works');
+        // Neither of them has anything left to tell the other.
+        expect(vi.getTimerCount()).toBe(0);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

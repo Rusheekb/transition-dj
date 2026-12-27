@@ -93,12 +93,13 @@ export class SetStore {
 
   /** Whether what is here came from another tab, and nobody has done anything in this one since. */
   borrowed = false;
+  /** Whether somebody did something here that is not saved yet. */
+  private unsaved = false;
 
   /** Something the person did. Can be undone. */
   act(label: string, change: (ws: Workspace) => Workspace, mark?: unknown, group?: string): boolean {
     let next = change(this.ws);
     if (next === this.ws) return false;
-    this.borrowed = false;
     // An answer belongs to two songs and not to a set, but it was given while working on this one.
     if (next.sets === this.ws.sets && next.current === this.ws.current && next.pairs !== this.ws.pairs) next = touchSet(next);
     const songs = changedSongs(this.ws, next);
@@ -109,14 +110,14 @@ export class SetStore {
     } else this.past.push({ ...this.snapshot(label, mark), songs, group });
     if (this.past.length > UNDO_LIMIT) this.past.shift();
     this.future = [];
-    this.replace(next);
+    this.replace(next, true);
     return true;
   }
 
-  /** Something found out, or too small to undo on its own (a change-over was heard). */
-  learn(change: (ws: Workspace) => Workspace): void {
+  /** Something found out. `own`: what somebody did here, but too small to undo on its own (a change-over was heard). */
+  learn(change: (ws: Workspace) => Workspace, own = false): void {
     const next = change(this.ws);
-    if (next !== this.ws) this.replace(next);
+    if (next !== this.ws) this.replace(next, own);
   }
 
   /** A song goes by another id from now on. Earlier steps have to know, or undoing would bring back one that no longer exists. */
@@ -156,7 +157,7 @@ export class SetStore {
     const now = Object.fromEntries(Object.keys(step.songs).flatMap((id) => (this.ws.songs[id] ? [[id, this.ws.songs[id]]] : [])));
     to.push({ ...this.snapshot(step.label, step.mark), songs: now, group: step.group });
     this.returned = step.mark;
-    this.replace({ ...this.ws, sets: step.sets, current: step.current, pairs: step.pairs, songs: { ...this.ws.songs, ...step.songs } });
+    this.replace({ ...this.ws, sets: step.sets, current: step.current, pairs: step.pairs, songs: { ...this.ws.songs, ...step.songs } }, true);
     this.onSwitched?.();
     return step.label;
   }
@@ -166,8 +167,12 @@ export class SetStore {
     return { label, mark, sets, current, pairs, songs: {} };
   }
 
-  private replace(next: Workspace): void {
+  private replace(next: Workspace, own: boolean): void {
     this.ws = next;
+    if (own) {
+      this.unsaved = true;
+      this.borrowed = false;
+    }
     this.timer ??= setTimeout(() => this.save(), SAVE_AFTER_MS);
     this.tell();
   }
@@ -219,29 +224,37 @@ export class SetStore {
     const before = this.saved;
     try {
       if (!this.storage) throw new Error('no storage');
-      // Another tab may have saved while this one was asleep.
+      // Another tab may have saved while this one was asleep, or a moment ago.
       const there = this.storage.getItem(KEY);
-      if (there && there !== this.lastSaved && readSaved(there) === 'later') this.makeWay();
+      const theirs = there && there !== this.lastSaved ? readSaved(there) : null;
+      if (theirs === 'later') this.makeWay();
       if (this.locked) throw new Error('not to be written over');
+      if (there && theirs && theirs !== 'later' && !this.unsaved) return this.take(there, theirs);
       const text = JSON.stringify(tidy(this.ws));
       if (text !== this.lastSaved) this.storage.setItem(KEY, text);
       this.lastSaved = text;
       this.saved = true;
+      this.unsaved = false;
     } catch {
       this.saved = false;
     }
     if (this.saved !== before) this.tell();
   }
 
-  /** Another tab saved. Take its version, unless this tab has something of its own that is not saved yet. */
+  /** Another tab saved. Take its version, unless somebody did something in this one that is not saved yet. */
   adopt(raw: string | null): void {
     if (raw === null || raw === this.lastSaved) return;
     const ws = readSaved(raw);
     if (ws === 'later') {
       this.makeWay();
       this.tell();
-    }
-    if (!ws || ws === 'later' || this.timer) return;
+    } else if (ws && !this.unsaved) this.take(raw, ws);
+  }
+
+  /** What was found out here and is not saved yet goes. It can be found out again, and what somebody did in the other tab cannot. */
+  private take(raw: string, ws: Workspace): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
     this.lastSaved = raw;
     this.borrowed = true;
     // Keep looking at the same set as before, if it still exists.
@@ -256,7 +269,15 @@ export class SetStore {
   /** Follow other tabs, and save before the page goes away. Returns a function that stops. */
   connect(target: Window = window): () => void {
     const onStorage = (e: StorageEvent) => {
-      if (e.key === KEY) this.adopt(e.newValue);
+      if (e.key !== KEY) return;
+      let there: string | null = null;
+      try {
+        // What the event brings may be older than what this tab has saved since.
+        there = this.storage?.getItem(KEY) ?? null;
+      } catch {
+        // The browser has closed the storage meanwhile.
+      }
+      this.adopt(there);
     };
     const onHide = () => {
       if (this.timer) this.save();
