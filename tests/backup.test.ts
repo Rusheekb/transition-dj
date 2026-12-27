@@ -470,7 +470,7 @@ describe('opening a copy', () => {
     expect(store.get().sets).toHaveLength(3);
     expect(store.act('Opened a copy', (ws) => mergeCopy(ws, copy).ws)).toBe(false);
     expect(store.undo()).toBe('Opened a copy');
-    expect(tidy(store.get())).toEqual(tidy(before));
+    expect(tidy(store.get())).toEqual({ ...tidy(before), last: expect.any(String) });
   });
 
   it('loses and changes nothing, whatever has been done here and there since', () => {

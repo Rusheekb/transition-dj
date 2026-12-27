@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readIntake } from '../src/lib/intake';
 import type { Resolution } from '../src/lib/resolve';
 import type { FoundSong } from '../src/lib/sources/apple';
@@ -532,6 +532,105 @@ describe('the store', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('two tabs at the same time', () => {
+  /** A browser tells each tab a little later what the others have saved. Until then they read what was there before. */
+  const browser = () => {
+    let disk: string | null = null;
+    const tabs: { store: SetStore; sees: string | null; writing: number }[] = [];
+    const open = () => {
+      const tab = { sees: disk, writing: 0 } as (typeof tabs)[number];
+      tab.store = new SetStore({
+        getItem: (key) => (key.endsWith(':sets') ? tab.sees : null),
+        removeItem: () => undefined,
+        setItem: (key, text) => {
+          if (!key.endsWith(':sets') || text === tab.sees) return;
+          tab.sees = text;
+          tab.writing++;
+          setTimeout(() => {
+            disk = text;
+            tab.writing--;
+            for (const other of tabs) {
+              if (other === tab) continue;
+              // What a tab has just written itself comes after this.
+              if (!other.writing) other.sees = text;
+              setTimeout(() => other.store.adopt(other.sees), 1);
+            }
+          }, 4);
+        },
+      });
+      tabs.push(tab);
+      return tab.store;
+    };
+    return { open, saved: () => readWorkspace(JSON.parse(disk!))! };
+  };
+  const answersIn = (ws: Workspace) => Object.values(ws.pairs).filter((p) => p.verdict).length;
+
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it('keeps every answer while another tab finds songs and saves them all the time', () => {
+    const { open, saved } = browser();
+    const [one, two] = [open(), open()];
+    one.act('Added', (ws) => addSongs(ws, paste(Array.from({ length: 40 }, (_, i) => `Artist ${i} - Song ${i}`).join('\n'))).ws);
+    vi.advanceTimersByTime(1000);
+    const { order } = currentSet(two.get());
+    // The first tab saves what it has found out from 4 ms before to 8 ms after each answer in the second.
+    for (let i = 0; i < 39; i++) {
+      one.learn((ws) => patchSong(ws, order[i], { bpm: 100 + i }));
+      vi.advanceTimersByTime(304 - (i % 13));
+      two.act(`Answer ${i}`, (ws) => notePair(ws, order[i], order[i + 1], { verdict: 'works' }));
+      vi.advanceTimersByTime(40);
+      expect([answersIn(two.get()), two.undoLabel, answersIn(one.get())], `${i % 13}`).toEqual([i + 1, `Answer ${i}`, i + 1]);
+    }
+    vi.advanceTimersByTime(2000);
+    expect([one.get(), two.get(), saved()].map(answersIn)).toEqual([39, 39, 39]);
+    // Undo leads back all the way, and the other tab follows.
+    while (/^Answer/.test(two.undoLabel ?? '')) two.undo();
+    vi.advanceTimersByTime(2000);
+    expect([one.get(), two.get(), saved()].map(answersIn)).toEqual([0, 0, 0]);
+    expect(two.redoLabel).toBe('Answer 0');
+  });
+
+  it('comes to rest when both do something at the same moment', () => {
+    for (const lead of [0, 1, 3, 4, 5, 6, 9]) {
+      const { open, saved } = browser();
+      const [one, two] = [open(), open()];
+      one.act('Added', (ws) => addSongs(ws, paste('Bicep - Glue\nEric Prydz - Opus\nFisher - Losing It')).ws);
+      vi.advanceTimersByTime(1000);
+      const [x, y, z] = currentSet(one.get()).order;
+      one.act('Works', (ws) => notePair(ws, x, y, { verdict: 'works' }));
+      vi.advanceTimersByTime(lead);
+      two.act('No', (ws) => notePair(ws, y, z, { verdict: 'no' }));
+      vi.advanceTimersByTime(5000);
+      expect(vi.getTimerCount()).toBe(0);
+      const all = [one.get(), two.get(), saved()].map((ws) => JSON.stringify(Object.entries(ws.pairs)));
+      expect(new Set(all).size, `${lead} ms: ${all.join(' ')}`).toBe(1);
+      // The later one counts, and from when the other tab can know, both do.
+      expect(answersIn(saved())).toBe(lead >= 5 ? 2 : 1);
+      expect(two.get().pairs[pairKey(y, z)]?.verdict).toBe('no');
+    }
+  });
+
+  it('looks at what was saved when a page that was left is gone back to', () => {
+    const disk = memory();
+    const one = new SetStore(disk);
+    const page = Object.assign(new EventTarget(), { document: Object.assign(new EventTarget(), { visibilityState: 'visible' }) });
+    const leave = one.connect(page as unknown as Window);
+    one.act('Added', (ws) => addSongs(ws, paste('Bicep - Glue')).ws);
+    vi.advanceTimersByTime(1000);
+    const two = new SetStore(disk);
+    for (const [title, target, event] of [['Opus', page, 'pageshow'], ['Honey', page.document, 'visibilitychange']] as const) {
+      two.act('Added', (ws) => addSongs(ws, paste(`Somebody - ${title}`)).ws);
+      vi.advanceTimersByTime(1000);
+      expect(names(one.get())).not.toContain(title);
+      target.dispatchEvent(new Event(event));
+      expect(names(one.get())).toContain(title);
+      two.adopt([...disk.data.values()][0]);
+    }
+    leave();
   });
 });
 

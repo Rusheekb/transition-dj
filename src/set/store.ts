@@ -1,4 +1,4 @@
-import { currentSet, emptyWorkspace, readWorkspace, tidy, touchSet, type DjSet, type PairNote, type SetSong, type Workspace } from './model';
+import { currentSet, emptyWorkspace, newId, readWorkspace, tidy, touchSet, type DjSet, type PairNote, type SetSong, type Workspace } from './model';
 
 /**
  * Holds the workspace: tells the page when it changes, undoes and redoes what
@@ -65,6 +65,10 @@ export class SetStore {
   private timer: ReturnType<typeof setTimeout> | null = null;
   /** What this tab last wrote or read, to tell another tab's changes from its own. */
   private lastSaved: string | null = null;
+  /** What had been done last, at every earlier time. A tab that still saves one of these has not heard of what was done since. */
+  private gone = new Set<string>();
+  /** What was last saved again because of that. Never twice, or two tabs could go on like this forever. */
+  private insisted: string | undefined;
   /** False when the browser would not keep the last save. */
   saved = true;
   /** What is wrong with the sets that are saved in this browser: a later version of this page has saved them, or they cannot be read. */
@@ -116,8 +120,13 @@ export class SetStore {
     }
     if (this.past.length > UNDO_LIMIT) this.past.shift();
     this.future = [];
-    this.replace(next, true);
+    this.replace(this.named(next), true);
     return true;
+  }
+
+  private named(next: Workspace): Workspace {
+    if (this.ws.last) this.gone.add(this.ws.last);
+    return { ...next, last: newId('') };
   }
 
   /** Something found out. `own`: what somebody did here, but too small to undo on its own (a change-over was heard). */
@@ -164,7 +173,7 @@ export class SetStore {
     to.push({ ...this.snapshot(step.label, step.mark), songs: now, group: step.group });
     this.returned = step.mark;
     this.turns++;
-    this.replace({ ...this.ws, sets: step.sets, current: step.current, pairs: step.pairs, songs: { ...this.ws.songs, ...step.songs } }, true);
+    this.replace(this.named({ ...this.ws, sets: step.sets, current: step.current, pairs: step.pairs, songs: { ...this.ws.songs, ...step.songs } }), true);
     this.onSwitched?.();
     return step.label;
   }
@@ -239,9 +248,9 @@ export class SetStore {
       const theirs = there && there !== this.lastSaved ? readSaved(there) : null;
       if (theirs === 'later') this.makeWay();
       if (this.locked) throw new Error('not to be written over');
-      if (there && theirs && theirs !== 'later' && !this.unsaved) return this.take(there, theirs);
+      if (there && theirs && theirs !== 'later' && !this.unsaved && !this.isOld(theirs)) return this.take(there, theirs);
       const text = JSON.stringify(tidy(this.ws));
-      if (text !== this.lastSaved) this.storage.setItem(KEY, text);
+      if (text !== there) this.storage.setItem(KEY, text);
       this.lastSaved = text;
       this.saved = true;
       this.unsaved = false;
@@ -258,7 +267,23 @@ export class SetStore {
     if (ws === 'later') {
       this.makeWay();
       this.tell();
-    } else if (ws && !this.unsaved) this.take(raw, ws);
+    } else if (ws && !this.unsaved) {
+      if (this.isOld(ws)) {
+        this.unsaved = true;
+        this.save();
+      } else this.take(raw, ws);
+    }
+  }
+
+  /**
+   * Whether a tab saved this before it heard of what was done here. Browsers
+   * need a moment to tell one tab what another has saved, and a tab that is
+   * looking for songs saves several times a second.
+   */
+  private isOld({ last }: Workspace): boolean {
+    if (!last || !this.gone.has(last) || this.insisted === this.ws.last) return false;
+    this.insisted = this.ws.last;
+    return true;
   }
 
   /** What was found out here and is not saved yet goes. It can be found out again, and what somebody did in the other tab cannot. */
@@ -271,11 +296,11 @@ export class SetStore {
     // Keep looking at the same set as before, if it still exists.
     const current = currentSet(were).id;
     this.ws = ws.sets.some((s) => s.id === current) ? { ...ws, current } : ws;
-    const mine = readSaved(JSON.stringify(tidy(were)));
-    if (mine && mine !== 'later' && JSON.stringify([ws.sets, ws.pairs]) === JSON.stringify([mine.sets, mine.pairs])) {
+    if (ws.last === were.last) {
       // Only found out about songs. What was done here can still be undone, and that may need songs which are in no set any more.
       this.ws = { ...this.ws, songs: { ...were.songs, ...ws.songs } };
     } else {
+      if (were.last) this.gone.add(were.last);
       this.past = [];
       this.future = [];
     }
@@ -285,29 +310,35 @@ export class SetStore {
 
   /** Follow other tabs, and save before the page goes away. Returns a function that stops. */
   connect(target: Window = window): () => void {
-    const onStorage = (e: StorageEvent) => {
-      if (e.key !== KEY) return;
+    const look = () => {
       let there: string | null = null;
       try {
-        // What the event brings may be older than what this tab has saved since.
         there = this.storage?.getItem(KEY) ?? null;
       } catch {
         // The browser has closed the storage meanwhile.
       }
       this.adopt(there);
     };
+    const onStorage = (e: StorageEvent) => {
+      // What the event brings may be older than what this tab has saved since.
+      if (e.key === KEY) look();
+    };
     const onHide = () => {
       if (this.timer) this.save();
     };
     const onVisibility = () => {
       if (target.document.visibilityState === 'hidden') onHide();
+      else look();
     };
     target.addEventListener('storage', onStorage);
     target.addEventListener('pagehide', onHide);
+    // A page that was left and is gone back to has not been told anything meanwhile.
+    target.addEventListener('pageshow', look);
     target.document.addEventListener('visibilitychange', onVisibility);
     return () => {
       target.removeEventListener('storage', onStorage);
       target.removeEventListener('pagehide', onHide);
+      target.removeEventListener('pageshow', look);
       target.document.removeEventListener('visibilitychange', onVisibility);
     };
   }

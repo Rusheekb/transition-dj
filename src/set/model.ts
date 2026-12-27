@@ -110,6 +110,8 @@ export interface Workspace {
   /** Id of the set being worked on. */
   current: string;
   pairs: Record<string, PairNote>;
+  /** Names the last thing that somebody did. Two tabs with the same name here differ in nothing but what they have found out. */
+  last?: string;
 }
 
 let counter = 0;
@@ -753,5 +755,5 @@ export function readWorkspace(data: unknown): Workspace | null {
     if (raw.heard === true) note.heard = true;
     if (Object.keys(note).length) pairs[key] = note;
   }
-  return { v: 1, songs, sets, current: isText(w.current) && sets.some((s) => s.id === w.current) ? w.current : sets[0].id, pairs };
+  return { v: 1, songs, sets, current: isText(w.current) && sets.some((s) => s.id === w.current) ? w.current : sets[0].id, pairs, ...(isText(w.last) && w.last.length <= 40 ? { last: w.last } : {}) };
 }
