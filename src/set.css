@@ -77,7 +77,7 @@ html {
   display: grid;
   justify-items: start;
   gap: 14px;
-  padding: 60px 0;
+  padding-block: 60px;
   color: var(--muted);
 }
 
@@ -850,6 +850,10 @@ button.join-play:disabled {
   margin-top: 6px;
 }
 
+.set-aside > .link-button {
+  margin: 2px 0 10px 12px;
+}
+
 .set-aside .songs > li {
   contain-intrinsic-size: auto 58px;
 }
@@ -886,7 +890,8 @@ button.join-play:disabled {
 .versions-search input,
 .sheet .field input[type='text'],
 .sheet .field select,
-.player .field select {
+.player .field select,
+.ideas-style select {
   min-height: 44px;
   padding: 0 12px;
   border: 1px solid var(--edge);
@@ -924,6 +929,14 @@ button.join-play:disabled {
 
 .ideas .follow-song {
   grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.ideas-style {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0;
+  font-size: var(--small);
 }
 
 .follow-song:hover:not(:disabled) {

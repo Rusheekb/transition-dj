@@ -728,6 +728,18 @@ function Aside() {
       <summary>
         <Icon name="open" size={14} /> Set aside ({crate.length})
       </summary>
+      {crate.length > 1 && (
+        <button
+          type="button"
+          className="link-button"
+          onClick={() => {
+            run.clearAside();
+            focusSoon('#play');
+          }}
+        >
+          Remove all {crate.length} from the set
+        </button>
+      )}
       <ul className="songs" role="list">
         {crate.map((id, i) => {
           const song = ws.songs[id];

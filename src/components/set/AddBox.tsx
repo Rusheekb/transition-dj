@@ -150,6 +150,8 @@ export function HowToBring() {
         <dd>Export the playlist as text, CSV, M3U or XML and choose the file here.</dd>
         <dt>YouTube, SoundCloud, Beatport and others</dt>
         <dd>Paste the links to the songs, or a tracklist as text. Numbers and times in front of the names do no harm.</dd>
+        <dt>Shazam</dt>
+        <dd>Share a song from the app and paste it here. Your library as a CSV file works too.</dd>
         <dt>Your own music files</dt>
         <dd>Drop them anywhere on this page. They play from start to end, and they stay on this device.</dd>
       </dl>

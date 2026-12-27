@@ -324,7 +324,7 @@ export class Session {
   }
 
   /** The songs of the current set. */
-  private songs(): SetSong[] {
+  songs(): SetSong[] {
     const ws = this.store.get();
     const { order, crate } = currentSet(ws);
     return [...order, ...crate].map((id) => ws.songs[id]).filter(Boolean);

@@ -366,6 +366,9 @@ export function setAside(ws: Workspace, id: string): Workspace {
   return withSet(ws, (s) => (s.order.includes(id) ? { ...s, order: s.order.filter((x) => x !== id), crate: [id, ...s.crate] } : s));
 }
 
+/** Take all songs that are set aside out of the set. */
+export const clearAside = (ws: Workspace): Workspace => withSet(ws, (s) => (s.crate.length ? { ...s, crate: [] } : s));
+
 /** Take a song out of the set altogether. */
 export function removeSong(ws: Workspace, id: string): Workspace {
   return withSet(ws, (s) =>

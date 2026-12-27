@@ -30,6 +30,9 @@ const STRETCH_WORKER = 3;
 const FIRST_CLIP_WORKER = 4;
 const CLIP_WORKERS = Math.max(1, Math.min(3, (globalThis.navigator?.hardwareConcurrency ?? 4) - 1));
 
+/** The program for a worker did not arrive: the connection is gone, or a newer version of the page has taken its place. */
+export class PartMissing extends Error {}
+
 /** Seconds to wait before a worker whose file did not load is started once more: the connection may be back by then. */
 const RESTARTS = [1, 4];
 
@@ -70,7 +73,7 @@ class AnalysisClient {
         return w;
       }
       w.terminate();
-      if (turn >= RESTARTS.length) throw new Error('A part of this page did not load.');
+      if (turn >= RESTARTS.length) throw new PartMissing('A part of this page did not load.');
       await new Promise((r) => setTimeout(r, RESTARTS[turn] * 1000));
     }
   }

@@ -8,7 +8,7 @@ import { setCsv, shareHash, stillToGet } from '../../set/exports';
 import { useDesk, useHistory, usePlayerState, useWorkspace } from '../../set/hooks';
 import { copySet, createSet, currentSet, deleteSet, openSet, planMinutes, renameSet, setOrder, splitPair, type DjSet } from '../../set/model';
 import { pressedTwice } from '../../set/press';
-import type { Settings } from '../../set/settings';
+import type { Switch } from '../../set/settings';
 import { listeningTime, minutesWords, setLength, songName, whenWords } from '../../set/words';
 import { TOUCH } from './AddBox';
 import { focusSoon } from './focus';
@@ -19,7 +19,7 @@ import { useNumbers, useUi } from './ui';
 
 /** All about the set as a whole: its name, its order, taking it elsewhere, and how the page behaves. */
 
-const SWITCHES: { name: Exclude<keyof Settings, 'numbers' | 'knowsAnswers' | 'toldToSave'>; label: string; more: string }[] = [
+const SWITCHES: { name: Exclude<Switch, 'knowsAnswers' | 'toldToSave'>; label: string; more: string }[] = [
   { name: 'goOn', label: 'Go on by itself', more: 'When a transition has ended, the next one starts. It never stops to ask.' },
   { name: 'onlyPlay', label: 'Play only when I press Play', more: 'Answers move on to the next one without playing it.' },
   { name: 'keepPitch', label: 'Keep the pitch of songs that change speed', more: 'Like key lock on a DJ player. Off, a faster song also sounds higher.' },

@@ -122,6 +122,17 @@ describe('from pasted text to a song that plays', () => {
     expect(apple.asked).toEqual([]);
   });
 
+  it('finds songs by the number in a Shazam link, and by the name in the older ones, which have another', async () => {
+    const apple = shop();
+    const r = make(apple);
+    const links = ['https://www.shazam.com/en-us/song/1488408568/blinding-lights', 'https://www.shazam.com/track/20095/starry-night'];
+    expect((await Promise.all(links.map((l) => r.resolve(one(l))))).map(brief)).toEqual([
+      ['The Weeknd – Blinding Lights', false, null],
+      ['Peggy Gou – Starry Night', false, null],
+    ]);
+    expect([apple.batches, apple.asked]).toEqual([[['1488408568']], ['starry night']]);
+  });
+
   it('says what is wrong with each song that cannot be played', async () => {
     const r = make(shop(), { 'https://www.youtube.com/watch?v=5NV6Rdv1a3I': ['Zzyzx Nothing Like It', 'Nobody'] });
     expect((await r.resolve(one('https://youtu.be/5NV6Rdv1a3I'))).problem).toBe('not-found');

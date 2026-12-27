@@ -1,3 +1,4 @@
+import { PartMissing } from '../audio/analysisClient';
 import { SoundBlocked, timing, type MixEngine, type MixTimeline, type PreviewRequest } from '../audio/engine';
 import { recount, type AudioRef, type ReadySong, type Shelf } from '../audio/shelf';
 import { matchTempo, planPair, type AuditionLength, type MixStyle, type PairPlan } from '../lib/pair';
@@ -30,8 +31,12 @@ export type PlayProblem =
   | 'no-sound'
   /** One of the songs has too little sound to be mixed. */
   | 'too-short'
+  /** A part of the page itself did not load. */
+  | 'incomplete'
   /** Something went wrong. */
   | 'failed';
+
+const problemOf = (error: unknown): PlayProblem => (error instanceof SoundBlocked ? 'blocked' : error instanceof PartMissing ? 'incomplete' : 'failed');
 
 export interface PlayerState {
   /** What is playing or getting ready, and what last played once it is over. */
@@ -190,7 +195,7 @@ export class Player {
       this.set({ ...this.state, phase: 'playing' });
       this.noteHeard(turn, from, to);
     } catch (error) {
-      if (turn === this.turn) this.fail(error instanceof SoundBlocked ? 'blocked' : 'failed', [from, to]);
+      if (turn === this.turn) this.fail(problemOf(error), [from, to]);
     }
   }
 
@@ -213,7 +218,7 @@ export class Player {
       await engine.playDeck(buffer, start - from, 'a', song.gain);
       if (turn === this.turn) this.set({ ...this.state, phase: 'playing' });
     } catch (error) {
-      if (turn === this.turn) this.fail(error instanceof SoundBlocked ? 'blocked' : 'failed', [id]);
+      if (turn === this.turn) this.fail(problemOf(error), [id]);
     }
   }
 
@@ -230,7 +235,7 @@ export class Player {
       await engine.playDeck(buffer, 0, 'a', gain);
       if (turn === this.turn) this.set({ ...this.state, phase: 'playing' });
     } catch (error) {
-      if (turn === this.turn) this.fail(error instanceof SoundBlocked ? 'blocked' : 'failed', [recording.id]);
+      if (turn === this.turn) this.fail(problemOf(error), [recording.id]);
     }
   }
 

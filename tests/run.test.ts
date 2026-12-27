@@ -998,6 +998,25 @@ describe('moving songs', () => {
     expect(d.order()).toBe('ACDE');
   });
 
+  it('takes out everything that is set aside in one step, and brings it back in one', () => {
+    const d = desk(FIVE);
+    d.run.start();
+    d.run.asideAll([d.id('B'), d.id('D')]);
+    // One of them is on the player, being tried out.
+    d.run.tryOut(d.id('B'), d.id('A'));
+    expect(d.at()).toBe('AB');
+    d.run.clearAside();
+    expect([d.order(), d.crate()]).toEqual(['ACE', '']);
+    expect(d.run.get().said.text).toBe('The 2 songs you had set aside are removed.');
+    expect(d.at()).toBe('AC');
+    d.run.undo();
+    expect([...d.crate()].sort().join('')).toBe('BD');
+    d.run.remove(d.id('B'));
+    d.run.clearAside();
+    expect(d.run.get().said.text).toBe('“D” is removed.');
+    expect([d.order(), d.crate()]).toEqual(['ACE', '']);
+  });
+
   it('goes on playing while songs elsewhere are set aside, taken back and removed', () => {
     const d = desk(FIVE);
     d.run.start();

@@ -356,6 +356,15 @@ describe('suggestions from the library', () => {
     for (const r of out) expect(tracks[r.song.id].title).toBe(r.song.title);
   });
 
+  it('names a well-known song once, though there are two recordings of it, but every file of a library', () => {
+    const versions = ['Dream On', 'Dream On - Live', 'Walk This Way'].map((title, i) => track(`v${i}`, { title, artist: 'Aerosmith' }));
+    const own = catalogFromLibrary(versions);
+    const known = { ...own, songs: own.songs.map((s) => ({ ...s, genre: 'rock' })) };
+    const titles = (catalog: typeof own) => recommend(catalog, seed, { direction: 'hold', genres: [], keyLock: true, limit: 12 }).map((r) => r.song.title);
+    expect(titles(known)).toEqual(['Dream On', 'Walk This Way']);
+    expect(titles(own)).toEqual(['Dream On', 'Dream On - Live']);
+  });
+
   it('leaves out the track the suggestions are for', () => {
     const catalog = catalogFromLibrary(tracks);
     const out = recommend(catalog, seed, { direction: 'hold', genres: [], keyLock: true, limit: 12, skip: (s) => tracks[s.id].id === 'same-key' });

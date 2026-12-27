@@ -1,4 +1,5 @@
-import { Component, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Boundary } from './components/Boundary';
 import type { DecksPart, DecksState } from './components/DecksPage';
 import { focusSoon } from './components/set/focus';
 import { SetPage } from './components/set/SetPage';
@@ -63,27 +64,6 @@ function openShared({ session }: Desk): Notice | null {
   });
   if (known) return { lines: [`The set in that link is here already. This is “${known.name}”.`] };
   return { lines: [`This is “${shared.name}”, a set somebody sent you as a link. It is kept beside your own sets.`] };
-}
-
-/** A part of the page that comes in a file of its own, which can be gone after a new version, or out of reach. */
-class Loads extends Component<{ children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
-
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-
-  render() {
-    if (!this.state.failed) return this.props.children;
-    return (
-      <div className="page-loading" role="alert">
-        <p>This part of the page did not load. Check your connection, then load the page again. Your sets are safe.</p>
-        <button type="button" className="button" onClick={() => window.location.reload()}>
-          Load the page again
-        </button>
-      </div>
-    );
-  }
 }
 
 export function App({ saved = {} }: { saved?: SavedState }) {
@@ -193,13 +173,14 @@ export function App({ saved = {} }: { saved?: SavedState }) {
       {part === null ? (
         <SetPage desk={desk} greeting={greeting} onDecks={onDecks} />
       ) : (
-        <Loads>
+        // It comes in a file of its own, which can be gone after a new version, or out of reach.
+        <Boundary says="This part of the page did not load. Check your connection, then load the page again.">
           <Suspense fallback={<p className="page-loading">Loading…</p>}>
             <DeskContext.Provider value={desk}>
               <DecksPage library={library} saved={decks.current} goTo={goTo} onState={onState} onAddToSet={addToSet} onBring={bringToSet} />
             </DeskContext.Provider>
           </Suspense>
-        </Loads>
+        </Boundary>
       )}
 
       <footer className="colophon">

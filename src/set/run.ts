@@ -4,7 +4,7 @@ import { otherPlaces } from '../lib/places';
 import { bestOrder, followUps, growOrder, numbersFit, sortable, sounds, type FollowUp } from './arrange';
 import { onlyExamples } from './bring';
 import type { Finder } from './finder';
-import { addPair, bringBehind, chainFrom, changeOvers, currentSet, notePair, orderAsPasted, pairKey, placeSong, removeSong, setAside, setAuto, setOrder, splitPair, verdictOn, type PairNote, type Workspace } from './model';
+import { addPair, bringBehind, chainFrom, changeOvers, clearAside, currentSet, notePair, orderAsPasted, pairKey, placeSong, removeSong, setAside, setAuto, setOrder, splitPair, verdictOn, type PairNote, type Workspace } from './model';
 import type { Player, Playing } from './player';
 import { DOUBLE_PRESS_MS, TOO_SOON_MS, Presses } from './press';
 import type { SetStore } from './store';
@@ -1091,6 +1091,14 @@ export class Run {
   remove(id: string): void {
     const name = this.name(id);
     const lines = this.rearrangedByHand(`Removed ${name}`, (ws) => removeSong(ws, id), 'aside', () => `“${name}” is removed.`);
+    if (lines) this.say(lines.join(' '));
+  }
+
+  /** Take all the songs that are set aside out of the set, such as those that were only tried. */
+  clearAside(): void {
+    const n = currentSet(this.deps.store.get()).crate.length;
+    if (n === 1) return this.remove(currentSet(this.deps.store.get()).crate[0]);
+    const lines = this.rearrangedByHand(`Removed the ${n} songs set aside`, clearAside, 'aside', () => `The ${n} songs you had set aside are removed.`);
     if (lines) this.say(lines.join(' '));
   }
 

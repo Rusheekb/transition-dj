@@ -71,6 +71,28 @@ w/ ID - ID`);
     expect(read.skipped.map((s) => s.raw)).toEqual(['https://example.com/foo', 'w/ ID - ID']);
   });
 
+  it('takes songs shared from an app, without what the app says about them', () => {
+    const read = (text: string) => {
+      const { songs, skipped } = readIntake(text);
+      return [...songs.map((s) => [s.artist, s.title, s.link?.service, s.link?.id]), ...skipped.map((s) => s.reason)];
+    };
+    const losingIt = ['FISHER', 'Losing It', 'shazam', '1421265126'];
+    expect(read('Losing It by FISHER https://www.shazam.com/song/1421265126/losing-it')).toEqual([losingIt]);
+    expect(read('I used Shazam to discover Losing It by FISHER. https://www.shazam.com/en-us/song/1421265126/losing-it?tab=lyrics')).toEqual([losingIt]);
+    expect(read('I just used #Shazam to discover Losing It by FISHER.\nhttp://shz.am/t415454085\n\nBicep - Glue')).toEqual([
+      ['FISHER', 'Losing It', undefined, undefined],
+      ['Bicep', 'Glue', undefined, undefined],
+    ]);
+    expect(read('Listen to Losing It by FISHER on #SoundCloud\nhttps://on.soundcloud.com/aBcD')).toEqual([['FISHER', 'Losing It', 'soundcloud', 'aBcD']]);
+    // A song may be called that.
+    expect(read('Listen to Your Heart by Roxette https://www.shazam.com/track/20095/listen-to-your-heart')).toEqual([['Roxette', 'Listen to Your Heart', 'shazam', 'track/20095']]);
+    expect(read('Listen to Your Heart - Roxette\nhttps://youtu.be/5NV6Rdv1a3I')).toHaveLength(2);
+    expect(read('https://www.shazam.com/gb/track/44291415/one-more-time-12-mix')).toEqual([['', 'one more time 12 mix', 'shazam', 'track/44291415']]);
+    // Beside any other link, too, a name with an artist is a song. A word alone may be anything.
+    expect(read('Fisher - Losing It https://1001.tl/abc')).toEqual([['Fisher', 'Losing It', undefined, undefined]]);
+    expect(read('Tracklist: https://1001.tl/abc')).toEqual(['Not a link to a song, album or playlist this page knows']);
+  });
+
   it('adds a song once however often it is pasted', () => {
     expect(readIntake('Bicep - Glue\nbicep  -  GLUE\nhttps://youtu.be/5NV6Rdv1a3I\nhttps://www.youtube.com/watch?v=5NV6Rdv1a3I&t=30').songs).toHaveLength(2);
   });
@@ -138,6 +160,15 @@ describe('reading exports', () => {
     expect(songs[0]).toMatchObject({ title: 'Blinding Lights', artist: 'The Weeknd', bpm: 171.005, key: { pc: 1, mode: 'major' }, energy: 7 });
     expect(songs[0].link).toMatchObject({ service: 'spotify', id: '0VjIjW4GlUZAMYd2vXMi3b' });
     expect(songs[1]).toMatchObject({ title: 'Say "Yes", Please', artist: 'Some One', key: { pc: 9, mode: 'minor' }, energy: 8 });
+  });
+
+  it('finds the headings under a line about the file, as in the library of Shazam', () => {
+    const read = readIntake('Shazam Library\nIndex,TagTime,Title,Artist,URL,TrackKey\n1,2026-11-03,"Losing It",FISHER,https://www.shazam.com/track/415454085/losing-it,415454085\n2,2026-11-02,"Glue",Bicep,https://www.shazam.com/song/1257126678/glue,1257126678\n');
+    expect(read.songs.map((s) => [s.artist, s.title, s.link?.id])).toEqual([
+      ['FISHER', 'Losing It', 'track/415454085'],
+      ['Bicep', 'Glue', '1257126678'],
+    ]);
+    expect([read.ordered, read.skipped]).toEqual([undefined, []]);
   });
 
   it('reads rekordbox text and XML exports', () => {

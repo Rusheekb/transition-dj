@@ -13,22 +13,26 @@ export interface Settings {
   knowsAnswers: boolean;
   /** The advice to keep a copy has been given. */
   toldToSave: boolean;
+  /** Ideas come from this style of music only. Empty for all of them. */
+  style: string;
 }
+
+export type Switch = Exclude<keyof Settings, 'numbers' | 'style'>;
 
 const KEY = 'transition-dj:set-settings';
 
-export const DEFAULTS: Settings = { numbers: 'fits', keepPitch: true, goOn: false, onlyPlay: false, knowsAnswers: false, toldToSave: false };
+export const DEFAULTS: Settings = { numbers: 'fits', keepPitch: true, goOn: false, onlyPlay: false, knowsAnswers: false, toldToSave: false, style: '' };
 
 export function readSettings(): Settings {
   const settings = { ...DEFAULTS };
   try {
     const saved: unknown = JSON.parse(window.localStorage.getItem(KEY) ?? 'null');
     if (saved && typeof saved === 'object') {
-      const { numbers, ...switches } = saved as Partial<Settings>;
+      const { numbers, style, ...switches } = saved as Partial<Settings>;
       if (numbers === 'on' || numbers === 'off') settings.numbers = numbers;
-      for (const name of Object.keys(DEFAULTS) as (keyof Settings)[]) {
-        const value = name === 'numbers' ? undefined : switches[name];
-        if (name !== 'numbers' && typeof value === 'boolean') settings[name] = value;
+      if (typeof style === 'string') settings.style = style;
+      for (const name of Object.keys(DEFAULTS).filter((k) => typeof DEFAULTS[k as keyof Settings] === 'boolean') as Switch[]) {
+        if (typeof switches[name] === 'boolean') settings[name] = switches[name];
       }
     }
   } catch {

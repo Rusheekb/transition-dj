@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PartMissing } from '../src/audio/analysisClient';
 import { SoundBlocked, type PreviewRequest } from '../src/audio/engine';
 import type { ReadySong } from '../src/audio/shelf';
 import { readIntake } from '../src/lib/intake';
@@ -9,6 +10,7 @@ import { SetStore } from '../src/set/store';
 import { phraseOffset } from '../src/lib/pair';
 import { analyzeFeatures } from '../src/lib/dsp/analyze';
 import { demoAnalysis, demoExcerpts, demoFeatures } from './helpers';
+import { silenceWords } from '../src/set/words';
 
 let clips: ReadySong[] = [];
 beforeAll(() => {
@@ -158,6 +160,16 @@ describe('playing a change-over', () => {
     s.wake(() => Promise.resolve());
     await s.player.playPair(s.order[0], s.order[1]);
     expect(s.player.get()).toMatchObject({ phase: 'playing', problem: null });
+  });
+
+  it('says so when a part of the page has not come, for which pressing Play again is no help', async () => {
+    const s = stage();
+    s.wake(() => Promise.reject(new PartMissing('gone')));
+    await s.player.playPair(s.order[0], s.order[1]);
+    expect(silenceWords(s.player.get(), {})).toMatch(/load the page again/i);
+    s.wake(() => Promise.reject(new Error('who knows')));
+    await s.player.playPair(s.order[0], s.order[1]);
+    expect(silenceWords(s.player.get(), {})).toMatch(/press play/i);
   });
 
   it('says so when something else takes the sound away', async () => {

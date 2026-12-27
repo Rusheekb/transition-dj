@@ -186,6 +186,7 @@ export function numberWords(song: SetSong): string {
 export function silenceWords(state: PlayerState, songs: Record<string, SetSong>): string | null {
   if (state.problem === 'blocked') return 'Your browser is holding the sound back. Press Play once more.';
   if (state.problem === 'interrupted') return 'The sound was interrupted. Press Play to hear it again.';
+  if (state.problem === 'incomplete') return 'A part of this page did not load. Check your connection, then load the page again. Your sets are safe.';
   const song = songs[state.about[0]];
   if (state.problem === 'no-sound') {
     // It may have found its sound since.

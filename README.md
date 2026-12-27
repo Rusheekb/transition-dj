@@ -21,7 +21,7 @@ With nothing pasted, the set starts with five built-in example songs, so there i
 | What you have | What to do |
 | --- | --- |
 | Names or a tracklist, one song per line | Paste it. Numbers, times and labels around the names do no harm |
-| Links to songs on Apple Music, Spotify, YouTube, SoundCloud, Deezer, TIDAL, Beatport, Bandcamp, Traxsource or Audius | Paste them. Apple Music albums work too. Playlist links do not, because services do not let a page open them |
+| Links to songs on Apple Music, Spotify, YouTube, SoundCloud, Deezer, TIDAL, Beatport, Bandcamp, Traxsource, Audius or Shazam | Paste them. Apple Music albums work too. Playlist links do not, because services do not let a page open them |
 | A Spotify playlist | Export it at [exportify.app](https://exportify.app/) and choose the file, or copy the songs in the desktop app and paste them |
 | A playlist from rekordbox, Traktor or Serato | Choose the exported text, CSV, M3U or XML file |
 | Your own music | Drop MP3, WAV, FLAC, AIFF, M4A or OGG files anywhere on the page |

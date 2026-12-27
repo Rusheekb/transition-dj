@@ -198,7 +198,7 @@ export class Resolver {
   private async look(song: IntakeSong, search: boolean, how: Effort): Promise<Resolution | null> {
     const name = { title: song.title, artist: song.artist };
     try {
-      if (song.link?.service === 'apple') {
+      if (song.link?.service === 'apple' || (song.link?.service === 'shazam' && /^\d+$/.test(song.link.id))) {
         const exact = await this.byId(song.link);
         if (exact) return this.settle([{ candidate: exact, confidence: 1 }], name, false);
         // Not sold in this country any more: fall back to the name, if there is one.

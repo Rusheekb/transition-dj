@@ -18,7 +18,8 @@ export type LinkService =
   | 'beatport'
   | 'bandcamp'
   | 'traxsource'
-  | 'audius';
+  | 'audius'
+  | 'shazam';
 
 export const SERVICE_NAME: Record<LinkService, string> = {
   spotify: 'Spotify',
@@ -31,6 +32,7 @@ export const SERVICE_NAME: Record<LinkService, string> = {
   bandcamp: 'Bandcamp',
   traxsource: 'Traxsource',
   audius: 'Audius',
+  shazam: 'Shazam',
 };
 
 export interface ParsedLink {
@@ -168,6 +170,15 @@ export function parseLink(text: string): ParsedLink | null {
     if (parts.includes('album') && /^\d+$/.test(digits)) return { service: 'apple', kind: 'album', id: digits, country, url: `https://music.apple.com/${country}/album/${digits}` };
     if (parts.includes('playlist') && last.startsWith('pl.')) return { service: 'apple', kind: 'playlist', id: last, country, url: `https://music.apple.com${u.pathname}` };
     return null;
+  }
+
+  if (host === 'shazam.com') {
+    const at = parts.findIndex((p) => p === 'song' || p === 'track');
+    const id = parts[at + 1] ?? '';
+    if (at < 0 || !/^\d+$/.test(id)) return null;
+    const title = unslug(parts[at + 2] ?? '');
+    // "song" is followed by Apple's own number for it, "track" by one that only Shazam knows.
+    return { service: 'shazam', kind: 'song', id: parts[at] === 'song' ? id : `track/${id}`, url: `https://www.shazam.com/${parts[at]}/${id}`, slug: title ? { title, artist: '' } : undefined };
   }
 
   if (host === 'tidal.com' || host === 'listen.tidal.com') {
@@ -324,6 +335,28 @@ function firstColumns(line: string): string | null {
   return end > 0 ? line.slice(0, end) : null;
 }
 
+const SHAZAMED = /^i(?:['’]ve)?(?: just)? used [#@]?shazam to discover\s+/i;
+const SHARED_ON = /^(?:(?:check out|listen to|hear)\s+)?(\S.*?)\s+(?:on|via)\s+[#@]?(?:soundcloud|spotify|apple ?music|tidal|deezer|youtube(?: ?music)?|bandcamp|beatport|audius|shazam)[\s.:!]*$/i;
+
+/** What an app writes around the name of a song that is shared from it: "Listen to … on #SoundCloud", "I used Shazam to discover …". */
+function withoutSharing(words: string): string {
+  const text = words.trim();
+  return SHARED_ON.exec(text)?.[1] ?? text.replace(SHAZAMED, '').replace(/[\s.:]+$/, '');
+}
+
+/** The link may stand under the sentence that goes with it. The two are about one song. */
+function withLinks(lines: string[]): string[] {
+  const out: string[] = [];
+  let sentence = false;
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    if (sentence && /^\s*https?:\/\/\S+\s*$/i.test(line)) out.push(`${out.pop()} ${line.trim()}`);
+    else out.push(line);
+    sentence = line.length <= MAX_NAME && !/https?:/i.test(line) && (SHARED_ON.test(line.trim()) || SHAZAMED.test(line.trim()));
+  }
+  return out;
+}
+
 function readLine(raw: string, out: Intake): void {
   const line = raw.trim();
   if (!line) return;
@@ -331,11 +364,14 @@ function readLine(raw: string, out: Intake): void {
   if (urls.length) {
     // Words beside a link are usually its name; keep them as a hint.
     const words = urls.length === 1 ? line.replace(urls[0], ' ') : '';
-    const label = words.length <= MAX_NAME ? readNumbers(stripLead(words.replace(/[|:]\s*$/, ''))).text : '';
+    const label = words.length <= MAX_NAME ? readNumbers(stripLead(withoutSharing(words).replace(/[|:]\s*$/, ''))).text : '';
     const name = splitName(label);
     for (const url of urls) {
       const link = url.length <= MAX_LINK ? parseLink(url.replace(/[),.;]+$/, '')) : null;
-      if (!link) {
+      if (!link && name.artist && name.title.length > 1) {
+        // Wherever it leads, what stands beside it says which song that is.
+        out.songs.push({ ...name, text: label, raw: line });
+      } else if (!link) {
         out.skipped.push({ raw: url, reason: whyNot(url) });
       } else if (link.kind === 'song') {
         const named = name.title.length > 2;
@@ -487,17 +523,19 @@ function readRows(rows: string[][], columns: Map<Column, number>, out: Intake): 
 }
 
 function tryTable(text: string, out: Intake): boolean {
-  const first = text.slice(0, 4000).split(/\r?\n/).find((l) => l.trim());
-  if (!first) return false;
-  for (const delimiter of ['\t', ',', ';']) {
-    if (!first.includes(delimiter)) continue;
-    const headings = readHeadings(parseDelimited(first, delimiter)[0] ?? []);
-    if (!headings.has('title') && !headings.has('url')) continue;
-    if (headings.size < 2) continue;
-    const rows = parseDelimited(text, delimiter);
-    readRows(rows.slice(1), headings, out);
-    if (headings.has('position')) out.ordered = true;
-    return true;
+  // What the file is may be written above the headings, as in the library that Shazam gives out.
+  const top = text.slice(0, 4000).split(/\r?\n/).filter((l) => l.trim()).slice(0, 2);
+  for (const line of top) {
+    for (const delimiter of ['\t', ',', ';']) {
+      if (!line.includes(delimiter)) continue;
+      const headings = readHeadings(parseDelimited(line, delimiter)[0] ?? []);
+      if (!headings.has('title') && !headings.has('url')) continue;
+      if (headings.size < 2) continue;
+      const rows = parseDelimited(text.slice(text.indexOf(line)), delimiter);
+      readRows(rows.slice(1), headings, out);
+      if (headings.has('position')) out.ordered = true;
+      return true;
+    }
   }
   return false;
 }
@@ -663,7 +701,7 @@ export function readIntake(text: string): Intake {
     out.ordered = true;
   } else if (!tryTable(clean, out)) {
     const lines = linesOf(clean);
-    for (const line of lines) readLine(line, out);
+    for (const line of withLinks(lines)) readLine(line, out);
     if (countsUp(lines)) out.ordered = true;
   }
 
