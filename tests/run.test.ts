@@ -4,7 +4,7 @@ import type { AuditionLength } from '../src/lib/pair';
 import { withExamples } from '../src/set/examples';
 import { hear } from '../src/set/hear';
 import type { Desk } from '../src/set/hooks';
-import { addSongs, changeOvers, createSet, currentSet, notePair, pairKey, patchSong, setAside, setAuto, setOrder, type NewSong } from '../src/set/model';
+import { addSongs, changeOvers, createSet, currentSet, notePair, openSet, pairKey, patchSong, removeSong, setAside, setAuto, setOrder, type NewSong } from '../src/set/model';
 import type { Playing, PlayerState, Take } from '../src/set/player';
 import { Run } from '../src/set/run';
 import { SetStore } from '../src/set/store';
@@ -930,6 +930,31 @@ describe('undo while songs are still coming in', () => {
 });
 
 describe('moving songs', () => {
+  it('counts the new transitions of this set only, and only since it was last put in order', () => {
+    const d = desk(FIVE);
+    d.run.start();
+    const [{ id: first, order }] = d.store.get().sets;
+    d.store.act('Started a new set', (ws) => {
+      const next = createSet(ws);
+      return { ...next, sets: next.sets.map((s) => (s.id === next.current ? { ...s, order: [...order].reverse() } : s)) };
+    });
+    const second = d.store.get().current;
+    const moved = (title: string, to: number) => {
+      d.run.move(d.id(title), to);
+      return d.run.get().joinCount;
+    };
+    const fresh = moved('C', 0);
+    d.run.undo();
+    d.store.act('Opened', (ws) => openSet(ws, first));
+    moved('B', 3);
+    d.store.act('Opened', (ws) => openSet(ws, second));
+    expect([d.order(), moved('C', 0)]).toEqual(['EDCBA', fresh]);
+    d.run.arrange();
+    const sorted = d.order();
+    const last = moved(sorted[0], 4);
+    expect(last).toBe(1);
+  });
+
   it('forgets a new transition that another change has done away with', () => {
     const d = desk(FIVE);
     d.run.start();
@@ -1407,6 +1432,27 @@ describe('putting songs in order while they are being found', () => {
       d.news();
       expect([d.run.get().starting, d.played.at(-1), d.at()]).toEqual([false, 'AB', 'AB']);
     }
+    // Nothing more is found out after that, or nothing at all is left.
+    const d = desk([['A', 0, ''], ['B', 0, ''], ['C', 0, '']], { auto: true, busy: 3, pasted: true, unfound: 'ABC' });
+    d.run.toggle();
+    d.store.act('Removed', (ws) => removeSong(ws, d.id('C')));
+    expect([d.run.get().starting, d.played.at(-1)]).toEqual([false, 'AB']);
+    const e = desk([['A', 0, ''], ['B', 0, ''], ['C', 0, '']], { auto: true, busy: 3, pasted: true, unfound: 'ABC' });
+    e.run.toggle();
+    e.store.act('Removed', (ws) => removeSong(removeSong(ws, e.id('C')), e.id('B')));
+    expect([e.run.get().starting, e.run.get().listening, e.run.get().at]).toEqual([false, false, null]);
+  });
+
+  it('has nothing on the player that is not there, also when it went while another page was open', () => {
+    const d = desk(FIVE);
+    const stop = d.run.start();
+    d.run.playAt(d.id('A'), d.id('B'));
+    stop();
+    const [a] = d.store.get().sets[0].order;
+    // It turned out to be the same song as another one, or was taken out in another window.
+    d.store.learn((ws) => ({ ...removeSong(ws, a), songs: Object.fromEntries(Object.entries(ws.songs).filter(([id]) => id !== a)) }));
+    const { at } = d.run.get();
+    expect([at?.from, at?.to].map((id) => d.store.get().songs[id!]?.title)).toEqual(['B', 'C']);
   });
 
   it('waits a moment for more songs when only a few are known', () => {

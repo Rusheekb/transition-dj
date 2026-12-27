@@ -176,11 +176,13 @@ export class Run {
     // Somebody comes back to a set they were working on.
     if (this.decided(ws) && !onlyExamples(ws)) this.state = { ...START, news: { kind: 'back', lines: backWords(ws) } };
     this.greeted = set.order;
+    // Also while another page is open. What is on the player has to be there when somebody comes back.
+    deps.store.subscribe(this.check);
   }
 
   /** Follow the set and the search. Returns a function that stops. */
   start(): () => void {
-    this.stops = [this.deps.store.subscribe(this.check), this.deps.finder.subscribe(this.tend)];
+    this.stops = [this.deps.finder.subscribe(this.tend)];
     this.deps.player.onFinished = this.finished;
     this.deps.player.onInterrupted = this.interrupted;
     this.check();
@@ -302,6 +304,7 @@ export class Run {
       this.hold();
       this.throughout = this.unheardOnly = false;
       this.round = null;
+      this.before = null;
       this.deps.player.stop();
       this.set({ ...START, rolling: this.state.rolling, quiet: this.state.quiet, said: this.state.said, at: this.top() });
       return;
@@ -321,6 +324,7 @@ export class Run {
     if (this.state.fresh) {
       const top = this.top();
       if (top?.from !== at?.from || top?.to !== at?.to) this.set({ at: top, trying: false, tried: [] });
+      if (!this.returning) this.startNow();
       return;
     }
     if (!at) {
@@ -360,8 +364,7 @@ export class Run {
     const { store, finder } = this.deps;
     // The song at the top may just have turned out to have no sound.
     if (this.state.fresh && this.state.at && !this.playable(this.state.at.from, this.state.at.to)) this.check();
-    // Play was pressed, and since then so many songs were taken out that there is nothing left to decide.
-    if (this.state.starting && !this.undecided()) return this.sound(true);
+    if (this.startNow()) return;
     const ws = store.get();
     const set = currentSet(ws);
     if (this.returning || !set.auto || set.order.length < 3 || (this.firstOrder && this.fullOrder)) return;
@@ -450,6 +453,14 @@ export class Run {
   undecided(): boolean {
     const set = currentSet(this.deps.store.get());
     return this.state.fresh && !this.firstOrder && set.auto && set.order.length > 2;
+  }
+
+  /** Play was pressed before it was known which songs come first. Since then so many may have been taken out that there is nothing left to decide. */
+  private startNow(): boolean {
+    if (!this.state.starting || this.undecided()) return false;
+    if (this.state.at) this.sound(true);
+    else this.stop();
+    return true;
   }
 
   /** The very first listen takes a little longer than those after it. */
@@ -1204,6 +1215,7 @@ export class Run {
 
   private restart(news: News | null = null): void {
     this.round = null;
+    this.before = null;
     this.unheardOnly = false;
     this.set({ at: this.top(), fresh: true, trying: false, tried: [], joins: [], joinCount: 0, over: false, exhausted: false, moved: null, news });
     if (news) this.say(news.lines.join(' '));
