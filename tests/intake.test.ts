@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { camelotLabel } from '../src/lib/camelot';
-import { HEADING, MAX_INTAKE, decodeText, parseLink, readCopiedPage, readIntake, readKey, readLength } from '../src/lib/intake';
+import { MAX_INTAKE, NO_SONG, decodeText, parseLink, readCopiedPage, readIntake, readKey, readLength } from '../src/lib/intake';
 
 const names = (text: string) => readIntake(text).songs.map((s) => [s.artist, s.title]);
 
@@ -127,7 +127,7 @@ w/ ID - ID`);
     expect(read('Tracklist:', '00:00 Inner City - Good Life', '03:45 Bicep - Glue', '07:30 ID - ID (Unreleased)', '11:10 ID - ID')).toEqual([
       ['Inner City - Good Life', 'Bicep - Glue'],
       [
-        ['Tracklist:', HEADING],
+        ['Tracklist:', NO_SONG],
         ['07:30 ID - ID (Unreleased)', 'An unidentified track'],
         ['11:10 ID - ID', 'An unidentified track'],
       ],
@@ -135,13 +135,41 @@ w/ ID - ID`);
     const songs = ['FISHER - Losing It', 'Strobe', 'Kölsch - Grey'];
     expect(read('SATURDAY @ THE BASEMENT', ...songs, '--- maybe later ---', 'Opus', '=== Set 2 ===', '## Closing', 'Encore (or not):', 'TRACK LIST', '-----')).toEqual([
       ['FISHER - Losing It', 'Strobe', 'Kölsch - Grey', 'Opus'],
-      ['SATURDAY @ THE BASEMENT', '--- maybe later ---', '=== Set 2 ===', '## Closing', 'Encore (or not):', 'TRACK LIST'].map((raw) => [raw, HEADING]),
+      ['SATURDAY @ THE BASEMENT', '--- maybe later ---', '=== Set 2 ===', '## Closing', 'Encore (or not):', 'TRACK LIST'].map((raw) => [raw, NO_SONG]),
     ]);
+    expect(read('00:00 Intro', '01:12 The xx - Intro', '05:30 Bicep - Glue', '[1:02:10] Outro')[1]).toEqual([['00:00 Intro', NO_SONG], ['[1:02:10] Outro', NO_SONG]]);
     // A line without an artist above songs that all have one is what the list is called.
     const four = ['A - One', 'B - Two', '-- warm up --', 'C - Three', 'https://youtu.be/5NV6Rdv1a3I'];
-    expect(read('Birthday in Lisbon', ...four)[1]).toEqual([['Birthday in Lisbon', HEADING], ['-- warm up --', HEADING]]);
+    expect(read('Birthday in Lisbon', ...four)[1]).toEqual([['Birthday in Lisbon', NO_SONG], ['-- warm up --', NO_SONG]]);
     expect(read('1. Strobe', ...four)[0]).toContain('Strobe');
     expect(read('Strobe', 'A - One', 'B - Two', 'Opus', 'C - Three', 'D - Four')[1]).toEqual([]);
+  });
+
+  it('finds the tracklist in what stands under a mix', () => {
+    const read = readIntake(`🔥 SUMMER MIX 2024 🔥
+Hope you enjoy this one!
+
+Tracklist:
+00:00 Intro
+01:12 Fred again.. & Swedish House Mafia - Turn On The Lights again.. (feat. Future)
+04:30 ID - ID [Afterlife]
+07:45 Anyma & Chris Avantgarde - Eternity [AFTERLIFE]
+w/ Empire Of The Sun - We Are The People (Acapella)
+19:00 Tale Of Us & Vaal – Monument
+23:40 Opus
+
+Follow me:
+Instagram: https://instagram.com/someone
+Mixed live in one take, thank you for listening
+#techno #melodictechno`);
+    expect(read.songs.map((s) => s.title)).toEqual(['Turn On The Lights again.. (feat. Future)', 'Eternity [AFTERLIFE]', 'We Are The People (Acapella)', 'Monument', 'Opus']);
+    expect(read.skipped.filter((s) => s.reason === NO_SONG)).toHaveLength(7);
+    // Without times, what stands above the word is still about the list, and below it a song may have no artist.
+    expect(readIntake('My new mix\nTRACKLIST\nBicep - Glue\nStrobe\nOpus').songs.map((s) => s.title)).toEqual(['Glue', 'Strobe', 'Opus']);
+    expect(readIntake('Bicep - Glue\nStrobe\nTRACKLIST\nOpus').songs.map((s) => s.title)).toEqual(['Glue', 'Strobe', 'Opus']);
+    // Text that was copied from a page can fall apart into lines, and then a length is no number in front of a song.
+    expect(readIntake('1\nLosing It\nFISHER\n4:08\n2\nGlue\nBicep\n4:29\n3\nOpus\nEric Prydz\n9:03').songs).toHaveLength(6);
+    expect(readIntake('1. Strobe\n2. Opus\n3. Glue\nBaby').songs).toHaveLength(4);
   });
 
   it('does not take songs for headings', () => {
@@ -150,7 +178,7 @@ w/ ID - ID`);
     expect(read.skipped).toEqual([]);
     expect(read.songs).toHaveLength(songs.length);
     // With nothing around it, it may be a song somebody looks for.
-    for (const alone of ['Setlist', 'Losing It:', '-- Strobe --']) expect(readIntake(alone).songs).toHaveLength(1);
+    for (const alone of ['Setlist', 'Losing It:', '-- Strobe --', 'Intro']) expect(readIntake(alone).songs).toHaveLength(1);
     expect(readIntake('FISHER - Losing It:\nhttps://tidal.com/browse/track/123456').songs[0]).toMatchObject({ artist: 'FISHER' });
   });
 

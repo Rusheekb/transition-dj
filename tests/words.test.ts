@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fromCamelot } from '../src/lib/camelot';
-import { HEADING } from '../src/lib/intake';
+import { NO_SONG } from '../src/lib/intake';
 import { pairFit } from '../src/lib/pair';
 import { addSongs, changeOvers, currentSet, emptyWorkspace, fromCatalog, fromTrack, notePair, patchSong, planMinutes, readWorkspace, verdictOn, type NewSong, type SetSong } from '../src/set/model';
 import { DEFAULTS } from '../src/set/settings';
@@ -24,12 +24,12 @@ describe('what became of what was brought in', () => {
     expect(reportLines(nothing, empty)).toEqual([NOTHING_READ]);
   });
 
-  it('names what it took for a heading, because that may have been a song', () => {
-    const skipped = ['Tracklist:', '--- later ---', '## Closing'].map((raw) => ({ raw, reason: HEADING }));
+  it('names what it left out as no song, because it may have been one', () => {
+    const skipped = ['Tracklist:', '--- later ---', '## Closing'].map((raw) => ({ raw, reason: NO_SONG }));
     const said = (n: number, more: typeof skipped = []) => reportLines({ ...nothing, added: ['a'], skipped: [...skipped.slice(0, n), ...more] }, empty);
-    expect(said(1)).toEqual(['“Tracklist:” was taken for a heading and left out.']);
-    expect(said(2)).toEqual(['“Tracklist:” and “--- later ---” were taken for headings and left out.']);
-    expect(said(3, [{ raw: 'ID - ID', reason: 'An unidentified track' }])).toEqual(['3 headings were left out.', '1 line skipped: An unidentified track.']);
+    expect(said(1)).toEqual(['“Tracklist:” does not look like a song and was left out.']);
+    expect(said(2)).toEqual(['“Tracklist:” and “--- later ---” do not look like songs and were left out.']);
+    expect(said(3, [{ raw: 'ID - ID', reason: 'An unidentified track' }])).toEqual(['“Tracklist:”, “--- later ---” and 1 more line do not look like songs and were left out.', '1 line skipped: An unidentified track.']);
   });
 
   it('says where a song is that was asked for once more', () => {

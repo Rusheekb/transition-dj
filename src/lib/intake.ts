@@ -370,23 +370,50 @@ function isUnnamed(text: string): boolean {
 }
 
 /** The reason given for a line that stands above or between the songs of a list and is none. */
-export const HEADING = 'A heading';
+export const NO_SONG = 'Not a song';
+/** Parts of a set. As songs they come with an artist: "The xx - Intro". */
+const PART_WORDS = /^(?:intro|outro|interlude|encore)$/i;
 const LIST_WORDS = /^(?:(?:the|full|complete|official)\s+)*(?:track\s?list(?:ing)?|set\s?list|play\s?list|song\s?list|tracks|songs)$/i;
+/** "01. ", "[1:02:10] " or "3 - " in front of a name. */
+const COUNTED = /^\s*[[(#]?\d{1,3}(?:[.):\]]|\s+[-–—]\s)/;
+const LINK = /https?:/i;
+const withoutEdges = (text: string): string => text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+const hasArtist = (line: string): boolean => /\t|\S\s+[-–—]\s+\S/.test(stripLead(line));
+/** Headings are short, and looking for them in a line that goes on for ever would take as long. */
+const isShort = (line: string): boolean => line.trim().length <= 80;
 
-/** "Tracklist:", "--- later ---", "## Closing". Whatever has a number, a time or an artist is one of the songs. */
+/** "Tracklist:", "--- later ---", "## Closing", "#house #techno". Whatever has a number, a time or an artist is one of the songs. */
 function isHeading(line: string): boolean {
   const text = line.trim();
-  if (text.length > 80 || /https?:/i.test(text) || /^[[(#]?\d{1,3}(?:[.):\]]|\s+[-–—]\s)/.test(text)) return false;
-  const words = text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
-  if (!words || /\t|\s[-–—]\s/.test(words)) return false;
-  return /:$|^#{1,6}\s|^([-–—=*~_+|•·<>#])\1.*\1\1$/.test(text) || LIST_WORDS.test(words);
+  if (!isShort(text) || LINK.test(text)) return false;
+  if (PART_WORDS.test(readNumbers(stripLead(text)).text)) return true;
+  const words = withoutEdges(text);
+  if (!words || COUNTED.test(text) || /\t|\s[-–—]\s/.test(words)) return false;
+  return /:$|^#{1,6}\s|^([-–—=*~_+|•·<>#])\1.*\1\1$|^(?:#[^\s#]+\s*){2,}$/.test(text) || LIST_WORDS.test(words);
 }
 
 /** What the list is called, in its first line: "SATURDAY @ THE BASEMENT", or anything without an artist above songs that all have one. */
 function isListName(first: string, below: string[]): boolean {
   const songs = below.filter((line) => !isHeading(line));
-  if (songs.length < 3 || first.length > 80 || /https?:|^\s*[[(#]?\d{1,3}[.):\]]|\t/i.test(first) || splitName(first.trim()).artist) return false;
-  return /\s@\s+\p{L}/u.test(first) || (songs.length > 3 && songs.every((line) => /https?:|\S\s+[-–—]\s+\S/i.test(line)));
+  if (songs.length < 3 || !isShort(first) || LINK.test(first) || COUNTED.test(first) || hasArtist(first) || splitName(first.trim()).artist) return false;
+  return /\s@\s+\p{L}/u.test(first) || (songs.length > 3 && songs.every((line) => LINK.test(line) || hasArtist(line)));
+}
+
+/** The lines of a list that are none of its songs, though they may look like one. */
+function notSongs(lines: string[]): Set<string> {
+  const filled = lines.filter((line) => line.trim());
+  // On its own, even "Setlist:" may be a song that somebody looks for.
+  if (filled.length < 2) return new Set();
+  const out = new Set(filled.filter(isHeading));
+  if (isListName(filled[0], filled.slice(1))) out.add(filled[0]);
+  // The words around the tracklist of a mix: what stands above "Tracklist:", and whatever has no number where the songs have one.
+  const isPlain = (line: string): boolean => !COUNTED.test(line) && !hasArtist(line);
+  const start = filled.findIndex((line) => isShort(line) && LIST_WORDS.test(withoutEdges(line)));
+  const above = filled.slice(0, Math.max(0, start));
+  const counted = filled.filter((line) => COUNTED.test(line) && /\p{L}/u.test(line));
+  const numbered = counted.length > 2 && counted.filter(hasArtist).length >= counted.length * 0.6;
+  for (const line of numbered ? filled : above.every(isPlain) ? above : []) if (isPlain(line) && !LINK.test(line)) out.add(line);
+  return out;
 }
 
 function readLine(raw: string, out: Intake): void {
@@ -731,11 +758,9 @@ export function readIntake(text: string): Intake {
     out.ordered = true;
   } else if (!tryTable(clean, out)) {
     const lines = linesOf(clean);
-    const [top, ...below] = lines.filter((line) => line.trim());
-    const name = top !== undefined && isListName(top, below) ? top : null;
+    const others = notSongs(lines);
     for (const line of withLinks(lines)) {
-      // On its own, even "Setlist:" may be a song that somebody looks for.
-      if (line === name || (below.length && isHeading(line))) out.skipped.push({ raw: line.trim(), reason: HEADING });
+      if (others.has(line)) out.skipped.push({ raw: cut(line.trim()), reason: NO_SONG });
       else readLine(line, out);
     }
     if (countsUp(lines)) out.ordered = true;
