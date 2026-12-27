@@ -18,9 +18,9 @@
   --warn: #ffd166;
   --bad: #ff7b7b;
 
-  --font-display: 'Big Shoulders Display', 'Arial Narrow', 'Helvetica Neue Condensed', Impact, sans-serif;
-  --font-body: 'Instrument Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --font-display: 'Big Shoulders Display Variable', 'Arial Narrow', 'Helvetica Neue Condensed', Impact, sans-serif;
+  --font-body: 'Instrument Sans Variable', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
   --step--1: 0.75rem;
   --step-0: 0.875rem;
@@ -56,6 +56,7 @@ body {
 h1,
 h2,
 h3,
+h4,
 p,
 dl,
 dd,
@@ -126,7 +127,7 @@ a {
 .page {
   max-width: 1280px;
   margin: 0 auto;
-  padding: 0 var(--gutter) 48px;
+  padding: env(safe-area-inset-top) max(var(--gutter), env(safe-area-inset-right)) 48px max(var(--gutter), env(safe-area-inset-left));
 }
 
 main {
@@ -202,6 +203,14 @@ main {
 .button:has(:focus-visible) {
   outline: 2px solid var(--text);
   outline-offset: 2px;
+}
+
+/* Firefox before 121 */
+@supports not selector(:has(a)) {
+  label.button:focus-within {
+    outline: 2px solid var(--text);
+    outline-offset: 2px;
+  }
 }
 
 .button-primary {
@@ -363,7 +372,8 @@ main {
   gap: 6px;
   padding: 2px 8px;
   border-radius: 6px;
-  background: hsl(var(--hue) 70% 30%);
+  /* Any lighter, and the yellow and green ones could not be read. */
+  background: hsl(var(--hue) 70% 27%);
   color: hsl(var(--hue) 90% 92%);
   font-family: var(--font-mono);
   font-weight: 600;
@@ -739,6 +749,11 @@ main {
   border-bottom: 1px solid var(--line);
 }
 
+/* Its three pairs of words stand in one row with the buttons. */
+.pair > dl {
+  display: contents;
+}
+
 .pair dt {
   font-size: var(--step--1);
   font-weight: 600;
@@ -834,7 +849,9 @@ main {
 }
 
 .card h3,
-.rule h3 {
+.rule h4,
+.guide > h3,
+.guide-set h3 {
   font-family: var(--font-display);
   font-weight: 700;
   font-size: var(--step-2);
@@ -1043,8 +1060,12 @@ main {
 .next-controls {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-end;
   gap: 10px 14px;
+}
+
+.next-seed-song select {
+  max-width: 100%;
 }
 
 .picker {
@@ -1112,9 +1133,13 @@ main {
   flex-direction: column;
 }
 
+.next-body [role='status'] {
+  margin-bottom: 10px;
+}
+
 .recs li {
   display: grid;
-  grid-template-columns: 40px minmax(0, 1.25fr) auto minmax(0, 1.15fr);
+  grid-template-columns: 44px minmax(0, 1.25fr) auto minmax(0, 1.15fr) auto;
   align-items: center;
   gap: 6px 14px;
   padding: 10px 0;
@@ -1236,6 +1261,23 @@ main {
 }
 
 /* ── Field notes ────────────────────────────────────────────────────────── */
+.guide-set dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 16px 32px;
+  margin: 12px 0 8px;
+}
+
+.guide-set dt {
+  font-weight: 600;
+}
+
+.guide-set dd {
+  margin: 4px 0 0;
+  max-width: 68ch;
+  color: var(--muted);
+}
+
 .rules {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
@@ -1471,11 +1513,6 @@ main {
   gap: 8px;
 }
 
-/* Suggestions drawn from the library carry deck buttons in a fifth column. */
-.recs-library li {
-  grid-template-columns: 40px minmax(0, 1.25fr) auto minmax(0, 1.15fr) auto;
-}
-
 /* ── Song picker: links and typed-in songs ──────────────────────────────── */
 .picker-found {
   display: flex;
@@ -1486,6 +1523,17 @@ main {
   border-radius: 8px;
   background: var(--panel-raised);
   overflow-wrap: anywhere;
+}
+
+.picker-hear {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.picker-hear .fine {
+  flex: 1 1 240px;
 }
 
 .picker-found .picker-results button {
@@ -1545,10 +1593,6 @@ main {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .next-side {
-    order: -1;
-  }
-
   .pair-controls {
     margin-left: 0;
   }
@@ -1560,7 +1604,7 @@ main {
   }
 
   .recs li {
-    grid-template-columns: 36px minmax(0, 1fr);
+    grid-template-columns: 44px minmax(0, 1fr);
   }
 
   .recs .rec-facts,

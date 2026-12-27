@@ -55,6 +55,26 @@ const RULES: Rule[] = [
   },
 ];
 
+/** How the set page comes to what it shows and plays. */
+const IN_A_SET: [string, string][] = [
+  [
+    'How well two songs fit',
+    'Speed counts most, then key, then energy. That makes “Great fit”, “Good fit”, “Tricky” or “Hard to mix”. It is worked out before anything has been heard, so it only decides what you hear first. Your ear decides the rest.',
+  ],
+  [
+    'How the songs are put in order',
+    'Good fits go next to each other, one bad change counts for more than several good ones, and the energy follows the shape you choose. Transitions you said work stay together. The ones that don’t are not made again.',
+  ],
+  [
+    'How one song goes into the next',
+    'Both are counted in bars. The second song is brought to the speed of the first with its pitch kept, comes in on a bar line, and takes over the bass halfway. Where the speeds are too far apart for that, it is an echo or a cut. Where the keys clash, the longer version keeps the two together for less time.',
+  ],
+  [
+    'What a clip can tell you',
+    'A clip is 30 seconds from somewhere in the song. That is enough to hear whether two songs go together, and not enough to say where in the song to mix. Its key is a guess, and a question mark says when it is an unsure one. With your own files, whole songs are mixed, at the places where a DJ would.',
+  ],
+];
+
 const SOURCES: [string, string][] = [
   ['Native Instruments: Phrase mixing', 'https://www.native-instruments.com/blogs/blog/phrase-mixing'],
   ['DJ.Studio: Phrasing in DJ mixing', 'https://dj.studio/blog/phrasing-dj-mixing'],
@@ -77,10 +97,22 @@ export function Guide() {
         <p className="eyebrow">Field notes</p>
         <h2 id="guide-title">How DJs choose the moment, and how this app copies them</h2>
       </header>
+      <section className="guide-set" aria-labelledby="guide-set-title">
+        <h3 id="guide-set-title">In your set</h3>
+        <dl>
+          {IN_A_SET.map(([what, how]) => (
+            <div key={what}>
+              <dt>{what}</dt>
+              <dd>{how}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+      <h3>The rules behind it</h3>
       <div className="rules">
         {RULES.map((r) => (
           <article key={r.title} className="rule">
-            <h3>{r.title}</h3>
+            <h4>{r.title}</h4>
             <p>{r.practice}</p>
             <p className="rule-app">
               <span>In the app</span>

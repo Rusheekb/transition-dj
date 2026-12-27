@@ -1,4 +1,7 @@
 import type { MusicalKey } from './camelot';
+import { analyzeFeatures } from './dsp/analyze';
+import { sharesArtist } from './match';
+import { takeNumbers, type FileTags } from './tags';
 import type { AnalysisOptions, FrameFeatures, TrackAnalysis, WaveformData } from './types';
 import { barCount } from './types';
 
@@ -14,11 +17,17 @@ import { barCount } from './types';
  * sandboxed frames) the same interface is backed by memory for the session.
  */
 
-/** Bump when feature extraction changes, so saved payloads are rebuilt instead of trusted. */
-export const FEATURE_VERSION = 1;
+/**
+ * Bump when a saved analysis can no longer be trusted as it is. The file is then
+ * measured again from its sound, and corrections made on a deck are forgotten.
+ * 2, 3: beats and bar lines are found differently, so corrections made to the
+ * old ones would push the new ones out of place. 3 also hears keys better.
+ */
+export const FEATURE_VERSION = 3;
 
 const DB_NAME = 'transition-dj-library';
 const DB_VERSION = 1;
+const STORES = ['tracks', 'payloads', 'audio'];
 
 export interface LibraryTrack {
   id: string;
@@ -36,10 +45,14 @@ export interface LibraryTrack {
   duration: number;
   /** 0 for links. */
   bars: number;
-  /** Grid corrections made on a deck, applied again when the track is reloaded. */
+  /** Grid corrections made on a deck, and the tempo to look for, applied again when the track is reloaded. */
   options: AnalysisOptions;
-  /** False when the file itself could not be kept (storage full) or for links. */
+  /** The tempo and key the file itself gives. Missing for tracks saved before this was read. */
+  tags?: Pick<FileTags, 'bpm' | 'key'>;
+  /** False for links, and for files saved without their sound by an earlier version of this page. */
   hasAudio: boolean;
+  /** The file is there until the page is closed: the browser has no room for it, or does not keep files, as in some private windows. */
+  onlyNow?: 'no-room' | 'refused';
   fileName?: string;
   size?: number;
   url?: string;
@@ -56,7 +69,7 @@ export interface LibraryStore {
   readonly persistent: boolean;
   list(): Promise<LibraryTrack[]>;
   get(id: string): Promise<LibraryTrack | null>;
-  /** Saves a track. The returned record has hasAudio false if the file did not fit. */
+  /** Saves a track. The returned record has `onlyNow` if the file could not be kept. */
   put(track: LibraryTrack, payload?: TrackPayload, audio?: Blob): Promise<LibraryTrack>;
   patch(id: string, changes: Partial<LibraryTrack>): Promise<LibraryTrack | null>;
   payload(id: string): Promise<TrackPayload | null>;
@@ -90,27 +103,97 @@ export function looksLikeAudio(file: { name: string; type: string }): boolean {
   return file.type.startsWith('audio/') || AUDIO_EXTENSIONS.test(file.name);
 }
 
-/** "03 - Artist - Song Name.mp3" → { artist: 'Artist', title: 'Song Name' }. */
+/**
+ * "03 - Artist - Song Name.mp3" → { artist: 'Artist', title: 'Song Name' }.
+ *
+ * Shops and DJ programs put more than that into a file name: a catalogue
+ * number, the tempo and key, the side of a record, the album.
+ */
 export function nameFromFile(fileName: string): { title: string; artist: string } {
-  const base = fileName
+  let base = fileName
     .replace(/\.[a-z0-9]{2,5}$/i, '')
+    // "Artist - Song | Album" from a video site: that line may not be in a file name, so another sign stands for it.
+    .replace(/^(.+\s[-–—]\s.+?)\s+[_|｜]\s.+$/, '$1')
     .replace(/_/g, ' ')
-    .replace(/^\s*\d{1,3}\s*[-.)]\s+/, '')
     .replace(/\s{2,}/g, ' ')
-    .trim();
-  const split = /^(.{1,80}?)\s+[-–—]\s+(.+)$/.exec(base);
-  if (split) return { artist: split[1].trim(), title: split[2].trim() };
-  return { title: base || fileName, artist: '' };
+    .trim()
+    // "1234567 Glue Original Mix", the way Beatport names a download, and "1-04 Glue", the way iTunes does.
+    .replace(/^\d{5,}[\s-]+(?=\D)|^\d{1,2}-\d{2}\s+/, '')
+    .replace(/^\d{1,3}\s*[-.)]\s+(?=.*\s[-–—]\s)|^\d{1,3}\s*[.)]\s+|^0\d\s+(?:[-–—]\s+)?/, '')
+    // The second copy of a download.
+    .replace(/\s*\(\d\)$/, '');
+  base = takeNumbers(base).rest || base;
+  // "125 - Artist - Song", and the same at the end. "112 - Cupid" is a group called 112.
+  const numbers = /^(?:(?:\d{1,2}[AB]|\d{2,3}(?:\.\d+)?)\s*[-–—]\s*)+(?=.+\s[-–—]\s.+)/i;
+  // Nothing is danced to at 17: "MK - 17" is a song.
+  base = base.replace(numbers, '').replace(/(?:\s[-–—]\s(?:\d{1,2}[AB]|(?:[6-9]\d|[12]\d\d)(?:\.\d+)?))+$/i, '');
+  // "A1 Artist - Song" from a record, and "Artist - Album - 01 Song" from a shop.
+  base = base.replace(/^[A-F]\d\s+(?=.+\s[-–—]\s.+)/, '').replace(/^(.{1,80}?)\s[-–—]\s.+?\s[-–—]\s\d{1,3}\s+(.+)$/, '$1 - $2');
+  const name = splitArtist(base.trim());
+  return name.title ? name : { title: fileName, artist: '' };
 }
 
-/** The numbers the library list shows for an analysed track. */
-export function summarise(analysis: TrackAnalysis): Pick<LibraryTrack, 'bpm' | 'key' | 'energy' | 'duration' | 'bars' | 'options'> {
+/** "Artist - Song", or a song alone. */
+function splitArtist(text: string): { title: string; artist: string } {
+  // The version without its brackets. Behind a dash it would pass for a song: "Losing It - Extended Mix".
+  const whole = text.replace(/(?:\s+[-–—])?\s+((?:original|extended|radio|club)\s+(?:mix|edit|version))$/i, ' ($1)');
+  const split = /^(.{1,80}?)\s+[-–—]\s+(.+)$/.exec(whole);
+  return split ? { artist: split[1].trim(), title: split[2].trim() } : { title: whole, artist: '' };
+}
+
+// "final", "final2", "v3", "master 320kbps": what people write behind the name of a file they save.
+const SAVED = /(?:\s+(?:final\s?\d*|v\d{1,2}|master(?:ed)?|copy|(?:128|192|256|320)(?:\s?k(?:bps)?)?))+$/i;
+
+/** What else a name may be that was read from a file, where nothing goes by the name itself: "10 Baby" may be the tenth song of an album. */
+export function otherNames({ title, artist }: { title: string; artist: string }): { title: string; artist: string }[] {
+  const unnumbered = (text: string) => text.replace(/^\d{1,3}\s+(?=\S)/, '');
+  const saved = title.replace(SAVED, '');
+  return [
+    { title: saved, artist },
+    { title: artist ? saved : unnumbered(saved), artist: unnumbered(artist) },
+  ].filter((other, i, all) => (other.title !== title || other.artist !== artist) && (i === 0 || other.title !== all[0].title || other.artist !== all[0].artist));
+}
+
+/**
+ * What to call a track: what its file says about itself, and what the file is
+ * called where it says nothing. Beatport puts the artist into the file only, and
+ * many uploads have the artist in the title as well.
+ */
+export function trackName(fileName: string, tags: FileTags): { title: string; artist: string } {
+  const named = nameFromFile(fileName);
+  if (!tags.title) return { title: named.title, artist: tags.artist ?? named.artist };
+  // Some programs take the name of a file for a title.
+  const title = tags.title.replace(AUDIO_EXTENSIONS, '');
+  const split = splitArtist(title);
+  const artist = tags.artist ?? (named.artist || split.artist);
+  return { title: split.artist && sharesArtist(split.artist, artist) ? split.title : title, artist };
+}
+
+/** Measure a track and count it at the speed its file gives, unless a person has settled that already. */
+export function measureTrack(features: FrameFeatures, { bpm }: FileTags, corrected: AnalysisOptions = {}): TrackAnalysis {
+  const options: AnalysisOptions = { ...corrected, bpmHint: bpm };
+  const analysis = analyzeFeatures(features, options);
+  if (!bpm || corrected.tempoMultiplier) return analysis;
+  // Whether to count at 85 or at 170 cannot be heard. A tempo that is neither is somebody's mistake.
+  const tempoMultiplier = ([0.5, 2] as const).find((m) => Math.abs((analysis.bpm * m) / bpm - 1) < 0.08);
+  return tempoMultiplier ? analyzeFeatures(features, { ...options, tempoMultiplier }) : analysis;
+}
+
+/**
+ * The numbers the library list shows for an analysed track. A key that the file
+ * gives comes from a program or a shop that has judged the whole song, so it goes
+ * before the one heard here.
+ */
+export function summarise(analysis: TrackAnalysis, tags: FileTags = {}): Pick<LibraryTrack, 'bpm' | 'key' | 'energy' | 'duration' | 'bars' | 'options'> {
   const options: AnalysisOptions = {};
-  if (analysis.options.tempoMultiplier !== 1) options.tempoMultiplier = analysis.options.tempoMultiplier;
-  if (analysis.options.downbeatShift) options.downbeatShift = analysis.options.downbeatShift;
+  const { tempoMultiplier, downbeatShift, bpmHint } = analysis.options;
+  if (bpmHint) options.bpmHint = bpmHint;
+  // Next to a tempo from the file, counting as it was heard is a decision too, and must not be made again.
+  if (tempoMultiplier !== 1 || bpmHint) options.tempoMultiplier = tempoMultiplier;
+  if (downbeatShift) options.downbeatShift = downbeatShift;
   return {
     bpm: Math.round(analysis.bpm * 10) / 10,
-    key: { pc: analysis.key.pc, mode: analysis.key.mode },
+    key: tags.key ?? { pc: analysis.key.pc, mode: analysis.key.mode },
     energy: analysis.energy,
     duration: analysis.duration,
     bars: barCount(analysis),
@@ -151,7 +234,8 @@ export class MemoryLibrary implements LibraryStore {
     return this.tracks.get(id) ?? null;
   }
   async put(track: LibraryTrack, payload?: TrackPayload, audio?: Blob): Promise<LibraryTrack> {
-    const saved = { ...track, hasAudio: audio ? true : track.hasAudio && this.files.has(track.id) };
+    const here = audio !== undefined || (track.hasAudio && this.files.has(track.id));
+    const saved: LibraryTrack = { ...track, hasAudio: here, onlyNow: here ? (track.onlyNow ?? 'refused') : undefined };
     this.tracks.set(track.id, saved);
     if (payload) this.payloads.set(track.id, payload);
     if (audio) this.files.set(track.id, audio);
@@ -192,91 +276,152 @@ function done<T>(request: IDBRequest<T>): Promise<T> {
 function finished(tx: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error ?? new Error('Storage transaction failed'));
+    // What a request could not do is known to the transaction only once that has ended. When all was given up, the request knows only that.
+    tx.onerror = (e) => reject(tx.error ?? (e.target as IDBRequest | null)?.error ?? new Error('Storage transaction failed'));
     tx.onabort = () => reject(tx.error ?? new Error('Storage transaction was aborted'));
   });
 }
 
+/**
+ * A browser may close the library while the page is open, as Safari does with
+ * pages in the background, so it is opened again when it is needed. What it has
+ * no room for is there for as long as the page is open.
+ */
 class IndexedLibrary implements LibraryStore {
   readonly persistent = true;
-  constructor(private db: IDBDatabase) {}
+  private opened: Promise<IDBDatabase> | null = null;
+  private visit = new MemoryLibrary();
+
+  constructor(private connect: () => Promise<IDBDatabase>) {}
+
+  private open(): Promise<IDBDatabase> {
+    if (this.opened) return this.opened;
+    const opened = this.connect();
+    const gone = () => {
+      if (this.opened === opened) this.opened = null;
+    };
+    this.opened = opened;
+    opened.then((db) => {
+      db.onclose = gone;
+      // Another tab has a later version of this page, which needs another library.
+      db.onversionchange = () => {
+        db.close();
+        gone();
+      };
+    }, gone);
+    return opened;
+  }
+
+  /** `go` makes its requests at once: a transaction ends as soon as it has nothing to do. */
+  private async within<T>(stores: string[], mode: IDBTransactionMode, go: (tx: IDBTransaction) => Promise<T>): Promise<T> {
+    for (let again = false; ; again = true) {
+      const opened = this.open();
+      try {
+        return await go((await opened).transaction(stores, mode));
+      } catch (error) {
+        if (this.opened === opened && (error as Error | null)?.name === 'InvalidStateError') this.opened = null;
+        // The library itself says no. If it was closed meanwhile, it is asked once more.
+        if (again || this.opened === opened) throw error;
+      }
+    }
+  }
+
+  private read(store: string, ask: (s: IDBObjectStore) => IDBRequest): Promise<unknown> {
+    return this.within([store], 'readonly', (tx) => done(ask(tx.objectStore(store))));
+  }
+
+  private write(stores: string[], change: (tx: IDBTransaction) => void): Promise<void> {
+    return this.within(stores, 'readwrite', (tx) => {
+      change(tx);
+      return finished(tx);
+    });
+  }
+
+  /** Make sure that it can be opened at all. */
+  async ready(): Promise<this> {
+    await this.open();
+    return this;
+  }
 
   async list(): Promise<LibraryTrack[]> {
-    const all = await done(this.db.transaction('tracks').objectStore('tracks').getAll());
-    return (all as unknown[]).filter(isValidTrack).sort(byNewest);
+    const now = await this.visit.list();
+    const all = ((await this.read('tracks', (s) => s.getAll())) as unknown[]).filter(isValidTrack);
+    return [...now, ...all.filter((t) => !now.some((n) => n.id === t.id))].sort(byNewest);
   }
 
   async get(id: string): Promise<LibraryTrack | null> {
-    const t: unknown = await done(this.db.transaction('tracks').objectStore('tracks').get(id));
+    const now = await this.visit.get(id);
+    if (now) return now;
+    const t = await this.read('tracks', (s) => s.get(id));
     return isValidTrack(t) ? t : null;
   }
 
   async put(track: LibraryTrack, payload?: TrackPayload, audio?: Blob): Promise<LibraryTrack> {
-    let saved: LibraryTrack = { ...track, hasAudio: false };
-    if (!audio && track.hasAudio) {
+    const plain: LibraryTrack = { ...track, onlyNow: undefined };
+    try {
+      let saved: LibraryTrack = { ...plain, hasAudio: false };
       // Keep the flag only if the file is really there.
-      const key = await done(this.db.transaction('audio').objectStore('audio').getKey(track.id));
-      saved.hasAudio = key !== undefined;
-    }
-    const tx = this.db.transaction(['tracks', 'payloads'], 'readwrite');
-    tx.objectStore('tracks').put(saved);
-    if (payload) tx.objectStore('payloads').put(payload, track.id);
-    await finished(tx);
-
-    if (audio) {
-      // Separate transaction: a full disk should cost the audio, not the analysis.
-      try {
-        const atx = this.db.transaction(['audio', 'tracks'], 'readwrite');
-        atx.objectStore('audio').put(audio, track.id);
+      if (!audio && track.hasAudio) saved.hasAudio = (await this.read('audio', (s) => s.getKey(track.id))) !== undefined;
+      await this.write(['tracks', 'payloads'], (tx) => {
+        tx.objectStore('tracks').put(saved);
+        if (payload) tx.objectStore('payloads').put(payload, track.id);
+      });
+      if (audio) {
+        // Separate transaction: a full disk should cost the audio, not the analysis.
         saved = { ...saved, hasAudio: true };
-        atx.objectStore('tracks').put(saved);
-        await finished(atx);
-      } catch {
-        saved = { ...saved, hasAudio: false };
+        await this.write(['audio', 'tracks'], (tx) => {
+          tx.objectStore('audio').put(audio, track.id);
+          tx.objectStore('tracks').put(saved);
+        });
       }
+      await this.visit.remove(track.id);
+      return saved;
+    } catch (error) {
+      if (!audio) throw error;
+      return this.visit.put({ ...plain, onlyNow: (error as Error | null)?.name === 'QuotaExceededError' ? 'no-room' : 'refused' }, payload, audio);
     }
-    return saved;
   }
 
   async patch(id: string, changes: Partial<LibraryTrack>): Promise<LibraryTrack | null> {
-    const tx = this.db.transaction('tracks', 'readwrite');
-    const store = tx.objectStore('tracks');
-    const current: unknown = await done(store.get(id));
-    if (!isValidTrack(current)) return null;
-    const next = { ...current, ...changes, id };
-    store.put(next);
-    await finished(tx);
-    return next;
+    const now = await this.visit.patch(id, changes);
+    const saved = await this.within(['tracks'], 'readwrite', async (tx) => {
+      const store = tx.objectStore('tracks');
+      const current: unknown = await done(store.get(id));
+      if (!isValidTrack(current)) return null;
+      const next = { ...current, ...changes, id };
+      store.put(next);
+      await finished(tx);
+      return next;
+    });
+    return now ?? saved;
   }
 
   async payload(id: string): Promise<TrackPayload | null> {
-    const p = (await done(this.db.transaction('payloads').objectStore('payloads').get(id))) as TrackPayload | undefined;
+    const p = (await this.visit.payload(id)) ?? ((await this.read('payloads', (s) => s.get(id))) as TrackPayload | undefined);
     return p && p.features && p.waveform ? p : null;
   }
 
   async audio(id: string): Promise<Blob | null> {
-    const blob: unknown = await done(this.db.transaction('audio').objectStore('audio').get(id));
+    const blob = (await this.visit.audio(id)) ?? (await this.read('audio', (s) => s.get(id)));
     return blob instanceof Blob ? blob : null;
   }
 
   async remove(id: string): Promise<void> {
-    const tx = this.db.transaction(['tracks', 'payloads', 'audio'], 'readwrite');
-    for (const name of ['tracks', 'payloads', 'audio']) tx.objectStore(name).delete(id);
-    await finished(tx);
+    await this.visit.remove(id);
+    await this.write(STORES, (tx) => STORES.forEach((name) => tx.objectStore(name).delete(id)));
   }
 
   async clear(): Promise<void> {
-    const tx = this.db.transaction(['tracks', 'payloads', 'audio'], 'readwrite');
-    for (const name of ['tracks', 'payloads', 'audio']) tx.objectStore(name).clear();
-    await finished(tx);
+    await this.visit.clear();
+    await this.write(STORES, (tx) => STORES.forEach((name) => tx.objectStore(name).clear()));
   }
 }
 
 /** Open the saved library, falling back to a session-only one if the browser refuses storage. */
 export async function openLibrary(factory: IDBFactory | undefined = globalThis.indexedDB): Promise<LibraryStore> {
   if (!factory) return new MemoryLibrary();
-  try {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+  const connect = () =>
+    new Promise<IDBDatabase>((resolve, reject) => {
       const request = factory.open(DB_NAME, DB_VERSION);
       request.onupgradeneeded = () => {
         const d = request.result;
@@ -288,8 +433,8 @@ export async function openLibrary(factory: IDBFactory | undefined = globalThis.i
       request.onerror = () => reject(request.error ?? new Error('Could not open storage'));
       request.onblocked = () => reject(new Error('Storage is in use by another tab'));
     });
-    db.onversionchange = () => db.close();
-    return new IndexedLibrary(db);
+  try {
+    return await new IndexedLibrary(connect).ready();
   } catch {
     return new MemoryLibrary();
   }

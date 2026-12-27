@@ -1,28 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { analysisClient } from './audio/analysisClient';
+import { LIBRARY_WORKER, analysisClient } from './audio/analysisClient';
 import { decodeFile, monoMix } from './audio/engine';
 import type { MusicalKey } from './lib/camelot';
-import { analyzeFeatures } from './lib/dsp/analyze';
+import { MAX_TRACK_MINUTES, MIN_TRACK_SECONDS, isTooLong, smallDevice } from './lib/device';
 import {
   FEATURE_VERSION,
   MemoryLibrary,
   fileId,
   linkId,
   looksLikeAudio,
-  nameFromFile,
+  measureTrack,
   openLibrary,
   summarise,
+  trackName,
   type LibraryStore,
   type LibraryTrack,
   type TrackPayload,
 } from './lib/library';
+import { NoDecoder, readTags, type FileTags } from './lib/tags';
 import type { FrameFeatures, TrackAnalysis, WaveformData } from './lib/types';
-
-export const MAX_TRACK_MINUTES = 20;
-export const MIN_TRACK_SECONDS = 20;
-
-/** The worker the library import uses; decks use 0 and 1. */
-const LIBRARY_WORKER = 2;
 
 export interface ImportProgress {
   /** Files finished so far. */
@@ -41,6 +37,14 @@ export interface LinkSong {
   key: MusicalKey;
   energy: number;
   url?: string;
+}
+
+/** What became of one file of an import. */
+export interface ImportedFile {
+  file: File;
+  track: LibraryTrack | null;
+  /** Why there is no track, to follow the file's name: "could not be read as audio". */
+  problem: string | null;
 }
 
 export interface OpenedTrack {
@@ -62,7 +66,8 @@ export interface LibraryState {
   lastImport: string | null;
   /** Bytes of browser storage this site uses, when the browser reports it. */
   usage: number | null;
-  addFiles: (files: File[]) => void;
+  /** Analyse files and save them, one after another. `onFile` hears about each as it finishes. */
+  addFiles: (files: File[], onFile?: (done: ImportedFile) => void) => void;
   cancelImport: () => void;
   dismissProblems: () => void;
   /** A saved analysis for this exact file, if there is one. */
@@ -79,18 +84,25 @@ export interface LibraryState {
   clear: () => void;
 }
 
-function describe(file: File, analysis: TrackAnalysis, hasAudio: boolean): LibraryTrack {
+function describe(file: File, tags: FileTags, analysis: TrackAnalysis): LibraryTrack {
   return {
     id: fileId(file),
     kind: 'audio',
-    ...nameFromFile(file.name),
+    ...trackName(file.name, tags),
     addedAt: Date.now(),
-    ...summarise(analysis),
-    hasAudio,
+    ...summarise(analysis, tags),
+    tags: { bpm: tags.bpm, key: tags.key },
+    hasAudio: false,
     fileName: file.name,
     size: file.size,
     v: FEATURE_VERSION,
   };
+}
+
+/** A track saved before tags were read, whose file has turned up again: call it what the file does. */
+async function retell(s: LibraryStore, track: LibraryTrack, file: File): Promise<LibraryTrack> {
+  const { bpm, key, ...name } = await readTags(file);
+  return (await s.patch(track.id, { ...trackName(file.name, name), key: key ?? track.key, tags: { bpm, key } })) ?? track;
 }
 
 export function useLibrary(): LibraryState {
@@ -107,9 +119,10 @@ export function useLibrary(): LibraryState {
   const [problems, setProblems] = useState<string[]>([]);
   const [lastImport, setLastImport] = useState<string | null>(null);
   const [usage, setUsage] = useState<number | null>(null);
-  const queue = useRef<File[]>([]);
+  const queue = useRef<{ file: File; onFile?: (done: ImportedFile) => void }[]>([]);
   const running = useRef(false);
   const cancelled = useRef(false);
+  const asked = useRef(false);
 
   const refresh = useCallback(async () => {
     const s = await store();
@@ -144,12 +157,13 @@ export function useLibrary(): LibraryState {
       try {
         const s = await store();
         const existing = await s.get(fileId(file));
-        const options = existing?.v === FEATURE_VERSION ? existing.options : {};
-        const analysis = analyzeFeatures(features, options);
-        const record = describe(file, analysis, false);
+        const tags = await readTags(file);
+        const analysis = measureTrack(features, tags, existing?.v === FEATURE_VERSION ? existing.options : {});
+        const record = describe(file, tags, analysis);
         if (existing) record.addedAt = existing.addedAt;
-        // Ask the browser not to evict the library under storage pressure. Best effort.
-        navigator.storage?.persist?.().catch(() => undefined);
+        // Ask the browser not to evict the library under storage pressure. Best effort, and once: Firefox puts the question to the person.
+        if (!asked.current) navigator.storage?.persist?.().catch(() => undefined);
+        asked.current = true;
         return await s.put(record, { features, waveform }, file);
       } catch {
         return null;
@@ -168,38 +182,49 @@ export function useLibrary(): LibraryState {
     let already = 0;
     let done = 0;
     while (queue.current.length && !cancelled.current) {
-      const file = queue.current.shift()!;
+      const { file, onFile } = queue.current.shift()!;
+      let track: LibraryTrack | null = null;
+      let problem: string | null = null;
       const total = done + 1 + queue.current.length;
       setImporting({ done, total, name: file.name, fraction: 0 });
       try {
         const existing = await s.get(fileId(file));
         if (existing && existing.v === FEATURE_VERSION && existing.hasAudio) {
           already++;
+          track = existing.tags ? existing : await retell(s, existing, file);
         } else {
+          const tooLong = `is longer than ${MAX_TRACK_MINUTES} minutes${smallDevice ? ', which is more than a phone or tablet has memory for' : ' (a full mix, not a single track)'}`;
+          if (await isTooLong(file)) throw new Error(tooLong);
           let buffer: AudioBuffer;
           try {
             buffer = await decodeFile(file);
-          } catch {
-            throw new Error('could not be read as audio');
+          } catch (error) {
+            throw new Error(error instanceof NoDecoder ? error.problem : 'could not be read as audio');
           }
-          if (buffer.duration > MAX_TRACK_MINUTES * 60) throw new Error(`is longer than ${MAX_TRACK_MINUTES} minutes (a full mix, not a single track)`);
+          if (buffer.duration > MAX_TRACK_MINUTES * 60) throw new Error(tooLong);
           if (buffer.duration < MIN_TRACK_SECONDS) throw new Error('is too short to find phrases in');
           const result = await analysisClient.file(LIBRARY_WORKER, monoMix(buffer), buffer.sampleRate, (_stage, fraction) =>
             setImporting({ done, total, name: file.name, fraction }),
           );
           const saved = await save(file, result.features, result.waveform);
           if (!saved) throw new Error('could not be saved');
+          track = saved;
           added++;
-          if (!saved.hasAudio && s.persistent) failed.push(`“${file.name}” was analysed, but the file itself did not fit in browser storage.`);
+          if (saved.onlyNow && s.persistent)
+            failed.push(`“${file.name}” is here only until you close this page. ${saved.onlyNow === 'no-room' ? 'This browser has no room left to keep it.' : 'This browser does not let this page keep files.'}`);
         }
       } catch (err) {
-        failed.push(`“${file.name}” ${err instanceof Error ? err.message : 'failed'}.`);
+        problem = err instanceof Error ? err.message : 'failed';
+        failed.push(`“${file.name}” ${problem}.`);
       }
       done++;
       await refresh();
+      onFile?.({ file, track, problem });
     }
-    const skipped = queue.current.length;
+    const left = queue.current;
+    const skipped = left.length;
     queue.current = [];
+    for (const { file, onFile } of left) onFile?.({ file, track: null, problem: 'was not read, because the import was stopped' });
     running.current = false;
     setImporting(null);
     setProblems(failed);
@@ -209,16 +234,16 @@ export function useLibrary(): LibraryState {
     setLastImport(`${parts.join(', ')}.`);
   }, [store, save, refresh]);
 
-  const addFiles = useCallback(
-    (files: File[]) => {
+  const addFiles = useCallback<LibraryState['addFiles']>(
+    (files, onFile) => {
       const audio = files.filter(looksLikeAudio);
       if (!audio.length) {
-        setProblems([files.length ? 'None of those files are audio. Add MP3, WAV, FLAC, M4A or OGG files.' : 'No files were found there.']);
+        setProblems([files.length ? 'None of those files are audio. Add MP3, WAV, AIFF, FLAC, M4A or OGG files.' : 'No files were found there.']);
         return;
       }
       setProblems([]);
       setLastImport(null);
-      queue.current.push(...audio);
+      queue.current.push(...audio.map((file) => ({ file, onFile })));
       void run();
     },
     [run],
@@ -284,7 +309,7 @@ export function useLibrary(): LibraryState {
   const saveGrid = useCallback<LibraryState['saveGrid']>(
     (id, analysis) => {
       store()
-        .then((s) => s.patch(id, summarise(analysis)))
+        .then(async (s) => s.patch(id, summarise(analysis, (await s.get(id))?.tags)))
         .then(refresh)
         .catch(() => undefined);
     },
@@ -298,7 +323,7 @@ export function useLibrary(): LibraryState {
         const current = await s.get(id);
         if (!current) return;
         // A grid correction made under the old analysis may not fit the new one, so it is dropped.
-        await s.put({ ...current, ...summarise(analyzeFeatures(features, {})), v: FEATURE_VERSION }, { features, waveform });
+        await s.put({ ...current, ...summarise(measureTrack(features, current.tags ?? {}), current.tags), v: FEATURE_VERSION }, { features, waveform });
         await refresh();
       } catch {
         // The track still plays from what was just analysed; it will be retried next time.

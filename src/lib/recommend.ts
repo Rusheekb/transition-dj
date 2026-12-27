@@ -201,10 +201,15 @@ export function recommend(catalog: Catalog, seed: Seed, options: RecommendOption
   }
   out.sort((x, y) => y.score - x.score || y.song.popularity - x.song.popularity);
 
-  // Avoid a wall of one artist.
+  // Avoid a wall of one artist, and one song under two names: "Dream On" and "Dream On - Live".
+  // In a library of one's own those are two files, and both are there for a reason.
   const perArtist = new Map<string, number>();
+  const names = new Set<string>();
   const picked: Recommendation[] = [];
   for (const r of out) {
+    const name = `${r.song.artist}|${r.song.title.split(/ - | \(/)[0]}`.toLowerCase();
+    if (r.song.genre !== LIBRARY_GENRE && names.has(name)) continue;
+    names.add(name);
     // Songs with no known artist (files named only by title) are not one artist.
     const n = r.song.artist ? (perArtist.get(r.song.artist) ?? 0) : 0;
     if (n >= 2) continue;

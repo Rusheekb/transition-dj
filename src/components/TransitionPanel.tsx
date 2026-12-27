@@ -96,36 +96,38 @@ export function TransitionPanel(props: Props) {
         </div>
       </div>
 
-      <dl className="pair">
-        <div>
-          <dt>Tempo</dt>
-          <dd>
-            <span className="mono">
-              {formatBpm(a.bpm)} ← {formatBpm(b.bpm)}
-            </span>
-            <span className={`pill ${Math.abs(pair.tempoPercent) > 6 ? 'pill-warn' : ''}`}>
-              {pair.blendable ? `B ${formatPercent(pair.tempoPercent)}` : 'Too far to beat-match'}
-            </span>
-          </dd>
-        </div>
-        <div>
-          <dt>Key</dt>
-          <dd>
-            <KeyChip musicalKey={pair.keyFrom} />
-            <span aria-hidden="true">→</span>
-            <KeyChip musicalKey={pair.keyTo} />
-            <span className={`pill ${pair.keyScore < 0.5 ? 'pill-warn' : ''}`}>{pair.relation.label}</span>
-          </dd>
-        </div>
-        <div>
-          <dt>Energy</dt>
-          <dd>
-            <span className="mono">
-              {a.energy} → {b.energy}
-            </span>
-            <span className="pill">{pair.energyDelta === 0 ? 'Holds' : pair.energyDelta > 0 ? `Lifts ${pair.energyDelta}` : `Drops ${-pair.energyDelta}`}</span>
-          </dd>
-        </div>
+      <div className="pair">
+        <dl>
+          <div>
+            <dt>Tempo</dt>
+            <dd>
+              <span className="mono">
+                {formatBpm(a.bpm)} ← {formatBpm(b.bpm)}
+              </span>
+              <span className={`pill ${Math.abs(pair.tempoPercent) > 6 ? 'pill-warn' : ''}`}>
+                {pair.blendable ? `B ${formatPercent(pair.tempoPercent)}` : 'Too far to beat-match'}
+              </span>
+            </dd>
+          </div>
+          <div>
+            <dt>Key</dt>
+            <dd>
+              <KeyChip musicalKey={pair.keyFrom} />
+              <span aria-hidden="true">→</span>
+              <KeyChip musicalKey={pair.keyTo} />
+              <span className={`pill ${pair.keyScore < 0.5 ? 'pill-warn' : ''}`}>{pair.relation.label}</span>
+            </dd>
+          </div>
+          <div>
+            <dt>Energy</dt>
+            <dd>
+              <span className="mono">
+                {a.energy} → {b.energy}
+              </span>
+              <span className="pill">{pair.energyDelta === 0 ? 'Holds' : pair.energyDelta > 0 ? `Lifts ${pair.energyDelta}` : `Drops ${-pair.energyDelta}`}</span>
+            </dd>
+          </div>
+        </dl>
         <div className="pair-controls">
           <Segmented
             label="Where to leave track A"
@@ -141,7 +143,7 @@ export function TransitionPanel(props: Props) {
             Key lock
           </label>
         </div>
-      </dl>
+      </div>
 
       <MixLane a={a} b={b} waveA={props.waveA} waveB={props.waveB} plan={plan} getPosition={props.getPosition} playing={props.previewing} />
 

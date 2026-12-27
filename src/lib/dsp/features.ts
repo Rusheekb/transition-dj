@@ -4,8 +4,10 @@ import { FFT, decimate, hann } from './fft';
 const TARGET_RATE = 22050;
 const FRAME = 1024;
 const HOP = 256;
-const CHROMA_FRAME = 4096;
-const CHROMA_HOP = 1024;
+const CHROMA_FRAME = 2048;
+const CHROMA_HOP = 2048;
+/** How much the notes below 200 Hz, up to 1200 Hz and above that have to say. */
+const CHROMA_SHARES = [0.5, 1, 0.5];
 const FINE_HOP = 32;
 
 /**
@@ -147,31 +149,42 @@ export function extractFeatures(
   };
 }
 
-/** Pitch-class energy over time, tuned to whatever the track's reference pitch turns out to be. */
+/**
+ * How strongly each pitch class sounds over time, tuned to whatever the track's
+ * reference pitch turns out to be.
+ *
+ * The windows are short on purpose: between two drum hits the notes are heard by
+ * themselves, where a longer window would mix every one of them with a kick. Bass,
+ * middle and treble each get a fixed share, however loud the mix has them, because a
+ * key is decided by which notes there are and not by the loudest of them.
+ */
 function extractChroma(
   x: Float32Array,
   sr: number,
   onProgress?: (fraction: number) => void,
 ): { chroma: Float32Array; chromaHop: number } {
-  const y = decimate(x, 2);
-  const sr2 = sr / 2;
-  const nFrames = Math.max(1, Math.floor((y.length - CHROMA_FRAME) / CHROMA_HOP) + 1);
+  const nFrames = Math.max(1, Math.floor((x.length - CHROMA_FRAME) / CHROMA_HOP) + 1);
   const fft = new FFT(CHROMA_FRAME);
   const win = hann(CHROMA_FRAME);
   const bins = CHROMA_FRAME / 2 + 1;
   const mag = new Float32Array(bins);
-  const binHz = sr2 / CHROMA_FRAME;
-  const kStart = Math.max(2, Math.ceil(62 / binHz));
-  const kEnd = Math.min(bins - 2, Math.floor(2100 / binHz));
+  const binHz = sr / CHROMA_FRAME;
+  // Below 48 Hz a window this short cannot tell one note from the next, and most of what is there is kick.
+  const kStart = Math.max(2, Math.ceil(48 / binHz));
+  const kEnd = Math.min(bins - 2, Math.floor(5000 / binHz));
+  const registers = CHROMA_SHARES.length;
 
-  // Three sub-bins per semitone, so a track tuned a little sharp or flat still folds cleanly.
-  const fine = new Float32Array(nFrames * 36);
+  // Five slots per semitone, so a track tuned a little sharp or flat still folds cleanly.
+  const slots = 60;
+  const fine = new Float32Array(nFrames * registers * slots);
+  // Where the notes lie between two semitones, added up as directions on a circle.
+  let tuneX = 0;
+  let tuneY = 0;
   for (let t = 0; t < nFrames; t++) {
-    fft.magnitudes(y, t * CHROMA_HOP, win, mag);
+    fft.magnitudes(x, t * CHROMA_HOP, win, mag);
     let frameMax = 0;
     for (let k = kStart; k <= kEnd; k++) if (mag[k] > frameMax) frameMax = mag[k];
-    const floor = frameMax * 0.02;
-    const base = t * 36;
+    const floor = frameMax * 0.005;
     for (let k = kStart; k <= kEnd; k++) {
       const m = mag[k];
       if (m <= floor || m <= mag[k - 1] || m < mag[k + 1]) continue;
@@ -182,33 +195,61 @@ function extractChroma(
       const shift = denom === 0 ? 0 : (0.5 * (a - c)) / denom;
       const freq = (k + shift) * binHz;
       const pitch = 69 + 12 * Math.log2(freq / 440);
-      const slot = ((Math.round(pitch * 3) % 36) + 36) % 36;
-      // Compress, and lean on the lower partials: upper harmonics land on other pitch classes.
-      const weight = Math.sqrt(m) * (freq > 1000 ? 1000 / freq : 1);
-      fine[base + slot] += weight;
+      const register = freq < 200 ? 0 : freq < 1200 ? 1 : 2;
+      const slot = ((Math.round(pitch * 5) % slots) + slots) % slots;
+      const weight = Math.sqrt(m);
+      fine[(t * registers + register) * slots + slot] += weight;
+      tuneX += weight * Math.cos(2 * Math.PI * pitch);
+      tuneY += weight * Math.sin(2 * Math.PI * pitch);
     }
     if (onProgress && (t & 255) === 0) onProgress(t / nFrames);
   }
 
-  // Pick the sub-bin alignment that holds the most energy: that is the tuning.
-  const totals = [0, 0, 0];
-  for (let i = 0; i < fine.length; i++) totals[i % 3] += fine[i];
-  let centre = 0;
-  if (totals[1] > totals[centre]) centre = 1;
-  if (totals[2] > totals[centre]) centre = 2;
+  // Each slot counts for the nearest semitone of the tuning found, the more the closer it is.
+  const tuning = Math.atan2(tuneY, tuneX) / (2 * Math.PI);
+  const pitchClass = new Uint8Array(slots);
+  const nearness = new Float32Array(slots);
+  for (let s = 0; s < slots; s++) {
+    const semitones = s / 5 - tuning;
+    pitchClass[s] = (Math.round(semitones) + 12) % 12;
+    nearness[s] = Math.cos(Math.PI * (semitones - Math.round(semitones)));
+  }
 
-  const chroma = new Float32Array(nFrames * 12);
+  // A note lasts and a drum does not: a tone counts as far as the frame before or after has it too.
+  const width = registers * slots;
+  const around = (t: number, row: number, s: number) => {
+    if (t < 0 || t >= nFrames) return 0;
+    const base = t * width + row;
+    return Math.max(fine[base + ((s + slots - 1) % slots)], fine[base + s], fine[base + ((s + 1) % slots)]);
+  };
+  const folded = new Float32Array(nFrames * registers * 12);
+  const level = new Float32Array(nFrames * registers);
+  const usual = CHROMA_SHARES.map(() => 0);
   for (let t = 0; t < nFrames; t++) {
-    const base = t * 36;
-    for (let pc = 0; pc < 12; pc++) {
-      const c = pc * 3 + centre;
-      const here = fine[base + (c % 36)];
-      const below = fine[base + ((c + 35) % 36)];
-      const above = fine[base + ((c + 1) % 36)];
-      chroma[t * 12 + (centre === 2 ? (pc + 1) % 12 : pc)] = here + 0.5 * (below + above);
+    for (let r = 0; r < registers; r++) {
+      const row = t * registers + r;
+      for (let s = 0; s < slots; s++) {
+        const v = fine[row * slots + s];
+        if (v <= 0) continue;
+        const held = Math.min(1, Math.max(around(t - 1, r * slots, s), around(t + 1, r * slots, s)) / v);
+        const lasting = v * held * held;
+        folded[row * 12 + pitchClass[s]] += lasting * nearness[s];
+        level[row] += lasting;
+      }
+      usual[r] += level[row] / nFrames;
     }
   }
-  return { chroma, chromaHop: CHROMA_HOP / sr2 };
+
+  const chroma = new Float32Array(nFrames * 12);
+  for (let row = 0; row < level.length; row++) {
+    if (level[row] <= 0) continue;
+    const t = Math.floor(row / registers);
+    const r = row % registers;
+    // Half against this moment and half against the whole track, so near-silence stays small.
+    const gain = CHROMA_SHARES[r] / (level[row] + usual[r]);
+    for (let pc = 0; pc < 12; pc++) chroma[t * 12 + pc] += folded[row * 12 + pc] * gain;
+  }
+  return { chroma, chromaHop: CHROMA_HOP / sr };
 }
 
 /** Three-band overview for drawing. */

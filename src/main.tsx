@@ -1,12 +1,22 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App, type SavedState } from './App';
+import { Boundary } from './components/Boundary';
+import '@fontsource-variable/big-shoulders-display/wght.css';
+import '@fontsource-variable/instrument-sans/wght.css';
+import '@fontsource-variable/jetbrains-mono/wght.css';
 import './styles.css';
+import './set.css';
+import { bearTranslation } from './translated';
 
 function start(saved: SavedState) {
-  createRoot(document.getElementById('root')!).render(
+  const root = document.getElementById('root')!;
+  bearTranslation(root);
+  createRoot(root).render(
     <StrictMode>
-      <App saved={saved ?? {}} />
+      <Boundary whole says="Something on this page went wrong.">
+        <App saved={saved ?? {}} />
+      </Boundary>
     </StrictMode>,
   );
 }

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { analysisClient } from './audio/analysisClient';
 import { bufferFromMono, decodeFile, monoMix } from './audio/engine';
+import { MAX_TRACK_MINUTES, MIN_TRACK_SECONDS, isTooLong } from './lib/device';
 import { analyzeFeatures } from './lib/dsp/analyze';
 import { FEATURE_VERSION, type LibraryTrack } from './lib/library';
 import { DEMO_TRACKS } from './lib/synth';
+import { NoDecoder } from './lib/tags';
 import type { AnalysisOptions, FrameFeatures, TrackAnalysis, WaveformData } from './lib/types';
-import { MAX_TRACK_MINUTES, MIN_TRACK_SECONDS, type LibraryState } from './useLibrary';
+import type { LibraryState } from './useLibrary';
 
 const DEMO_SAMPLE_RATE = 44100;
 
@@ -97,15 +99,15 @@ export function useDeck(slot: 0 | 1, initial: string, fallbackDemo: string, libr
       setError(null);
       setBusy({ label: 'Decoding', fraction: 0 });
       (async () => {
+        const tooLong = `“${file.name}” is longer than ${MAX_TRACK_MINUTES} minutes. Load a single track rather than a full mix.`;
+        if (await isTooLong(file)) throw new Error(tooLong);
         let buffer: AudioBuffer;
         try {
           buffer = await decodeFile(file);
-        } catch {
-          throw new Error(`Could not read “${file.name}” as audio. Try an MP3, WAV, FLAC, M4A or OGG file.`);
+        } catch (error) {
+          throw new Error(error instanceof NoDecoder ? `“${file.name}” ${error.problem}.` : `Could not read “${file.name}” as audio. Try an MP3, WAV, FLAC, AIFF, M4A or OGG file.`);
         }
-        if (buffer.duration > MAX_TRACK_MINUTES * 60) {
-          throw new Error(`“${file.name}” is longer than ${MAX_TRACK_MINUTES} minutes. Load a single track rather than a full mix.`);
-        }
+        if (buffer.duration > MAX_TRACK_MINUTES * 60) throw new Error(tooLong);
         if (buffer.duration < MIN_TRACK_SECONDS) throw new Error(`“${file.name}” is too short to find phrases in. Load a full track.`);
         if (request.current !== mine) return;
 
@@ -135,7 +137,7 @@ export function useDeck(slot: 0 | 1, initial: string, fallbackDemo: string, libr
         setTrack({
           title: file.name.replace(/\.[a-z0-9]{2,5}$/i, ''),
           subtitle: saved
-            ? `Your file · analysed in this browser, never uploaded · ${lib.current.persistent ? 'saved to your library' : 'kept for this visit'}`
+            ? `Your file · analysed in this browser, never uploaded · ${saved.onlyNow ? 'kept for this visit' : 'saved to your library'}`
             : 'Your file · analysed in this browser, never uploaded',
           demoId: null,
           libraryId: saved?.id ?? null,

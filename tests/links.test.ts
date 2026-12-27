@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { LinkError, matchSongs, normalise, oembedUrl, parseSongIndex, parseSongLink, readLinkInfo, resolveSongLink, searchSongs, stripUploadNoise } from '../src/lib/links';
+import { MAX_NAME } from '../src/lib/intake';
+import { LinkError, likelyArtist, loadSongIndex, matchSongs, normalise, oembedUrl, parseSongIndex, parseSongLink, plainWords, readLinkInfo, resolveSongLink, searchSongs, stripUploadNoise } from '../src/lib/links';
 
 describe('song links', () => {
   it('recognises track links and tidies them', () => {
@@ -59,8 +60,14 @@ describe('song links', () => {
       return new Response(JSON.stringify({ title: 'Daft Punk - Get Lucky (Official Audio)', author_name: 'DaftPunkVEVO' }), { status: 200 });
     }) as typeof fetch;
     const link = parseSongLink('https://youtu.be/5NV6Rdv1a3I')!;
-    await expect(resolveSongLink(link, ok)).resolves.toEqual({ artist: 'Daft Punk', title: 'Get Lucky' });
+    await expect(resolveSongLink(link, ok)).resolves.toEqual({ artist: 'Daft Punk', title: 'Get Lucky', raw: 'Daft Punk - Get Lucky (Official Audio)', by: 'DaftPunk' });
     expect(calls).toEqual(['https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D5NV6Rdv1a3I']);
+
+    // Whoever names a song at such length is up to something, and nothing after this has to deal with it.
+    const endless = (async () => new Response(JSON.stringify({ title: '('.repeat(80_000), author_name: 'x'.repeat(80_000) }))) as typeof fetch;
+    const began = performance.now();
+    expect((await resolveSongLink(link, endless)).raw).toHaveLength(MAX_NAME);
+    expect(performance.now() - began).toBeLessThan(500);
 
     const reason = (f: typeof fetch) =>
       resolveSongLink(link, f).then(
@@ -72,6 +79,7 @@ describe('song links', () => {
     expect(await reason((async () => new Response('Bad Request', { status: 400 })) as typeof fetch)).toBe('rejected');
     expect(await reason((async () => new Response(JSON.stringify({ html: '<iframe>' }), { status: 200 })) as typeof fetch)).toBe('rejected');
     expect(await reason((async () => new Response('<html>', { status: 200 })) as typeof fetch)).toBe('rejected');
+    expect(await reason((async () => new Response('null', { status: 200 })) as typeof fetch)).toBe('rejected');
     // The service could not be asked: blocked, offline or overloaded.
     const blocked = (async () => {
       throw new TypeError('Failed to fetch');
@@ -102,6 +110,14 @@ describe('song database lookup', () => {
     expect(normalise('Dancing With A Stranger (with Normani)')).toBe('dancing with a stranger');
   });
 
+  it('keeps names apart in every alphabet', () => {
+    expect(plainWords('Héllo — Wörld & (Friends)')).toBe('hello world and friends');
+    expect(plainWords('Кино — Группа крови!')).toBe('кино группа крови');
+    const names = ['夜に駆ける', '群青', 'ガラス', 'カラス', 'Кино', '방탄소년단', 'दिल', 'दुल', 'ليلى'];
+    expect(new Set(names.map(plainWords)).size).toBe(names.length);
+    expect(names.map(plainWords)).not.toContain('');
+  });
+
   it('matches a link’s title and artist to the right song', () => {
     const m = matchSongs(index, 'Get Lucky ft. Pharrell Williams', 'Daft Punk');
     expect(m[0].song.artist).toBe('Daft Punk');
@@ -116,9 +132,56 @@ describe('song database lookup', () => {
     expect(m.map((x) => x.song.artist)).toEqual(['Daft Punk', 'Some Cover Band']);
   });
 
+  it('says whose song a title most likely is, and whether it could as well be somebody else’s', () => {
+    const songs = parseSongIndex({
+      source: 'test',
+      songs: [
+        ['One More Time', 'Daft Punk', 123, 2, 1, 70, 82],
+        ['One More Time', 'Craig David', 102, 9, 1, 80, 41],
+        ['Hello', 'Adele', 79, 5, 0, 44, 84],
+        ['Hello', 'Martin Solveig', 128, 0, 1, 90, 70],
+        ['Hello', 'Adele, Somebody', 79, 5, 0, 44, 83],
+        ['Glue', 'Bicep', 129, 4, 0, 60, 66],
+      ],
+    });
+    expect(likelyArtist(songs, 'One More Time')).toEqual({ artist: 'Daft Punk', alone: true });
+    expect(likelyArtist(songs, 'Hello')).toEqual({ artist: 'Adele', alone: false });
+    expect(likelyArtist(songs, 'glue')).toEqual({ artist: 'Bicep', alone: true });
+    expect(likelyArtist(songs, 'A Song Released In 2025')).toBeNull();
+  });
+
   it('finds nothing for a song that is not in the table', () => {
     expect(matchSongs(index, 'A Song Released In 2025', 'New Artist')).toEqual([]);
     expect(matchSongs(index, '', '')).toEqual([]);
+  });
+
+  it('finds in the whole table exactly what comparing with every song would find', async () => {
+    const whole = await loadSongIndex();
+    expect(whole.songs.length).toBeGreaterThan(20_000);
+    const overlap = (a: string, b: string) => {
+      const [x, y] = [new Set(a.split(' ')), new Set(b.split(' '))];
+      return [...x].filter((w) => y.has(w)).length / Math.max(x.size, y.size);
+    };
+    const title = (want: string, have: string) => (want === have ? 1 : !want || !have ? 0 : want.startsWith(`${have} `) || have.startsWith(`${want} `) ? 0.85 : 0.8 * overlap(want, have));
+    const artist = (want: string, have: string) => (!want ? 0.5 : want === have ? 1 : have.includes(want) || want.includes(have) ? 0.85 : !have ? 0 : overlap(want, have));
+    const slowly = (t: string, a: string) => {
+      const [wantTitle, wantArtist] = [normalise(t), normalise(a)];
+      if (!wantTitle) return [];
+      return whole.songs
+        .map((song, i) => ({ song, t: title(wantTitle, whole.titles[i]), a: artist(wantArtist, whole.artists[i]) }))
+        .filter((m) => m.t >= 0.6 && (!wantArtist || m.a >= 0.3))
+        .map(({ song, t, a }) => ({ song, confidence: wantArtist ? 0.6 * t + 0.4 * a : 0.75 * t }))
+        .sort((x, y) => y.confidence - x.confidence || y.song.popularity - x.song.popularity)
+        .slice(0, 5);
+    };
+    const asked: [string, string][] = [];
+    for (let i = 7; i < whole.songs.length; i += 1301) {
+      const s = whole.songs[i];
+      const words = s.title.split(' ');
+      asked.push([s.title, s.artist], [s.title, ''], [`${s.title} (Extended Mix)`, `${s.artist} & Somebody`], [`${s.title} Live 2011`, s.artist], [words.slice(0, -1).join(' '), s.artist], [words.reverse().join(' '), s.artist]);
+    }
+    asked.push(['The', ''], ['You', 'Drake'], ['I Love You', ''], ['*', ''], ['Nothing Like This At All Anywhere', 'Nobody']);
+    for (const [t, a] of asked) expect(matchSongs(whole, t, a), `${t} / ${a}`).toEqual(slowly(t, a));
   });
 
   it('searches by words in the title or artist, ignoring accents and case', () => {

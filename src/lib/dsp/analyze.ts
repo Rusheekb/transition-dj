@@ -1,7 +1,7 @@
 import type { AnalysisOptions, FrameFeatures, TrackAnalysis } from '../types';
 import { estimateKey } from './key';
 import { trackBeats } from './rhythm';
-import { buildStructure, findDownbeatPhase } from './structure';
+import { buildStructure, findDownbeat } from './structure';
 
 /**
  * The cheap second stage: tempo, beat grid, bars, sections, key and energy from
@@ -12,13 +12,15 @@ export function analyzeFeatures(f: FrameFeatures, options: AnalysisOptions = {})
   const opts: Required<AnalysisOptions> = {
     tempoMultiplier: options.tempoMultiplier ?? 1,
     downbeatShift: (((options.downbeatShift ?? 0) % 4) + 4) % 4,
+    bpmHint: options.bpmHint ?? 0,
   };
-  const grid = trackBeats(f, opts.tempoMultiplier);
-  const phase = (findDownbeatPhase(f, grid.beats) + opts.downbeatShift) % 4;
-  const structure = buildStructure(f, grid.beats, phase);
+  const grid = trackBeats(f, opts.tempoMultiplier, opts.bpmHint);
+  const downbeat = findDownbeat(f, grid.beats);
+  const structure = buildStructure(f, grid.beats, (downbeat.phase + opts.downbeatShift) % 4);
 
   return {
     duration: f.duration,
+    barConfidence: downbeat.confidence,
     bpm: grid.bpm,
     steadyTempo: grid.steady,
     tempoConfidence: grid.confidence,
