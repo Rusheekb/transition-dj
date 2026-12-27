@@ -21,11 +21,17 @@ export interface Notice {
   offer?: { label: string; go: () => void };
 }
 
+/** A notice is about the set it was told in, and what it can take back is the step before it. */
+export interface Told extends Notice {
+  set: string;
+  step: string | null;
+}
+
 export interface Ui {
   panel: Panel | null;
   open: (panel: Panel) => void;
   close: () => void;
-  notice: Notice | null;
+  notice: Told | null;
   tell: (notice: Notice | null) => void;
   settings: Settings;
   change: (change: Partial<Settings>) => void;
@@ -40,10 +46,10 @@ export interface Ui {
   onDecks: (from: string, to: string) => void;
 }
 
-/** Whether every song shows its speed and key: as chosen, or where there is room. The examples are for people who have never seen such numbers. */
+/** Whether every song shows its speed and key: as chosen, or where there is room, and on paper. The examples are for people who have never seen such numbers. */
 export function useNumbers(): boolean {
   const { numbers } = useUi().settings;
-  const roomy = useMedia('(min-width: 720px)');
+  const roomy = useMedia('(min-width: 720px), print');
   return !onlyExamples(useWorkspace()) && (numbers === 'on' || (numbers === 'fits' && roomy));
 }
 

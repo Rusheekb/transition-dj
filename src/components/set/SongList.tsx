@@ -1,10 +1,10 @@
-import { memo, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { GRADE_NAME, KEY_SURE, type PairFit } from '../../lib/pair';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { GRADE_NAME, type PairFit } from '../../lib/pair';
 import { formatBpm } from '../../lib/format';
 import { numbersFit } from '../../set/arrange';
 import { useDesk, useFinder, usePlayerState, useRunState, useSessionNews, useWorkspace } from '../../set/hooks';
-import { currentSet, ownFiles, pairKey, type SetSong } from '../../set/model';
-import { VERDICT_WORDS, reasons, songName, songTag, verdictWords, type Tag } from '../../set/words';
+import { currentSet, ownFiles, pairKey, secondChoices, type SetSong } from '../../set/model';
+import { VERDICT_WORDS, keySure, numberWords, reasons, songName, songTag, verdictWords, type Tag } from '../../set/words';
 import { KeyChip } from '../bits';
 import { glide } from '../glide';
 import { FitMark } from './FitMark';
@@ -29,8 +29,7 @@ export function Cover({ song }: { song: SetSong | undefined }) {
 
 export function Numbers({ song }: { song: SetSong }) {
   if (song.bpm === undefined && !song.key) return null;
-  // The same limit as for the words, so that a key without a question mark never stands beside "probably".
-  const sure = song.numbers !== 'measured' || (song.keyTrust ?? 1) >= KEY_SURE;
+  const sure = keySure(song);
   return (
     <span className={`song-numbers ${song.numbers === 'measured' ? '' : 'song-numbers-told'}`}>
       {song.bpm !== undefined && (
@@ -59,11 +58,16 @@ interface JoinProps {
   state: JoinState | null;
   /** The state in words, where the usual ones do not do. */
   words?: string | null;
+  /** Which other songs work in this place, and how many they are. */
+  others?: string;
+  more?: number;
   here: boolean;
-  onPress: (from: string, to: string) => void;
+  /** It is one that is only being tried. */
+  trying?: boolean;
+  onPress: (from: string, to: string, trying?: boolean) => void;
 }
 
-const Join = memo(function Join({ from, to, names, fit, state, words: said, here, onPress }: JoinProps) {
+const Join = memo(function Join({ from, to, names, fit, state, words: said, others, more, here, trying, onPress }: JoinProps) {
   const sounding = state === 'playing' || state === 'waiting';
   const words = (!sounding && said) || (state ? JOIN_WORDS[state] : '');
   return (
@@ -73,10 +77,10 @@ const Join = memo(function Join({ from, to, names, fit, state, words: said, here
       data-join={pairKey(from, to)}
       aria-current={here || undefined}
       aria-pressed={sounding}
-      aria-label={`Hear “${names[0]}” go into “${names[1]}”. ${fit ? `${GRADE_NAME[fit.grade]}: ${reasons(fit)}` : 'Fit not known yet'}.${words ? ` ${words}.` : ''}`}
+      aria-label={`Hear “${names[0]}” go into “${names[1]}”. ${fit ? `${GRADE_NAME[fit.grade]}: ${reasons(fit)}` : 'Fit not known yet'}.${words ? ` ${words}.` : ''}${others ? ` ${others}` : ''}`}
       onClick={(e) => {
         e.currentTarget.focus(); // Safari does not, and the arrow keys go by where the focus is
-        onPress(from, to);
+        onPress(from, to, trying);
       }}
     >
       <span className="join-play">
@@ -91,9 +95,23 @@ const Join = memo(function Join({ from, to, names, fit, state, words: said, here
           {words}
         </span>
       )}
+      {others && (
+        <span className="join-more" title={others}>
+          +{more}
+          {state !== 'works' && ' works'}
+        </span>
+      )}
     </button>
   );
 });
+
+/** "“Jaguar” works here too." */
+function othersWords(ids: string[], songs: Record<string, SetSong>): string {
+  const names = ids.slice(0, 3).map((id) => `“${songName(songs[id])}”`);
+  const rest = ids.length - names.length;
+  const list = [...names, ...(rest ? [`${rest} more`] : [])];
+  return `${list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : list[0]} ${ids.length > 1 ? 'work' : 'works'} here too.`;
+}
 
 interface RowProps {
   song: SetSong;
@@ -118,7 +136,7 @@ const Row = memo(function Row({ song, number, total, tag, numbers, part, onOpen,
         type="button"
         className="song-open"
         data-song={song.id}
-        aria-label={`Song ${number} of ${total}: ${songName(song)}${song.artist ? `, by ${song.artist}` : ''}. ${tag.text}. Open`}
+        aria-label={`Song ${number} of ${total}: ${songName(song)}${song.artist ? `, by ${song.artist}` : ''}. ${numbers ? numberWords(song) : ''}${tag.text}. Open`}
         onClick={() => onOpen(song.id)}
       >
         <Cover song={song} />
@@ -183,13 +201,8 @@ export function SongList() {
   useKeepInView(joinHere, at !== null && session.player.isOn(at.from, at.to), listRef);
 
   const openSong = useCallback((id: string) => open({ kind: 'song', id }), [open]);
-  const press = useCallback(
-    (from: string, to: string) => {
-      if (session.player.isOn(from, to)) run.stop();
-      else run.playAt(from, to);
-    },
-    [run, session],
-  );
+  const press = useCallback((from: string, to: string, trying?: boolean) => run.press(from, to, trying), [run]);
+  const choices = useMemo(() => secondChoices(ws), [ws]);
 
   // Dragging by the grip, the same for mouse, pen and finger. Alt+↑/↓ and the song's own page do it without.
   const onGrip = useCallback(
@@ -256,18 +269,24 @@ export function SongList() {
     return note?.heard ? 'heard' : null;
   };
   const isHere = (from: string, to: string) => !over && at?.from === from && at.to === to;
-  const join = (from: string, to: string, number?: number) => (
-    <Join
-      from={from}
-      to={to}
-      names={[songName(ws.songs[from]), songName(ws.songs[to])]}
-      fit={numbersFit(ws, from, to, settings.keepPitch)}
-      state={stateOf(from, to)}
-      words={number ? (verdictWords(ws.pairs[pairKey(from, to)], ownFiles(ws, from, to)) ?? `Trying, number ${number}`) : verdictWords(ws.pairs[pairKey(from, to)], ownFiles(ws, from, to))}
-      here={isHere(from, to)}
-      onPress={press}
-    />
-  );
+  const join = (from: string, to: string, number?: number) => {
+    const others = number ? [] : (choices.get(from) ?? []);
+    return (
+      <Join
+        from={from}
+        to={to}
+        names={[songName(ws.songs[from]), songName(ws.songs[to])]}
+        fit={numbersFit(ws, from, to, settings.keepPitch)}
+        state={stateOf(from, to)}
+        words={number ? (verdictWords(ws.pairs[pairKey(from, to)], ownFiles(ws, from, to)) ?? `Trying, number ${number}`) : verdictWords(ws.pairs[pairKey(from, to)], ownFiles(ws, from, to))}
+        others={others.length ? othersWords(others, ws.songs) : undefined}
+        more={others.length}
+        here={isHere(from, to)}
+        trying={number !== undefined}
+        onPress={press}
+      />
+    );
+  };
 
   const dragFrom = dragging ? set.order.indexOf(dragging.id) : -1;
   const total = set.order.length;

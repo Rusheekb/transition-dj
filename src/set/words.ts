@@ -1,4 +1,5 @@
-import type { RelationId } from '../lib/camelot';
+import { camelotLabel, type RelationId } from '../lib/camelot';
+import { formatBpm } from '../lib/format';
 import { SERVICE_NAME, type ParsedLink } from '../lib/intake';
 import { KEY_SURE, type PairFit } from '../lib/pair';
 import type { FileReport } from './session';
@@ -71,7 +72,7 @@ export interface Tag {
 /** The state of a song in a word or two. */
 export function songTag(song: SetSong, phase: Phase, reading = false): Tag {
   if (reading) return { text: 'Reading file…', tone: 'busy' };
-  if (phase === 'stuck') return { text: problemTag(song), tone: song.problem === 'busy' ? 'busy' : 'bad' };
+  if (phase === 'stuck') return { text: problemTag(song), tone: song.problem === 'busy' || song.problem === 'unnamed' ? 'busy' : 'bad' };
   if (song.check) return { text: 'Right song?', tone: 'ask' };
   if (song.audio?.kind === 'demo') return { text: 'Example', tone: 'quiet' };
   // Its sound is fetched when it is about to be heard, which is nobody's concern.
@@ -79,6 +80,7 @@ export function songTag(song: SetSong, phase: Phase, reading = false): Tag {
     return { text: song.audio?.kind === 'file' ? 'Your file' : 'Clip', tone: 'quiet' };
   }
   if (phase === 'finding') return { text: 'Finding…', tone: 'busy' };
+  if (phase === 'again') return { text: 'Not found yet', tone: 'busy' };
   return { text: song.audio ? 'Loading…' : 'In line', tone: 'busy' };
 }
 
@@ -89,11 +91,11 @@ function problemTag(song: SetSong): string {
     case 'bad-link':
       return 'Link not found';
     case 'not-found':
-      return 'Not found';
+      return song.file ? 'File missing' : 'Not found';
     case 'busy':
       return 'Waiting for Apple';
-    case 'file-gone':
-      return 'File missing';
+    case 'unnamed':
+      return 'No name yet';
     case 'offline':
       return 'Did not load';
     default:
@@ -110,11 +112,11 @@ export function problemWords(song: SetSong): string {
     case 'bad-link':
       return `${service} does not know this link. The song may be private or deleted. Type its name, or use your own file.`;
     case 'not-found':
-      return 'Not found on Apple Music. Change the words, or use your own file.';
+      return song.file ? 'Your file is not in this browser, and the song was not found on Apple Music. Choose the file again, or change the words.' : 'Not found on Apple Music. Change the words, or use your own file.';
     case 'busy':
       return 'Apple has asked this page to slow down. It goes on by itself within a minute.';
-    case 'file-gone':
-      return 'This file is no longer in your library. Choose it again.';
+    case 'unnamed':
+      return `${service} did not answer, so this page does not know the name of this song yet. It asks again by itself. You can also type the name.`;
     case 'offline':
       return song.audio ? 'The clip did not load. Check your connection and try again.' : 'Apple’s song search cannot be reached from here. Your own files still work.';
     default:
@@ -122,8 +124,11 @@ export function problemWords(song: SetSong): string {
   }
 }
 
+/** The same for a song that is still being looked for after a first search in vain. */
+export const NOT_FOUND_YET = 'Not found so far. This page goes on looking, but other words or your own file may be quicker.';
+
 /** What to call a song before it has been found. */
-export const songName = (song: SetSong | undefined): string => song?.title || song?.asked.text || (song?.asked.link ? `${SERVICE_NAME[song.asked.link.service]} link` : 'Unknown song');
+export const songName = (song: Pick<SetSong, 'title' | 'asked'> | undefined): string => song?.title || song?.asked.text || (song?.asked.link ? `${SERVICE_NAME[song.asked.link.service]} link` : 'Unknown song');
 
 /** Why the page is not sure that it has found the right song. */
 export function doubtWords(song: SetSong): string {
@@ -160,14 +165,26 @@ export function askWords(a: string, b: string, { short = false, trying = false }
   return `Does “${b}” work after “${a}”?`;
 }
 
+/** The limit is the same as for the words of a fit, so that a key without a question mark never stands beside "probably". */
+export const keySure = (song: SetSong): boolean => song.numbers !== 'measured' || (song.keyTrust ?? 1) >= KEY_SURE;
+
+/** The speed and key of a song for somebody who hears them read out: "125 BPM, key 10B, uncertain. " */
+export function numberWords(song: SetSong): string {
+  const words = [song.bpm !== undefined && `${formatBpm(song.bpm)} BPM`, song.key && `key ${camelotLabel(song.key)}${keySure(song) ? '' : ', uncertain'}`].filter(Boolean);
+  return words.length ? `${words.join(', ')}. ` : '';
+}
+
 /** Why nothing is heard, when that needs saying. */
 export function silenceWords(state: PlayerState, songs: Record<string, SetSong>): string | null {
   if (state.problem === 'blocked') return 'Your browser is holding the sound back. Press Play once more.';
   if (state.problem === 'interrupted') return 'The sound was interrupted. Press Play to hear it again.';
+  const song = songs[state.about[0]];
   if (state.problem === 'no-sound') {
-    const song = songs[state.about[0]];
+    // It may have found its sound since.
+    if (song && !song.problem) return null;
     return song ? `No sound for “${songName(song)}”. ${problemWords(song)}` : 'There is no sound for this song.';
   }
+  if (state.problem === 'too-short') return `${song ? `“${songName(song)}”` : 'One of the two'} is too short to mix. Use a longer file, or another version.`;
   return state.problem ? 'That did not play. Press Play to try again.' : null;
 }
 
@@ -179,6 +196,10 @@ export function fileNews(done: string[], songs: Record<string, SetSong>, at: { f
   const first = `“${songName(songs[id])}” plays from your file now.`;
   return other && songs[other]?.audio?.kind === 'apple' ? [first, `Add a file for “${songName(songs[other])}” too to hear the full mix.`] : [first];
 }
+
+/** Why own files will not be there on the next visit. */
+export const filesOnlyNow = (full: boolean): string =>
+  `${full ? 'This browser has no room left to keep all of your files. Those it could not keep' : 'This browser does not let this page keep your files. They'} play until you close the page. Add them again next time.`;
 
 const DAY_MS = 86_400_000;
 const midnight = (at: number): number => new Date(at).setHours(0, 0, 0, 0);
@@ -213,10 +234,10 @@ export function backWords(ws: Workspace, now = Date.now()): string[] {
   return lines;
 }
 
-/** What to say when everything has been gone through. */
-export function endWords(works: number, total: number): string {
+/** What to say when everything has been gone through. `unheard`: how many were passed over without a listen. */
+export function endWords(works: number, total: number, unheard = 0): string {
   if (works === total) return total === 1 ? 'That one works.' : `All ${total} transitions work. Your set is ready.`;
-  return `That was the last one. ${workCount(works, total)}.`;
+  return `That was the last one. ${workCount(works, total)}${unheard ? `, and ${unheard} ${unheard === 1 ? 'was' : 'were'} not heard yet` : ''}.`;
 }
 
 // ── The whole set ───────────────────────────────────────────────────────────
@@ -231,14 +252,15 @@ function roughly(seconds: number): string {
 
 /** How far the search is, in one line. */
 export function statusLine(p: Progress): string {
-  if (!p.total) return '';
+  const aside = p.aside ? ` ${p.aside} set aside.` : '';
+  if (!p.total) return p.aside ? (p.aside === 1 ? 'The only song is set aside.' : 'Every song is set aside.') : '';
   if (p.held) return `Apple has asked this page to slow down. It goes on by itself within a minute.${p.ready > 1 ? ` The ${p.ready} songs that are ready can be played.` : ''}`;
   if (p.busy) {
     const left = p.secondsLeft ? `, ${roughly(p.secondsLeft)}` : '';
-    return `${plural(p.total, 'song')}. ${p.busy === p.total ? 'Finding them' : `${p.busy} still being found`}${left}.${p.ready > 1 ? ' You can listen already.' : ''}`;
+    return `${plural(p.total, 'song')}. ${p.busy === p.total ? 'Finding them' : `${p.busy} still being found`}${left}.${p.ready > 1 ? ' You can listen already.' : ''}${aside}`;
   }
-  if (p.stuck) return `${plural(p.total, 'song')}, ${p.ready} ready to play.`;
-  return p.total === 1 ? '1 song. Add one more to hear a transition.' : `${plural(p.total, 'song')}, all ready.`;
+  if (p.stuck) return `${plural(p.total, 'song')}, ${p.ready} ready to play.${aside}`;
+  return (p.total === 1 ? '1 song. Add one more to hear a transition.' : `${plural(p.total, 'song')}, all ready.`) + aside;
 }
 
 /** Two songs overlap for about this long when they are mixed. */
@@ -296,19 +318,28 @@ export function closedListWords(link: ParsedLink): string {
 
 export const NOTHING_READ = 'No song names or links in that text. Put one song on each line, for example: Daft Punk - One More Time';
 
+/** Where a song is that somebody has tried to add once more. */
+function alreadyWords(ws: Workspace, id: string): string {
+  const at = currentSet(ws).order.indexOf(id);
+  return `“${songName(ws.songs[id])}” is in the set already, ${at < 0 ? 'among the songs you set aside' : `as number ${at + 1}`}.`;
+}
+
 /** Everything worth saying after songs were brought in, most important first. */
-export function reportLines(report: Report & Partial<Pick<FileReport, 'replacing' | 'other' | 'opened'>>): string[] {
+export function reportLines(report: Report & Partial<Pick<FileReport, 'replacing' | 'other' | 'opened'>>, ws: Workspace): string[] {
   const lines: string[] = [];
   const { added, repeats, over, closed, failed, playlists } = report;
   const replacing = report.replacing?.length ?? 0;
   const other = report.other ?? [];
   const { opened } = report;
   if (opened) lines.push(opened.sets ? `${plural(opened.sets, 'set')} came in from the copy${opened.songs ? `, with ${plural(opened.songs, 'new song')}` : ''}.` : 'Everything in that copy is here already.');
+  if (opened?.missing) {
+    lines.push(opened.missing === 1 ? 'One song played from a file that is not in this browser. It plays from a clip until you drop the file here.' : `${opened.missing} songs played from files that are not in this browser. They play from clips until you drop the files here.`);
+  }
   for (const service of new Set(closed.map((l) => l.service))) lines.push(closedListWords(closed.find((l) => l.service === service)!));
   if (failed) lines.push(failed === 'busy' ? 'Apple has asked this page to slow down. Try the album again in a minute.' : 'Apple’s song search cannot be reached from here, so the album could not be opened.');
   if (replacing) lines.push(replacing === 1 ? 'Your file takes the place of a song that is in the set.' : `${replacing} of your files take the place of songs that are in the set.`);
   if (over) lines.push(`Only the first 200 songs were added. ${over} were left out.`);
-  if (repeats) lines.push(added.length ? `${plural(repeats, 'repeat')} left out.` : repeats === 1 ? 'That song is in the set already.' : 'Those songs are in the set already.');
+  if (repeats) lines.push(added.length ? `${plural(repeats, 'repeat')} left out.` : new Set(report.there).size === 1 ? alreadyWords(ws, report.there[0]) : 'Those songs are in the set already.');
   const reasons = new Map<string, number>();
   for (const s of report.skipped) reasons.set(s.reason, (reasons.get(s.reason) ?? 0) + 1);
   for (const [reason, n] of reasons) lines.push(`${plural(n, 'line')} skipped: ${reason}.`);

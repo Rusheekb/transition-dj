@@ -80,7 +80,7 @@ export interface Intake {
 
 export const MAX_INTAKE = 200;
 /** Nobody writes a song down in more letters than this. A longer line is prose, or from a file that is no list. */
-const MAX_NAME = 300;
+export const MAX_NAME = 300;
 /** The same for links. */
 const MAX_LINK = 2000;
 
@@ -215,7 +215,7 @@ function stripLead(line: string): string {
   let text = line.trim();
   for (;;) {
     const next = text
-      .replace(/^[-–—•*·▶►>]+\s*/, '')
+      .replace(/^[-–—•*·▶►>\s]+/, '')
       .replace(/^[[(]?\d{1,2}(:\d{2}){1,2}[\])]?\s*[-–—|.]?\s*/, '')
       .replace(/^#?\d{1,3}\s*[.):]\s+/, '')
       .replace(/^\d{1,3}\s+[-–—]\s+/, '')
@@ -330,9 +330,8 @@ function readLine(raw: string, out: Intake): void {
   const urls = line.match(/(?:https?:\/\/|spotify:(?:track|album|playlist):)[^\s<>"']+/gi) ?? [];
   if (urls.length) {
     // Words beside a link are usually its name; keep them as a hint.
-    let words = line;
-    for (const url of urls) words = words.replace(url, ' ');
-    const label = urls.length === 1 && words.length <= MAX_NAME ? readNumbers(stripLead(words.replace(/[|:]\s*$/, ''))).text : '';
+    const words = urls.length === 1 ? line.replace(urls[0], ' ') : '';
+    const label = words.length <= MAX_NAME ? readNumbers(stripLead(words.replace(/[|:]\s*$/, ''))).text : '';
     const name = splitName(label);
     for (const url of urls) {
       const link = url.length <= MAX_LINK ? parseLink(url.replace(/[),.;]+$/, '')) : null;
@@ -354,12 +353,13 @@ function readLine(raw: string, out: Intake): void {
     return;
   }
   const { text, bpm, key, seconds } = readNumbers(stripLead(row));
-  // An unreleased track in a tracklist has no name to look up.
-  if (/^\W*(id|unknown|\?+)\s*([-–—]\s*(id|unknown|\?+))?\W*$/i.test(text)) {
+  // An unreleased track in a tracklist has no name to look up: "ID - ID", "Unknown", "???".
+  const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  if (words.length ? words.length <= 2 && words.every((w) => w === 'id' || w === 'unknown') : text.includes('?')) {
     out.skipped.push({ raw: line, reason: 'An unidentified track' });
     return;
   }
-  if (text.replace(/[^\p{L}\p{N}]/gu, '').length < 2) return;
+  if (words.join('').length < 2) return;
   out.songs.push({ ...splitName(text), text: text.replace(/\t/g, ' '), bpm, key, seconds, raw: line });
 }
 
@@ -448,7 +448,7 @@ function readRows(rows: string[][], columns: Map<Column, number>, out: Intake): 
   const at = (row: string[], c: Column) => {
     const i = columns.get(c);
     // An apostrophe in front only tells a spreadsheet that what follows is not a formula.
-    return i === undefined ? '' : (row[i] ?? '').trim().replace(/^'(?=[=+\-@])/, '');
+    return i === undefined ? '' : (row[i] ?? '').slice(0, MAX_LINK).trim().replace(/^'(?=[=+\-@])/, '');
   };
   for (const row of rows) {
     const mix = at(row, 'mix');
@@ -512,6 +512,24 @@ const decodeEntities = (s: string) =>
     return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : whole;
   });
 
+/**
+ * Every element of a kind that says something about itself, with what it holds.
+ * Each part of the text is looked at once, so a file that is broken, or was
+ * made to be, cannot keep the page busy.
+ */
+function* elements(text: string, name: string, saying = /./): Generator<{ attributes: string; inside: string }> {
+  const opening = new RegExp(`<${name}\\s([^<>]*)>`, 'gi');
+  const closing = new RegExp(`</${name}>`, 'gi');
+  for (let tag = opening.exec(text); tag; tag = opening.exec(text)) {
+    if (!saying.test(tag[1])) continue;
+    closing.lastIndex = opening.lastIndex;
+    const end = closing.exec(text);
+    if (!end) return;
+    yield { attributes: tag[1], inside: text.slice(opening.lastIndex, end.index) };
+    opening.lastIndex = closing.lastIndex;
+  }
+}
+
 const attribute = (attributes: string, name: string): string => {
   const found = new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(attributes);
   return found ? decodeEntities(found[1]).trim() : '';
@@ -527,54 +545,54 @@ const tempoOf = (text: string): number | undefined => {
  */
 function readRekordbox(text: string, out: Intake): void {
   const byKey = new Map<string, IntakeSong>();
-  for (const m of text.matchAll(/<TRACK\s+([^>]*?)\/?>/g)) {
-    const title = attribute(m[1], 'Name');
+  for (const [, says] of text.matchAll(/<TRACK\s([^<>]*)>/g)) {
+    const title = attribute(says, 'Name');
     if (!title) continue; // playlist entries repeat a track by its key only
-    const artist = attribute(m[1], 'Artist');
+    const artist = attribute(says, 'Artist');
     const song: IntakeSong = {
       title,
       artist,
       text: `${artist} ${title}`.trim(),
-      bpm: tempoOf(attribute(m[1], 'AverageBpm')),
-      key: readKey(attribute(m[1], 'Tonality')),
-      seconds: readLength(attribute(m[1], 'TotalTime')),
+      bpm: tempoOf(attribute(says, 'AverageBpm')),
+      key: readKey(attribute(says, 'Tonality')),
+      seconds: readLength(attribute(says, 'TotalTime')),
       raw: [artist, title].filter(Boolean).join(' - '),
     };
     out.songs.push(song);
-    for (const key of [attribute(m[1], 'TrackID'), attribute(m[1], 'Location')]) if (key) byKey.set(key, song);
+    for (const key of [attribute(says, 'TrackID'), attribute(says, 'Location')]) if (key) byKey.set(key, song);
   }
-  const lists = /<PLAYLISTS>([\s\S]*)<\/PLAYLISTS>/.exec(text)?.[1];
-  if (!lists) return;
+  const [from, to] = [text.indexOf('<PLAYLISTS>'), text.lastIndexOf('</PLAYLISTS>')];
+  if (from < 0 || to < from) return;
   const open: { name: string; songs: IntakeSong[] }[] = [];
   const found: { name: string; songs: IntakeSong[] }[] = [];
-  for (const m of lists.matchAll(/<NODE\s*([^>]*?)(\/?)>|<\/NODE>|<TRACK\s+Key="([^"]*)"\s*\/?>/g)) {
-    if (m[3] !== undefined) {
-      const song = byKey.get(decodeEntities(m[3]).trim());
+  for (const [tag, says, key] of text.slice(from, to).matchAll(/<NODE\b([^<>]*)>|<\/NODE>|<TRACK\s+Key="([^"]*)"\s*\/?>/g)) {
+    if (key !== undefined) {
+      const song = byKey.get(decodeEntities(key).trim());
       if (song) open.at(-1)?.songs.push(song);
-    } else if (m[0].startsWith('</')) {
+    } else if (tag === '</NODE>') {
       const done = open.pop();
       if (done?.songs.length) found.push({ name: [...open.map((n) => n.name), done.name].filter((n) => n && n !== 'ROOT').join(' / ') || 'Playlist', songs: done.songs });
-    } else if (!m[2]) open.push({ name: attribute(m[1], 'Name'), songs: [] });
+    } else if (!says.endsWith('/')) open.push({ name: attribute(says, 'Name'), songs: [] });
   }
   if (found.length) out.playlists = found;
 }
 
 /** A Traktor collection. Its keys are numbers: 0–11 are the major keys from C up, 12–23 the minor ones. */
 function readTraktor(text: string, out: Intake): void {
-  for (const m of text.matchAll(/<ENTRY\s+([^>]*?)>([\s\S]*?)<\/ENTRY>/g)) {
-    const title = attribute(m[1], 'TITLE');
+  for (const { attributes, inside } of elements(text, 'ENTRY')) {
+    const title = attribute(attributes, 'TITLE');
     if (!title) continue;
-    const artist = attribute(m[1], 'ARTIST');
-    const inside = (tag: string, name: string) => attribute(new RegExp(`<${tag}\\s+([^>]*)`).exec(m[2])?.[1] ?? '', name);
-    const key = inside('MUSICAL_KEY', 'VALUE');
-    const tempo = Number(inside('TEMPO', 'BPM'));
+    const artist = attribute(attributes, 'ARTIST');
+    const within = (tag: string, name: string) => attribute(new RegExp(`<${tag}\\s([^<>]*)`).exec(inside)?.[1] ?? '', name);
+    const key = within('MUSICAL_KEY', 'VALUE');
+    const tempo = Number(within('TEMPO', 'BPM'));
     out.songs.push({
       title,
       artist,
       text: `${artist} ${title}`.trim(),
       bpm: tempoOf(String(Math.round(tempo * 100) / 100)),
       key: /^\d{1,2}$/.test(key) && Number(key) < 24 ? { pc: Number(key) % 12, mode: Number(key) < 12 ? 'major' : 'minor' } : undefined,
-      seconds: readLength(inside('INFO', 'PLAYTIME')),
+      seconds: readLength(within('INFO', 'PLAYTIME')),
       raw: [artist, title].filter(Boolean).join(' - '),
     });
   }
@@ -583,7 +601,8 @@ function readTraktor(text: string, out: Intake): void {
 function readM3u(text: string, out: Intake): void {
   let named = false;
   for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
+    // One letter more than a link can have still shows that it is too long.
+    const line = raw.trim().slice(0, MAX_LINK + 1);
     if (!line) continue;
     const info = /^#EXTINF:\s*(-?[\d.]+)[^,]*,(.*)$/.exec(line);
     if (info) {
@@ -658,7 +677,7 @@ export function readIntake(text: string): Intake {
   return out;
 }
 
-const plainText = (html: string): string => decodeEntities(html.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+const plainText = (html: string): string => decodeEntities(html.replace(/<[^<>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
 /** A page about whoever made the song, on any of the services. */
 const ARTIST_PAGE = /\/artists?\/|youtube\.com\/(?:@|channel\/|c\/|user\/)|soundcloud\.com\/[^/]+\/?(?:[?#]|$)/i;
 
@@ -673,9 +692,10 @@ const ARTIST_PAGE = /\/artists?\/|youtube\.com\/(?:@|channel\/|c\/|user\/)|sound
 export function readCopiedPage(html: string): Intake | null {
   const songs: IntakeSong[] = [];
   let current: IntakeSong | null = null;
-  for (const m of html.matchAll(/<a\s[^>]*?href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
-    const href = decodeEntities(m[1]);
-    const label = plainText(m[2]);
+  const address = /(?:^|\s)href\s*=\s*["']([^"']+)["']/i;
+  for (const { attributes, inside } of elements(html, 'a', address)) {
+    const href = decodeEntities(address.exec(attributes)![1]);
+    const label = plainText(inside);
     if (!label) continue; // the cover picture links to the same place
     const link = parseLink(href);
     if (link?.kind === 'song') {

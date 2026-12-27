@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AppleSource, SourceError, fetchPreview, likelyCountry, readSong } from '../src/lib/sources/apple';
+import { AppleSource, KNOWN_SONGS, SourceError, fetchPreview, likelyCountry, readSong } from '../src/lib/sources/apple';
 import { Pace } from '../src/lib/sources/pace';
 
 const raw = (id: number, more: Record<string, unknown> = {}) => ({
@@ -92,15 +92,36 @@ describe('reading Apple’s answers', () => {
       return answer([{ wrapperType: 'artist', artistId: 480113, artistName: 'FISHER' }, raw(1), raw(2, { trackExplicitness: 'explicit' })]);
     });
     // The first row is the artist, not a song.
-    expect((await apple.songsBy('480113', 'gb')).map((s) => [s.id, s.explicit, s.country])).toEqual([
+    expect((await apple.songsBy(['480113'], 'gb')).get('480113')!.map((s) => [s.id, s.explicit, s.country])).toEqual([
       ['1', false, 'gb'],
       ['2', true, 'gb'],
     ]);
     const sent = new URL(calls[0]);
     expect(sent.pathname).toBe('/lookup');
     expect(Object.fromEntries(sent.searchParams)).toEqual({ id: '480113', entity: 'song', limit: '200', country: 'GB' });
-    expect(await apple.songsBy('not-an-id', 'gb')).toEqual([]);
+    expect(await apple.songsBy(['not-an-id'], 'gb')).toEqual(new Map());
     expect(calls).toHaveLength(1);
+  });
+
+  it('tells the songs of several artists apart by their place in the answer, not by the number on them', async () => {
+    const calls: URL[] = [];
+    const apple = source(async (url) => {
+      calls.push(new URL(String(url)));
+      return answer([
+        { wrapperType: 'artist', artistId: 5, artistName: 'Fred again..' },
+        raw(1, { artistId: 5 }),
+        // Made with somebody who is named first, and so filed under them.
+        raw(2, { artistId: 77 }),
+        { wrapperType: 'artist', artistId: 6, artistName: 'Bicep' },
+        raw(3, { artistId: 6 }),
+      ]);
+    });
+    const lists = await apple.songsBy(['5', '6', '5', '9'], 'us', { each: 50 });
+    expect([...lists].map(([artist, songs]) => [artist, songs.map((s) => s.id)])).toEqual([
+      ['5', ['1', '2']],
+      ['6', ['3']],
+    ]);
+    expect([calls[0].searchParams.get('id'), calls[0].searchParams.get('limit')]).toEqual(['5,6,9', '50']);
   });
 
   it('finds artists by name', async () => {
@@ -123,6 +144,15 @@ describe('reading Apple’s answers', () => {
     expect(likelyCountry(['en'])).toBe('us');
     expect(likelyCountry([])).toBe('us');
   });
+
+  it('takes the shop next door for countries that have none', () => {
+    expect(likelyCountry(['en-IM', 'en-US'])).toBe('gb');
+    expect(likelyCountry(['fr-MC'])).toBe('fr');
+    expect(likelyCountry(['de-LI'])).toBe('ch');
+    expect(likelyCountry(['fa-IR'])).toBe('us');
+    expect(likelyCountry(['bn-BD'])).toBe('us');
+    expect(likelyCountry(['zh-Hant-TW'])).toBe('tw');
+  });
 });
 
 describe('when Apple does not answer', () => {
@@ -132,21 +162,48 @@ describe('when Apple does not answer', () => {
   it('waits when told to slow down, then carries on', async () => {
     let n = 0;
     const waits: number[] = [];
-    const apple = source(async () => (++n <= 2 ? answer([], 403) : answer([raw(1)])));
+    const apple = source(async () => (++n <= 3 ? answer([], 403) : answer([raw(1)])));
     apple.onWait = (ms) => waits.push(ms);
     const result = apple.search('x', 'us');
-    await vi.advanceTimersByTimeAsync(60000);
+    await vi.advanceTimersByTimeAsync(7000);
+    // Two short pauses are nothing to bother anybody with.
+    expect([apple.heldFor > 0, apple.held]).toEqual([true, false]);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(apple.held).toBe(true);
+    await vi.advanceTimersByTimeAsync(10_000);
     expect((await result).length).toBe(1);
-    expect(waits).toEqual([8000, 20000]);
+    expect(waits).toEqual([3000, 5000, 8000]);
+    expect(apple.held).toBe(false);
   });
 
-  it('gives up in the end and says why', async () => {
-    const apple = source(async () => answer([], 403));
+  it('gives up after half a minute and says why', async () => {
+    let n = 0;
+    const apple = source(async () => (n++, answer([], 403)));
     const result = apple.search('x', 'us').catch((e: unknown) => e);
-    await vi.advanceTimersByTimeAsync(200000);
+    await vi.advanceTimersByTimeAsync(29_000);
     const err = await result;
     expect(err).toBeInstanceOf(SourceError);
     expect((err as SourceError).reason).toBe('busy');
+    expect(n).toBe(5);
+  });
+
+  it('goes on looking things up by number while searches are turned away', async () => {
+    const asked: string[] = [];
+    const apple = new AppleSource({
+      sleep: async () => undefined,
+      fetch: async (url) => {
+        const { pathname } = new URL(String(url));
+        asked.push(pathname);
+        return pathname === '/search' ? answer([], 403) : answer([raw(1)]);
+      },
+    });
+    void apple.search('x', 'us').catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(apple.heldFor).toBeGreaterThan(0);
+    const found = apple.byIds(['1'], 'us');
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await found).size).toBe(1);
+    expect(asked).toEqual(['/search', '/lookup']);
   });
 
   it('tells an empty answer about one song from no answers at all', async () => {
@@ -156,7 +213,7 @@ describe('when Apple does not answer', () => {
       calls.push(new URL(String(url)).search);
       return answer(silent || String(url).includes('nowhere') ? [] : [raw(1)]);
     });
-    const known = '?id=1613600188&entity=song&country=US';
+    const known = `?id=${KNOWN_SONGS.join('%2C')}&entity=song&country=US`;
 
     // Nothing has been heard from Apple yet, so a song that is certainly there is asked for.
     expect(await apple.search('nowhere', 'us')).toEqual([]);
@@ -239,6 +296,8 @@ describe('when Apple does not answer', () => {
       },
     );
     await expect(apple.search('a', 'us')).rejects.toMatchObject({ name: 'SourceError', reason: 'offline' });
-    await expect(fetchPreview('https://audio-ssl.itunes.apple.com/x.m4a', undefined, async () => new Response('', { status: 404 }))).rejects.toMatchObject({ reason: 'offline' });
+    await expect(fetchPreview('https://audio-ssl.itunes.apple.com/x.m4a', undefined, async () => new Response('', { status: 503 }))).rejects.toMatchObject({ reason: 'offline' });
+    // This clip is gone for good, and no waiting brings it back.
+    await expect(fetchPreview('https://audio-ssl.itunes.apple.com/x.m4a', undefined, async () => new Response('', { status: 404 }))).rejects.toMatchObject({ name: 'NoSound' });
   });
 });

@@ -2,7 +2,8 @@ import { camelotLabel } from '../lib/camelot';
 import { formatBpm, formatTime } from '../lib/format';
 import { MAX_INTAKE, parseLink, readIntake } from '../lib/intake';
 import { standsInFor } from '../lib/match';
-import { addSongs, currentSet, emptySet, fromIntake, notePair, ownFiles, pairKey, type NewSong, type SetSong, type SongAudio, type Workspace } from './model';
+import { SHOPS } from '../lib/sources/apple';
+import { addSongs, currentSet, emptySet, fromIntake, notePair, ownFiles, pairKey, secondChoices, type NewSong, type SetSong, type SongAudio, type Workspace } from './model';
 import { verdictWords } from './words';
 
 /**
@@ -62,11 +63,12 @@ export function stillToGet(ws: Workspace): string {
 
 /**
  * "01. FISHER - Losing It (125 BPM, 8A)", one song a line. Between two songs
- * stands what was said about them, and at the end which songs are still to get.
+ * stands what was said about them and what else works there, and at the end which songs are still to get.
  * Without `numbers` it is the names alone, which can be pasted back in.
  */
 export function setListText(ws: Workspace, { numbers = true, times }: { numbers?: boolean; times?: MixTimes } = {}): string {
   const { order } = currentSet(ws);
+  const others = secondChoices(ws);
   const width = Math.max(2, String(order.length).length);
   const lines = order.flatMap((id, i) => {
     const song = ws.songs[id];
@@ -74,7 +76,8 @@ export function setListText(ws: Workspace, { numbers = true, times }: { numbers?
     if (!numbers) return [line];
     const facts = [song.bpm !== undefined && `${formatBpm(song.bpm)} BPM`, song.key && camelotLabel(song.key)].filter(Boolean).join(', ');
     const next = i + 1 < order.length ? between(ws, id, order[i + 1], times) : '';
-    return [facts ? `${line} (${facts})` : line, ...(next ? [`${' '.repeat(width + 2)}↓ ${next}`] : [])];
+    const more = [next, ...(others.get(id) ?? []).map((other) => `also works: ${named(ws.songs[other])}`)].filter(Boolean);
+    return [facts ? `${line} (${facts})` : line, ...more.map((words) => `${' '.repeat(width + 2)}↓ ${words}`)];
   });
   return [lines.join('\n'), numbers && stillToGet(ws)].filter(Boolean).join('\n\n');
 }
@@ -97,6 +100,7 @@ function cell(value: string | number | undefined): string {
 /** The set as a CSV file, which can be dropped back in. */
 export function setCsv(ws: Workspace): string {
   const { order } = currentSet(ws);
+  const others = secondChoices(ws);
   const rows = order.map((id, i) => {
     const s = ws.songs[id];
     const note = i + 1 < order.length ? ws.pairs[pairKey(id, order[i + 1])] : undefined;
@@ -110,6 +114,7 @@ export function setCsv(ws: Workspace): string {
       s.seconds === undefined ? '' : formatTime(s.seconds),
       s.audio ? SOURCE[s.audio.kind] : '',
       note?.verdict ? ANSWER[note.verdict] : '',
+      others.get(id)?.map((other) => named(ws.songs[other])).join('; '),
       note?.note,
       applePage(s),
       // By this one the song is found again when the file is dropped back in.
@@ -117,7 +122,7 @@ export function setCsv(ws: Workspace): string {
       s.asked.isrc,
     ].map(cell);
   });
-  const head = ['Position', 'Title', 'Artist', 'BPM', 'Key', 'Energy', 'Length', 'Own file or clip', 'Works with the next song', 'Note', 'Apple page', 'URL', 'ISRC'];
+  const head = ['Position', 'Title', 'Artist', 'BPM', 'Key', 'Energy', 'Length', 'Own file or clip', 'Works with the next song', 'Also works with', 'Note', 'Apple page', 'URL', 'ISRC'];
   // The mark at the front tells Excel that the file is Unicode.
   return `\uFEFF${[head, ...rows].map((r) => r.join(',')).join('\r\n')}\r\n`;
 }
@@ -154,15 +159,6 @@ const LONGEST_SET_NAME = 80;
 const LONGEST_ADDRESS = 1000;
 /** Every country is a request of its own, so a link may not ask for all there are. */
 const COUNTRIES = 8;
-
-/** Countries where Apple has a store. In any other it refuses to answer, and the page would go on asking. */
-const STORES = new Set(
-  (
-    'ae af ag ai al am ao ar at au az ba bb be bf bg bh bj bm bn bo br bs bt bw by bz ca cd cg ch ci cl cm cn co cr cv cy cz de dk dm do dz ec ee eg es fi fj fm fr ga gb gd ge gh gm gr gt gw gy ' +
-    'hk hn hr hu id ie il in iq is it jm jo jp ke kg kh kn kr kw ky kz la lb lc lk lr lt lu lv ly ma md me mg mk ml mm mn mo mr ms mt mu mv mw mx my mz na ne ng ni nl no np nr nz om pa pe pg ph ' +
-    'pk pl pt pw py qa ro rs ru rw sa sb sc se sg si sk sl sn sr st sv sz tc td tg th tj tm tn to tr tt tw tz ua ug us uy uz vc ve vg vn vu xk ye za zm zw'
-  ).split(' '),
-);
 
 /** Everything that means something in a link, or that programs take for the end of one, is written as %... */
 const escape = (text: string): string =>
@@ -272,10 +268,11 @@ export function readShareHash(hash: string): SharedSet | null {
   const [store, name = '', running = '', aside = ''] = (plain ?? '').split('.');
   if (!/^[a-z]{2}$/.test(store)) return null;
 
-  const main = STORES.has(store) ? store : 'us';
+  // It refuses requests for countries without a store, and the page would go on asking.
+  const main = SHOPS.has(store) ? store : 'us';
   const others = new Set<string>();
   const countryOf = (code: string): string => {
-    if (!STORES.has(code) || (!others.has(code) && others.size >= COUNTRIES)) return main;
+    if (!SHOPS.has(code) || (!others.has(code) && others.size >= COUNTRIES)) return main;
     others.add(code);
     return code;
   };

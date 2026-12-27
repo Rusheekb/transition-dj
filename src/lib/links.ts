@@ -1,5 +1,6 @@
 import type { MusicalKey } from './camelot';
-import { parseLink } from './intake';
+import { MAX_NAME, parseLink } from './intake';
+import { plainLetters } from './plain';
 
 /**
  * Song links.
@@ -85,10 +86,10 @@ export function readLinkInfo(provider: LinkProvider, rawTitle: string, author: s
   return { title, artist: tidyChannel(channel) };
 }
 
-/** Why a link could not be read: the service did not answer, or it answered that it has no such song. */
+/** Why a link could not be read: the service did not answer, it is asked too often, or it answered that it has no such song. */
 export class LinkError extends Error {
   constructor(
-    readonly reason: 'unreachable' | 'rejected',
+    readonly reason: 'unreachable' | 'busy' | 'rejected',
     message: string,
   ) {
     super(message);
@@ -98,8 +99,9 @@ export class LinkError extends Error {
 
 /**
  * Ask the service what a link points to. Rejects with a LinkError: 'rejected'
- * when the service says the link is private, removed or wrong, 'unreachable'
- * when it could not be asked at all (offline, blocked, timed out).
+ * when the service says the link is private, removed or wrong, 'busy' when it
+ * wants to be asked less, 'unreachable' when it could not be asked at all
+ * (offline, blocked, timed out).
  */
 export async function resolveSongLink(link: SongLink, fetchImpl: typeof fetch = fetch, timeoutMs = 8000): Promise<LinkInfo> {
   const controller = new AbortController();
@@ -112,17 +114,18 @@ export async function resolveSongLink(link: SongLink, fetchImpl: typeof fetch = 
     } catch {
       throw new LinkError('unreachable', `${service} could not be reached`);
     }
-    if (response.status >= 500 || response.status === 429) throw new LinkError('unreachable', `${service} answered ${response.status}`);
+    if (response.status === 429) throw new LinkError('busy', `${service} is asked too often`);
+    if (response.status >= 500) throw new LinkError('unreachable', `${service} answered ${response.status}`);
     if (!response.ok) throw new LinkError('rejected', `${service} answered ${response.status}`);
-    let data: { title?: unknown; author_name?: unknown };
+    let data: { title?: unknown; author_name?: unknown } | null;
     try {
       data = (await response.json()) as typeof data;
     } catch {
       throw new LinkError('rejected', `${service} sent a reply that could not be read`);
     }
-    if (typeof data.title !== 'string' || !data.title.trim()) throw new LinkError('rejected', `${service} sent no title`);
-    const author = typeof data.author_name === 'string' ? data.author_name : '';
-    return { ...readLinkInfo(link.provider, data.title, author), raw: data.title.trim(), by: tidyChannel(author) };
+    const [title, author] = [data?.title, data?.author_name].map((name) => (typeof name === 'string' ? name.trim().slice(0, MAX_NAME) : ''));
+    if (!title) throw new LinkError('rejected', `${service} sent no title`);
+    return { ...readLinkInfo(link.provider, title, author), raw: title, by: tidyChannel(author) };
   } finally {
     clearTimeout(timer);
   }
@@ -161,10 +164,7 @@ interface RawIndex {
 
 /** Lower-case and unaccented, punctuation turned into spaces. Keeps every word, in any alphabet. */
 export function plainWords(text: string): string {
-  return text
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
+  return plainLetters(text)
     .replace(/&/g, ' and ')
     .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
     .trim();
@@ -172,10 +172,7 @@ export function plainWords(text: string): string {
 
 /** Lower-case, unaccented, without "feat." credits, version tags or punctuation. */
 export function normalise(text: string): string {
-  return text
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
+  return plainLetters(text)
     .replace(/[([{][^)\]}]*[)\]}]/g, ' ')
     .replace(/\b(feat|ft|featuring)\b\.?.*$/, ' ')
     .replace(/\s-\s.*$/, ' ')
@@ -285,6 +282,17 @@ export function matchSongs(index: SongIndex, title: string, artist: string, limi
   }
   out.sort((x, y) => y.confidence - x.confidence || y.song.popularity - x.song.popularity || x.row - y.row);
   return out.slice(0, limit).map(({ song, confidence }) => ({ song, confidence }));
+}
+
+/** This much more popular, a song is the one that is meant by a title nearly every time. */
+const FAR_BETTER_KNOWN = 25;
+
+/** Who a title most likely belongs to when nobody has said, and whether nobody else has a song of that name that is about as well known. */
+export function likelyArtist(index: SongIndex, title: string): { artist: string; alone: boolean } | null {
+  const [first, ...rest] = matchSongs(index, title, '', 20).filter((m) => m.confidence >= 0.75);
+  if (!first) return null;
+  const rival = rest.find((m) => artistScore(normalise(m.song.artist), normalise(first.song.artist)) < 0.5);
+  return { artist: first.song.artist, alone: !rival || rival.song.popularity < first.song.popularity - FAR_BETTER_KNOWN };
 }
 
 /** Free-text search of the index by words in the title or artist, most popular first. */

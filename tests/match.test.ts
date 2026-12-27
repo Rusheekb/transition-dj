@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SURE, rankMatches, searchText, standsInFor, type Candidate, type Wanted } from '../src/lib/match';
+import { SURE, nameKey, namesIn, rankMatches, sameName, searchText, standsInFor, type Candidate, type Wanted } from '../src/lib/match';
 
 const want = (artist: string, title: string, more: Partial<Wanted> = {}): Wanted => ({ artist, title, text: `${artist} ${title}`.trim(), ...more });
 const have = (artist: string, title: string, more: Partial<Candidate> = {}): Candidate => ({ artist, title, playable: true, ...more });
@@ -147,6 +147,59 @@ describe('choosing the song that was meant', () => {
   it('uses the length to tell edits apart', () => {
     const results = [have('Bicep', 'Glue', { seconds: 180 }), have('Bicep', 'Glue', { seconds: 269 })];
     expect(rankMatches(want('Bicep', 'Glue', { seconds: 268 }), results)[0].candidate.seconds).toBe(269);
+  });
+});
+
+describe('songs that are easily taken for another', () => {
+  /** What is asked for, what a shop has, and which of it is right: its number, or none. */
+  const cases: [why: string, artist: string, title: string, shop: string[], right: number | null][] = [
+    ['another act that shares a word of its name', 'The Weeknd', 'The Hills', ['The Kiffness – The Hills', 'Our Last Night – The Hills'], null],
+    ['another act with the same first name', 'Adam Port', 'Move', ['Adam Lambert – Move', 'Little Mix – Move'], null],
+    ['another DJ', 'DJ Koze', 'Pick Up', ['DJ Pierre – Pick Up', 'Average White Band – Pick Up the Pieces'], null],
+    ['part of the name', 'Rufus', 'Innerbloom', ['RÜFÜS DU SOL – Innerbloom'], 0],
+    ['the name without its article', 'Prodigy', 'Breathe', ['The Corrs – Breathe', 'The Prodigy – Breathe'], 1],
+    ['a new recording of an old hit', 'Corona', 'The Rhythm Of The Night', ['Corona – The Rhythm of the Night (Rerecorded)', 'Corona – The Rhythm of the Night'], 1],
+    ['the same in other words', 'Vengaboys', 'Boom Boom Boom Boom', ['Vengaboys – Boom, Boom, Boom, Boom!! (New Recording)'], null],
+    ['a concert named after its year', 'Daft Punk', 'Harder Better Faster Stronger', ['Daft Punk – Harder, Better, Faster, Stronger (Alive 2007)', 'Daft Punk – Harder, Better, Faster, Stronger'], 1],
+    ['played without its drums', 'Moloko', 'Sing It Back', ['Moloko – Sing It Back (Unplugged)'], null],
+    ['made faster', 'ATB', '9 PM (Till I Come)', ['ATB – 9 PM (Till I Come) [Fast]', 'ATB – 9 PM (Till I Come)'], 1],
+    ['its second part', 'Kerri Chandler', 'Bar A Thym', ['Kerri Chandler – Bar a Thym (Part 2)'], null],
+    ['a similar title by the same artist', 'Calvin Harris', 'Feel So Close', ['Calvin Harris – Feel So Good', 'Calvin Harris – Feels'], null],
+    ['one word less', 'deadmau5', 'I Remember', ['deadmau5 – Remember'], null],
+    ['brackets left out', 'Peggy Gou', 'It Goes Like Nanana', ['Peggy Gou – (It Goes Like) Nanana', 'Peggy Gou – (It Goes Like) Nanana [Edit]'], 0],
+    ['a length in one word', 'Purple Disco Machine', 'Hypnotized (Extended)', ['Purple Disco Machine – Hypnotized', 'Purple Disco Machine – Hypnotized (Extended Mix)'], 1],
+    ['a length without brackets', 'FISHER', 'Losing It Extended Mix', ['FISHER – Losing It', 'FISHER – Losing It (Extended)'], 1],
+    ['the remixer named as the artist', 'Four Tet', 'Opus (Four Tet Remix)', ['Eric Prydz – Opus', 'Eric Prydz – Opus (Four Tet Remix)'], 1],
+    ['no separator at all', '', 'fisher losing it extended mix', ['FISHER – Losing It', 'FISHER – Losing It (Extended)'], 1],
+  ];
+  it.each(cases)('%s: %s – %s', (_why, artist, title, shop, right) => {
+    const results = shop.map((s) => have(s.split(' – ')[0], s.split(' – ')[1]));
+    const found = best(artist ? want(artist, title) : { artist: '', title, text: title }, results);
+    if (right === null) expect(found?.sure ?? false).toBe(false);
+    else expect(found).toEqual({ name: shop[right], sure: true });
+  });
+
+  it('knows an exact name from one that is only close', () => {
+    expect(sameName(want('Zedd', 'Stay'), have('Zedd', 'Stay'))).toBe(true);
+    expect(sameName(want('Zedd', 'Stay (Extended Mix)'), have('Zedd', 'STAY [feat. Alessia Cara]'))).toBe(true);
+    expect(sameName(want('Zedd', 'Stay'), have('Zedd', 'Stay High'))).toBe(false);
+    expect(sameName(want('Losing It', 'FISHER'), have('FISHER', 'Losing It'))).toBe(true);
+    expect(sameName({ artist: '', title: 'daft punk one more time', text: 'daft punk one more time' }, have('Daft Punk', 'One More Time'))).toBe(true);
+  });
+});
+
+describe('whose songs to look through', () => {
+  it('writes a name one way, however it is spelled', () => {
+    for (const name of ['RÜFÜS DU SOL', 'Rufus du Sol', 'rüfüs  du sol']) expect(nameKey(name)).toBe('rufus du sol');
+    expect(nameKey('Above & Beyond')).toBe(nameKey('Above and Beyond'));
+  });
+
+  it('tries a credit as one act first, and then everybody in it', () => {
+    expect(namesIn('Chase & Status')).toEqual(['chase and status', 'chase', 'status']);
+    expect(namesIn('CamelPhat feat. Elderbrook')).toContain('elderbrook');
+    expect(namesIn('FISHER (OZ)')).toEqual(['fisher']);
+    expect(namesIn('Bicep')).toEqual(['bicep']);
+    expect(namesIn('')).toEqual([]);
   });
 });
 

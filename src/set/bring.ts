@@ -16,6 +16,8 @@ export interface Report {
   added: string[];
   /** Left out because the set has them already. */
   repeats: number;
+  /** Those of the set that were asked for once more. */
+  there: string[];
   /** Left out because only so many are taken at once. */
   over: number;
   /** Lines that are not songs, with the reason. */
@@ -38,7 +40,7 @@ export interface BringDeps {
   apple: Pick<AppleSource, 'album'>;
 }
 
-const nothing = (): Report => ({ added: [], repeats: 0, over: 0, skipped: [], closed: [], playlists: [], ordered: false, opening: null, failed: null });
+const nothing = (): Report => ({ added: [], repeats: 0, there: [], over: 0, skipped: [], closed: [], playlists: [], ordered: false, opening: null, failed: null });
 
 /** Text from the clipboard, with its HTML when the browser hands that over too. */
 export function readPaste(text: string, html = ''): Intake {
@@ -73,17 +75,18 @@ const songCount = (n: number): string => `${n} song${n === 1 ? '' : 's'}`;
  * set decide who orders it: a list with an order of its own keeps that, and a
  * loose pile is put in order by the page.
  */
-export function putIn(deps: BringDeps, songs: NewSong[], where: 'order' | 'crate' = 'order', { at, ordered = false }: { at?: number; ordered?: boolean } = {}): Pick<Report, 'added' | 'repeats'> {
+export function putIn(deps: BringDeps, songs: NewSong[], where: 'order' | 'crate' = 'order', { at, ordered = false }: { at?: number; ordered?: boolean } = {}): Pick<Report, 'added' | 'repeats' | 'there'> {
   let added: string[] = [];
   let repeats = 0;
+  let there: string[] = [];
   deps.store.act(`Added ${songCount(songs.length)}`, (ws) => {
     const before = withoutExamples(ws);
     const done = addSongs(isEmpty(before) ? setAuto(before, !ordered) : before, songs, where, at);
-    ({ added, repeats } = done);
+    ({ added, repeats, there } = done);
     return done.added.length ? done.ws : ws;
   });
   if (added.length) deps.finder.start();
-  return { added, repeats };
+  return { added, repeats, there };
 }
 
 export const fromFoundSong = (s: FoundSong): NewSong => ({
@@ -104,8 +107,9 @@ async function openAlbums(deps: BringDeps, albums: ParsedLink[], where: 'order' 
     try {
       const { songs } = await deps.apple.album(album.id, album.country ?? 'us');
       deps.finder.know(songs);
-      const { added, repeats } = putIn(deps, songs.map(fromFoundSong), where, { ordered: true });
+      const { added, repeats, there } = putIn(deps, songs.map(fromFoundSong), where, { ordered: true });
       report.added.push(...added);
+      report.there.push(...there);
       report.repeats += repeats;
       if (!songs.length) report.skipped.push({ raw: album.url, reason: 'Apple Music does not have this album in your country' });
     } catch (error) {
@@ -180,6 +184,7 @@ export function combine(reports: Report[]): Report {
   const out = nothing();
   for (const r of reports) {
     out.added.push(...r.added);
+    out.there.push(...r.there);
     out.repeats += r.repeats;
     out.over += r.over;
     out.skipped.push(...r.skipped);

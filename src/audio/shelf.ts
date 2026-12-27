@@ -1,12 +1,14 @@
+import { smallDevice } from '../lib/device';
 import type { MusicalKey } from '../lib/camelot';
 import { analyzeFeatures } from '../lib/dsp/analyze';
+import { countedAt, moveBars } from '../lib/dsp/bars';
 import type { TrackPayload } from '../lib/library';
 import { phraseOffset, type PairSide } from '../lib/pair';
-import { fetchPreview } from '../lib/sources/apple';
+import { NoSound, fetchPreview } from '../lib/sources/apple';
 import type { AnalysisOptions, FrameFeatures, TrackAnalysis, WaveformData } from '../lib/types';
 import { analysisClient } from './analysisClient';
 import { AudioCache } from './audioCache';
-import { bufferFromMono, decodeFile, monoMix } from './engine';
+import { bufferFromMono, decodeBytes, decodeFile, monoMix } from './engine';
 
 /** Where a song's sound comes from. */
 export type AudioRef =
@@ -26,6 +28,8 @@ export interface ReadySong {
   waveform: WaveformData;
   /** Decibels to add so that songs play at about the same loudness. */
   gain: number;
+  /** Set once a person has moved the bar lines: where they were, and how many beats later they are now. */
+  moved?: { from: TrackAnalysis; by: number };
 }
 
 /** Part of a song's sound. */
@@ -41,13 +45,13 @@ export interface ShelfDeps {
 }
 
 const DEMO_RATE = 44100;
+/** A file from this length on is taken for a whole song. */
+const WHOLE_SECONDS = 60;
 /** Loudness everything is brought to, in dBFS measured over the loud parts. */
 const TARGET_DB = -13;
 /** Clips being downloaded or decoded at the same time. */
 const AT_ONCE = 4;
 const MB = 1024 * 1024;
-/** Phones have less to spare, and a tab that uses too much is closed without warning. */
-const smallDevice = ((globalThis.navigator as (Navigator & { deviceMemory?: number }) | undefined)?.deviceMemory ?? 8) <= 4 || !!globalThis.matchMedia?.('(pointer: coarse)').matches;
 
 /**
  * How much to turn a song up or down. The limiter can take a few decibels of
@@ -65,6 +69,22 @@ function peakOf(samples: Float32Array): number {
     if (v > peak) peak = v;
   }
   return peak;
+}
+
+/** Of either channel, because the mix of both can hide what one of them does. */
+const peakIn = (buffer: AudioBuffer): number => Math.max(...Array.from({ length: buffer.numberOfChannels }, (_, c) => peakOf(buffer.getChannelData(c))));
+
+/** The level of the loud half, in dBFS: what measuring a song finds as well, without the rest of it. */
+function loudnessOf(samples: Float32Array, sampleRate: number): number {
+  const size = Math.max(1, Math.round(sampleRate * 0.046));
+  const power: number[] = [];
+  for (let from = 0; from + size <= samples.length; from += size) {
+    let sum = 0;
+    for (let i = from; i < from + size; i++) sum += samples[i] * samples[i];
+    power.push(sum / size);
+  }
+  const loud = power.sort((a, b) => a - b).slice(power.length >> 1);
+  return 10 * Math.log10(loud.reduce((sum, v) => sum + v, 0) / Math.max(1, loud.length) + 1e-12);
 }
 
 /** Every song in use: its measurements, and its sound when wanted. */
@@ -111,6 +131,12 @@ export class Shelf {
     return { buffer, from: start };
   }
 
+  /** A clip that belongs to no song yet, and how much to turn it up or down to compare it with the others. */
+  async recording(url: string): Promise<{ buffer: AudioBuffer; gain: number }> {
+    const buffer = await this.sound({ kind: 'preview', url });
+    return { buffer, gain: trimFor(loudnessOf(monoMix(buffer), buffer.sampleRate), peakIn(buffer)) };
+  }
+
   /** Forget a song, for example when its preview address has stopped working. */
   drop(ref: AudioRef): void {
     const key = refKey(ref);
@@ -123,7 +149,10 @@ export class Shelf {
       const file = await this.deps.openFile(ref.id);
       if (!file) throw new Error('That file is no longer in your library.');
       const { features, waveform } = file.payload;
-      return { side: { analysis: analyzeFeatures(features, file.options), phrase: 0, clip: false }, features, waveform, gain: trimFor(features.loudnessDb) };
+      const analysis = analyzeFeatures(features, file.options);
+      // Too short to have an ending of its own, so it is mixed from wherever it goes, like a clip.
+      const clip = features.duration < WHOLE_SECONDS;
+      return { side: { analysis, phrase: clip ? phraseOffset(features, analysis) : 0, clip }, features, waveform, gain: trimFor(features.loudnessDb) };
     }
     if (ref.kind === 'demo') {
       const { audio, features, waveform, analysis, phrase } = await analysisClient.demoClip(ref.id, DEMO_RATE);
@@ -132,10 +161,8 @@ export class Shelf {
       return { side: { analysis, phrase, clip: true }, features, waveform, gain: trimFor(features.loudnessDb, peakOf(audio)) };
     }
     const buffer = await this.sound(ref);
-    const mono = monoMix(buffer);
-    const peak = peakOf(mono); // before the samples are handed to the worker
-    const { features, waveform, analysis, phrase } = await analysisClient.clip(mono, buffer.sampleRate, bpmHint);
-    return { side: { analysis, phrase, clip: true }, features, waveform, gain: trimFor(features.loudnessDb, peak) };
+    const { features, waveform, analysis, phrase } = await analysisClient.clip(monoMix(buffer), buffer.sampleRate, bpmHint);
+    return { side: { analysis, phrase, clip: true }, features, waveform, gain: trimFor(features.loudnessDb, peakIn(buffer)) };
   }
 
   private async decode(ref: AudioRef): Promise<AudioBuffer> {
@@ -151,7 +178,12 @@ export class Shelf {
         return decodeFile(file.audio);
       });
     }
-    return this.clips.take(async () => decodeFile(new Blob([await fetchPreview(ref.url)])));
+    return this.clips.take(async () => {
+      const clip = await fetchPreview(ref.url);
+      return decodeBytes(clip.buffer).catch((refused: unknown) => {
+        throw new NoSound('That is no sound this browser can play', refused);
+      });
+    });
   }
 }
 
@@ -185,24 +217,37 @@ function cut(whole: AudioBuffer, from: number, to: number): AudioBuffer {
   return out;
 }
 
-/** Read a song's measurements again with other options. The key stays what it was decided to be. */
-function reread(song: ReadySong, options: AnalysisOptions): ReadySong {
-  const analysis: TrackAnalysis = { ...analyzeFeatures(song.features, options), key: song.side.analysis.key };
-  return { ...song, side: { ...song.side, analysis, phrase: song.side.clip ? phraseOffset(song.features, analysis) : 0 } };
-}
+/** The same song with its bars drawn differently. */
+const withBars = (song: ReadySong, analysis: TrackAnalysis): ReadySong => ({
+  ...song,
+  side: { ...song.side, analysis, phrase: song.side.clip ? phraseOffset(song.features, analysis) : 0 },
+});
 
-/** Count a clip at half or double time, for a partner whose tempo is an octave away. */
-export function recount(song: ReadySong, multiplier: 0.5 | 1 | 2): ReadySong {
-  const current = song.side.analysis.options;
-  const combined = current.tempoMultiplier * multiplier;
-  if (multiplier === 1 || (combined !== 0.5 && combined !== 1 && combined !== 2)) return song;
-  return reread(song, { ...current, tempoMultiplier: combined });
+type Multiplier = 0.5 | 1 | 2;
+
+/** Null when the song would be counted at a quarter, or four times as fast. */
+const combined = (song: ReadySong, multiplier: Multiplier): Multiplier | null =>
+  ([0.5, 1, 2] as const).find((m) => m === song.side.analysis.options.tempoMultiplier * multiplier) ?? null;
+
+/** Count a song at half or double time, for a partner whose tempo is an octave away. Its bar lines stay where they are in the music. */
+export function recount(song: ReadySong, multiplier: Multiplier): ReadySong {
+  const tempoMultiplier = combined(song, multiplier);
+  if (multiplier === 1 || tempoMultiplier === null) return song;
+  const { features, moved, side } = song;
+  // From where they were before they were moved by hand: then every move by hand is one here too.
+  const from = moved?.from ?? side.analysis;
+  const counted = { ...countedAt(features, from, multiplier), options: { ...from.options, tempoMultiplier } };
+  return withBars(song, moved ? moveBars(features, counted, moved.by * multiplier) : counted);
 }
 
 export interface Correction {
   /** Count it at half or double speed. */
   count?: 0.5 | 2;
-  /** Move the bar lines later by this many beats. */
+  /**
+   * Move the bar lines later by this many beats, parts of a beat included. From
+   * four on they are where they were, but where two bars are counted as one, it
+   * begins with the other of them.
+   */
   shift?: number;
   key?: MusicalKey;
 }
@@ -210,14 +255,18 @@ export interface Correction {
 /** A song with what a person knows better put right. The song handed in is left as it was. */
 export function correct(song: ReadySong, { count, shift = 0, key }: Correction): ReadySong {
   let out = song;
-  if (count || shift % 4) {
-    const { options } = song.side.analysis;
-    const tempoMultiplier = ([0.5, 1, 2] as const).find((m) => m === options.tempoMultiplier * (count ?? 1)) ?? options.tempoMultiplier;
-    out = reread(song, { ...options, tempoMultiplier, downbeatShift: options.downbeatShift + shift });
-  }
-  if (key && (key.pc !== out.side.analysis.key.pc || key.mode !== out.side.analysis.key.mode)) {
-    const { analysis } = out.side;
+  const { analysis } = song.side;
+  if (key && (key.pc !== analysis.key.pc || key.mode !== analysis.key.mode)) {
     out = { ...out, side: { ...out.side, analysis: { ...analysis, key: { ...key, confidence: 1, alternative: { pc: analysis.key.pc, mode: analysis.key.mode } } } } };
+  }
+  const tempoMultiplier = count && combined(song, count);
+  if (tempoMultiplier) {
+    // Whoever says that the speed is wrong does not vouch for the bars, so they are looked for again. The key stays what it was decided to be.
+    out = withBars(out, { ...analyzeFeatures(song.features, { ...analysis.options, tempoMultiplier }), key: out.side.analysis.key });
+  }
+  if (shift) {
+    const from = out.side.analysis;
+    out = { ...withBars(out, moveBars(song.features, from, shift)), moved: { from, by: shift } };
   }
   return out;
 }

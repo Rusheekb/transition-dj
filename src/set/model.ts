@@ -20,7 +20,7 @@ import type { FoundSong } from '../lib/sources/apple';
 export type SongAudio = { kind: 'apple'; id: string; country: string } | { kind: 'file'; id: string } | { kind: 'demo'; id: string };
 
 /** Why a song cannot be played: something about finding it, or about the person's own file. */
-export type SongProblem = Problem | 'file-gone';
+export type SongProblem = Problem;
 
 export interface SetSong {
   id: string;
@@ -36,6 +36,8 @@ export interface SetSong {
   audio: SongAudio | null;
   /** The clip it had before the person's own file, to go back to. */
   clip?: Extract<SongAudio, { kind: 'apple' }>;
+  /** A file of the person's own that is not in this browser, and that it is to play from again when it is. */
+  file?: string;
   bpm?: number;
   key?: MusicalKey;
   /** 1–10. */
@@ -227,12 +229,31 @@ export function songInSet(ws: Workspace, song: NewSong): string | null {
   return [...order, ...crate].find((id) => ws.songs[id] && identities(ws.songs[id]).some((k) => wanted.has(k))) ?? null;
 }
 
+/**
+ * Second choices: for each song of the running order, the others of the set
+ * that were said to work after it, besides the one that follows.
+ */
+export function secondChoices(ws: Workspace): Map<string, string[]> {
+  const { order, crate } = currentSet(ws);
+  const here = new Set([...order, ...crate]);
+  const next = new Map(order.map((id, i) => [id, order[i + 1]]));
+  const found = new Map<string, string[]>();
+  for (const [key, note] of Object.entries(ws.pairs)) {
+    if (note.verdict !== 'works') continue;
+    const [from, to] = splitPair(key);
+    if (next.has(from) && here.has(to) && next.get(from) !== to) found.set(from, [...(found.get(from) ?? []), to]);
+  }
+  return found;
+}
+
 export interface Added {
   ws: Workspace;
   /** Songs now in the set that were not before, in the order given. */
   added: string[];
   /** How many were left out because the set already has them. */
   repeats: number;
+  /** Which songs of the set those were. */
+  there: string[];
 }
 
 /**
@@ -247,12 +268,14 @@ export function addSongs(ws: Workspace, songs: NewSong[], where: 'order' | 'crat
   const here = new Set([...set.order, ...set.crate]);
   const all = { ...ws.songs };
   const added: string[] = [];
+  const there: string[] = [];
   let repeats = 0;
   for (const song of songs) {
     const keys = identities(song);
     const twin = keys.map((k) => known.get(k)).find((id) => id !== undefined);
     if (twin !== undefined && here.has(twin)) {
       repeats++;
+      there.push(twin);
       continue;
     }
     let id = twin;
@@ -264,14 +287,14 @@ export function addSongs(ws: Workspace, songs: NewSong[], where: 'order' | 'crat
     here.add(id);
     added.push(id);
   }
-  if (!added.length) return { ws, added, repeats };
+  if (!added.length) return { ws, added, repeats, there };
   const next = withSet({ ...ws, songs: all }, (s) => {
     const pasted = [...s.pasted.filter((id) => here.has(id) && !added.includes(id)), ...added];
     if (where === 'crate') return { ...s, pasted, crate: [...s.crate, ...added] };
     const i = at === undefined ? s.order.length : Math.max(0, Math.min(s.order.length, at));
     return { ...s, pasted, order: [...s.order.slice(0, i), ...added, ...s.order.slice(i)] };
   });
-  return { ws: next, added, repeats };
+  return { ws: next, added, repeats, there };
 }
 
 /** Put a song at a position of the running order, wherever it was before. From then on the order is the person's own. */
@@ -513,7 +536,7 @@ export function changeRecording(ws: Workspace, id: string, found: FoundSong): Wo
     if (!splitPair(key).includes(id)) pairs[key] = note;
     else if (note.note) pairs[key] = { note: note.note };
   }
-  const next: SetSong = { ...song, ...fromFound(found), byHand: true, check: undefined, standsInFor: undefined, problem: found.playable ? undefined : 'no-clip', bpm: undefined, key: undefined, energy: undefined, numbers: undefined, keyTrust: undefined, barTrust: undefined, fix: undefined };
+  const next: SetSong = { ...song, ...fromFound(found), file: undefined, byHand: true, check: undefined, standsInFor: undefined, problem: found.playable ? undefined : 'no-clip', bpm: undefined, key: undefined, energy: undefined, numbers: undefined, keyTrust: undefined, barTrust: undefined, fix: undefined };
   return { ...ws, pairs, songs: { ...ws.songs, [id]: next } };
 }
 
@@ -528,6 +551,7 @@ export function attachFile(ws: Workspace, id: string, file: { id: string; title:
     seconds: file.duration || song.seconds,
     audio: { kind: 'file', id: file.id },
     clip: song.audio?.kind === 'apple' ? song.audio : song.clip,
+    file: undefined,
     bpm: file.bpm,
     key: file.key,
     energy: file.energy,
@@ -541,6 +565,15 @@ export function attachFile(ws: Workspace, id: string, file: { id: string; title:
     clean: undefined,
     problem: undefined,
   };
+  return { ...ws, songs: { ...ws.songs, [id]: next } };
+}
+
+/** The file of a song is not here: until it is, the song plays from its clip, or is looked for like any other. */
+export function missFile(ws: Workspace, id: string): Workspace {
+  const song = ws.songs[id];
+  if (song?.audio?.kind !== 'file') return ws;
+  const { clip, audio, ...rest } = song;
+  const next: SetSong = { ...rest, audio: clip ?? null, file: audio.id, numbers: song.bpm === undefined ? undefined : 'published', keyTrust: undefined, barTrust: undefined, fix: song.fix?.key ? { key: song.fix.key } : undefined, problem: undefined };
   return { ...ws, songs: { ...ws.songs, [id]: next } };
 }
 
@@ -587,6 +620,8 @@ export function tidy(ws: Workspace): Workspace {
 const isText = (v: unknown): v is string => typeof v === 'string';
 const isList = (v: unknown): v is string[] => Array.isArray(v) && v.every(isText);
 const isNumber = (v: unknown, low: number, high: number): v is number => typeof v === 'number' && v >= low && v <= high;
+/** Whether music can have this many beats a minute, counted double or half included. */
+export const isTempo = (v: unknown): v is number => isNumber(v, 30, 260);
 const isKey = (v: unknown): v is MusicalKey => {
   const k = v as MusicalKey | null;
   return !!k && typeof k === 'object' && Number.isInteger(k.pc) && k.pc >= 0 && k.pc < 12 && (k.mode === 'major' || k.mode === 'minor');
@@ -595,7 +630,7 @@ const isKey = (v: unknown): v is MusicalKey => {
 const webAddress = (v: unknown): string | undefined => (isText(v) && /^https:\/\//i.test(v) ? v : undefined);
 
 const VERDICTS = new Set(['works', 'maybe', 'no']);
-const PROBLEMS = new Set<SongProblem>(['no-name', 'bad-link', 'not-found', 'no-clip', 'busy', 'offline', 'file-gone']);
+const PROBLEMS = new Set<SongProblem>(['no-name', 'bad-link', 'not-found', 'no-clip', 'busy', 'offline', 'unnamed']);
 const STYLES = new Set(['auto', 'blend', 'quick', 'echo', 'cut']);
 const ARCS = new Set(['build', 'peak', 'waves', 'steady', 'wind-down']);
 
@@ -616,7 +651,8 @@ function readFix(v: unknown): Correction | undefined {
   if (!f || typeof f !== 'object') return undefined;
   const fix: Correction = {};
   if (f.count === 0.5 || f.count === 2) fix.count = f.count;
-  if (f.shift === 1 || f.shift === 2 || f.shift === 3) fix.shift = f.shift;
+  // Quarters of a beat, and no more than two bars of them.
+  if (isNumber(f.shift, 0.25, 7.75) && f.shift % 0.25 === 0) fix.shift = f.shift;
   if (isKey(f.key)) fix.key = { pc: f.key.pc, mode: f.key.mode };
   return Object.keys(fix).length ? fix : undefined;
 }
@@ -636,7 +672,8 @@ function readSong(v: unknown, id: string): SetSong | null {
     seconds: isNumber(s.seconds, 1, 36000) ? s.seconds : undefined,
     audio: readAudio(s.audio),
     clip: readClip(s.clip),
-    bpm: isNumber(s.bpm, 30, 260) ? s.bpm : undefined,
+    file: isText(s.file) && s.file ? s.file.slice(0, 200) : undefined,
+    bpm: isTempo(s.bpm) ? s.bpm : undefined,
     key: isKey(s.key) ? { pc: s.key.pc, mode: s.key.mode } : undefined,
     energy: isNumber(s.energy, 1, 10) ? s.energy : undefined,
     numbers: s.numbers === 'measured' || s.numbers === 'published' ? s.numbers : undefined,
@@ -669,14 +706,16 @@ export function readWorkspace(data: unknown): Workspace | null {
   if (!w || typeof w !== 'object' || w.v !== 1 || !Array.isArray(w.sets) || !w.songs || typeof w.songs !== 'object') return null;
   const songs: Record<string, SetSong> = {};
   for (const [id, raw] of Object.entries(w.songs)) {
-    const song = readSong(raw, id);
+    const song = id === '__proto__' ? null : readSong(raw, id);
     if (song) songs[id] = song;
   }
+  // Not just any name leads to a song: every object has a "constructor" as well.
+  const isSong = (id: string) => Object.hasOwn(songs, id);
   const sets: DjSet[] = [];
   for (const raw of w.sets as Partial<DjSet>[]) {
     if (!raw || !isText(raw.id) || !isList(raw.order) || sets.some((s) => s.id === raw.id)) continue;
     const seen = new Set<string>();
-    const real = (id: string) => songs[id] !== undefined && !seen.has(id) && !!seen.add(id);
+    const real = (id: string) => isSong(id) && !seen.has(id) && !!seen.add(id);
     const order = raw.order.filter(real);
     const crate = isList(raw.crate) ? raw.crate.filter(real) : [];
     sets.push({
@@ -696,7 +735,7 @@ export function readWorkspace(data: unknown): Workspace | null {
   if (!sets.length) sets.push(emptySet('My set'));
   const pairs: Record<string, PairNote> = {};
   for (const [key, raw] of Object.entries((w.pairs ?? {}) as Record<string, PairNote>)) {
-    if (!raw || typeof raw !== 'object' || !splitPair(key).every((id) => songs[id])) continue;
+    if (!raw || typeof raw !== 'object' || !splitPair(key).every(isSong)) continue;
     const note: PairNote = {};
     if (isText(raw.verdict) && VERDICTS.has(raw.verdict)) note.verdict = raw.verdict;
     if (raw.clips === true && note.verdict) note.clips = true;

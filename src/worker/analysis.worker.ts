@@ -15,6 +15,8 @@ export type WorkerRequest =
   | { type: 'stretch'; job: number; channels: Float32Array[]; sampleRate: number; rate: number; beats: number[] | null };
 
 export type WorkerResponse =
+  /** Said once, as soon as it can be given work. */
+  | { type: 'ready' }
   | { type: 'progress'; job: number; stage: string; fraction: number }
   | { type: 'analysed'; job: number; features: FrameFeatures; waveform: WaveformData; audio?: Float32Array; sampleRate: number }
   | { type: 'clip-analysed'; job: number; features: FrameFeatures; waveform: WaveformData; analysis: TrackAnalysis; phrase: number; audio?: Float32Array }
@@ -85,3 +87,5 @@ scope.onmessage = (event: MessageEvent<WorkerRequest>) => {
     post({ type: 'error', job: msg.job, message: err instanceof Error ? err.message : String(err) });
   }
 };
+
+scope.postMessage({ type: 'ready' } satisfies WorkerResponse);

@@ -85,8 +85,11 @@ export function readCopy(text: string): Workspace | null {
 
 // ── Which songs are here already ────────────────────────────────────────────
 
-/** Where the sound comes from. A file is told by its name and size, because its date is often another once it has been copied to another computer. */
-const soundOf = ({ audio }: SetSong): string | null => audio && `${audio.kind}:${audio.kind === 'file' ? audio.id.replace(/^(a-\w+-\w+)-.+$/, '$1') : audio.id}`;
+/** Where the sound comes from, or would if the file were here. A file is told by its name and size, because its date is often another once it has been copied to another computer. */
+const soundOf = ({ audio, file }: SetSong): string | null => {
+  const own = file ?? (audio?.kind === 'file' ? audio.id : undefined);
+  return own !== undefined ? `file:${own.replace(/^(a-\w+-\w+)-.+$/, '$1')}` : audio && `${audio.kind}:${audio.id}`;
+};
 /** What was asked for stays the same, whatever is found out about a song later. One link can be written in several ways. */
 const askedOf = ({ asked: { text, title, artist, link } }: SetSong): string => JSON.stringify([text, title, artist, link?.service, link?.id || link?.url]);
 /** The page is sure which recording it is, and nobody has chosen another. */

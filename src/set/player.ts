@@ -19,7 +19,7 @@ export type Playing =
   | { kind: 'pair'; from: string; to: string }
   | { kind: 'song'; id: string }
   /** A search result, heard before it is chosen. */
-  | { kind: 'recording'; id: string };
+  | { kind: 'recording'; id: string; recording: FoundSong };
 
 export type PlayProblem =
   /** The browser wants another press before it lets sound out. */
@@ -28,7 +28,9 @@ export type PlayProblem =
   | 'interrupted'
   /** One of the songs has no sound to play. */
   | 'no-sound'
-  /** A clip is too short, or something went wrong. */
+  /** One of the songs has too little sound to be mixed. */
+  | 'too-short'
+  /** Something went wrong. */
   | 'failed';
 
 export interface PlayerState {
@@ -36,7 +38,7 @@ export interface PlayerState {
   now: Playing | null;
   phase: 'idle' | 'getting-ready' | 'playing';
   problem: PlayProblem | null;
-  /** Songs that a 'no-sound' or 'failed' is about. */
+  /** Songs that this is about. */
   about: string[];
   length: AuditionLength;
   /** It played to its end, and was not stopped on the way. */
@@ -55,7 +57,7 @@ export interface Take {
 
 export interface PlayerDeps {
   engine: Pick<MixEngine, 'playTransition' | 'playDeck' | 'prepare' | 'stop' | 'wake' | 'progress' | 'position' | 'onEnded' | 'onInterrupted'>;
-  shelf: Pick<Shelf, 'part'>;
+  shelf: Pick<Shelf, 'part' | 'recording'>;
   finder: Pick<Finder, 'ready' | 'whenReady' | 'prefer' | 'ref'>;
   store: SetStore;
   stretch: PreviewRequest['stretch'];
@@ -178,7 +180,7 @@ export class Player {
       if (turn !== this.turn) return;
       if (!a || !b) return this.fail('no-sound', [...(a ? [] : [from]), ...(b ? [] : [to])]);
       const take = this.take(from, to, length);
-      if (!take) return this.fail('failed', [from, to]);
+      if (!take) return this.fail('too-short', [a.side.analysis.duration <= b.side.analysis.duration ? from : to]);
       const req = await this.request(take);
       await engine.prepare(req);
       await awake;
@@ -216,16 +218,16 @@ export class Player {
   }
 
   /** Play a clip that belongs to no song of the set. */
-  async playRecording(recording: Pick<FoundSong, 'id' | 'preview'>): Promise<void> {
+  async playRecording(recording: FoundSong): Promise<void> {
     const { engine, shelf } = this.deps;
-    const turn = this.begin({ kind: 'recording', id: recording.id });
+    const turn = this.begin({ kind: 'recording', id: recording.id, recording });
     const awake = this.wake();
     if (!recording.preview) return this.fail('no-sound', [recording.id]);
     try {
-      const { buffer } = await shelf.part({ kind: 'preview', url: recording.preview }, 0, Infinity);
+      const { buffer, gain } = await shelf.recording(recording.preview);
       await awake;
       if (turn !== this.turn) return;
-      await engine.playDeck(buffer, 0, 'a');
+      await engine.playDeck(buffer, 0, 'a', gain);
       if (turn === this.turn) this.set({ ...this.state, phase: 'playing' });
     } catch (error) {
       if (turn === this.turn) this.fail(error instanceof SoundBlocked ? 'blocked' : 'failed', [recording.id]);

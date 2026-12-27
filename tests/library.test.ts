@@ -1,6 +1,6 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { describe, expect, it } from 'vitest';
-import { FEATURE_VERSION, MemoryLibrary, fileId, linkId, looksLikeAudio, measureTrack, nameFromFile, openLibrary, summarise, trackName, type LibraryStore, type LibraryTrack } from '../src/lib/library';
+import { FEATURE_VERSION, MemoryLibrary, fileId, linkId, looksLikeAudio, measureTrack, nameFromFile, openLibrary, otherNames, summarise, trackName, type LibraryStore, type LibraryTrack } from '../src/lib/library';
 import { analyzeFeatures } from '../src/lib/dsp/analyze';
 import { catalogFromLibrary, recommend } from '../src/lib/recommend';
 import { demoFeatures } from './helpers';
@@ -46,6 +46,20 @@ describe('library helpers', () => {
     for (const name of ['1-04 Glue.m4a', '04 - Glue.mp3', '4A - Glue.mp3', '4A - 130 - Glue.mp3']) expect(nameFromFile(name)).toEqual({ artist: '', title: 'Glue' });
     expect(nameFromFile('2-11 Bicep - Glue.m4a')).toEqual({ artist: 'Bicep', title: 'Glue' });
     expect(nameFromFile('24-7 Love.mp3')).toEqual({ artist: '', title: '24-7 Love' });
+    // A tempo behind the name, and a song that is called by a number no one dances to.
+    expect(nameFromFile('Bicep - Glue - 130.mp3')).toEqual({ artist: 'Bicep', title: 'Glue' });
+    expect(nameFromFile('MK - 17.mp3')).toEqual({ artist: 'MK', title: '17' });
+  });
+
+  it('knows what else a name may mean', () => {
+    expect(otherNames({ artist: 'fisher', title: 'losing it final2' })).toEqual([{ artist: 'fisher', title: 'losing it' }]);
+    expect(otherNames({ artist: '', title: '10 Baby' })).toEqual([{ artist: '', title: 'Baby' }]);
+    expect(otherNames({ artist: '07 Bicep', title: 'Glue v2 320kbps' })).toEqual([
+      { artist: '07 Bicep', title: 'Glue' },
+      { artist: 'Bicep', title: 'Glue' },
+    ]);
+    expect(otherNames({ artist: 'Bicep', title: 'Glue' })).toEqual([]);
+    expect(otherNames({ artist: '', title: 'Final Countdown' })).toEqual([]);
   });
 
   it('does not take a version for a song', () => {
@@ -156,6 +170,91 @@ describe('library storage', () => {
     expect(list[0].options).toEqual({ downbeatShift: 2 });
     expect(list[0].hasAudio).toBe(true);
     expect((await second.audio('kept'))?.size).toBe(3);
+  });
+
+  /** A library whose connections a test can get hold of. */
+  async function watched() {
+    const factory = new IDBFactory();
+    const opened: IDBDatabase[] = [];
+    const s = await openLibrary({
+      open: (...args: Parameters<IDBFactory['open']>) => {
+        const request = factory.open(...args);
+        request.addEventListener('success', () => opened.push(request.result));
+        return request;
+      },
+    } as globalThis.IDBFactory);
+    return { s, factory, opened };
+  }
+
+  it('is opened again when the browser has closed it', async () => {
+    const { s, opened } = await watched();
+    await s.put(track('here'), undefined, new Blob(['abc']));
+    // Closed and nobody told, as after a crash of the database.
+    opened[0].close();
+    expect((await s.list()).map((t) => t.id)).toEqual(['here']);
+    expect(opened).toHaveLength(2);
+    // Closed by the browser, which says so.
+    opened[1].close();
+    opened[1].onclose?.(new Event('close'));
+    expect((await s.audio('here'))?.size).toBe(3);
+    // All at once are content with one connection.
+    opened[2].close();
+    await Promise.all([s.get('here'), s.put(track('new'), undefined, new Blob(['de'])), s.payload('here')]);
+    expect(opened).toHaveLength(4);
+    expect((await s.list()).map((t) => t.id).sort()).toEqual(['here', 'new']);
+  });
+
+  it('makes way for a later version of the page in another tab, and says so when that has changed the library', async () => {
+    const { s, factory } = await watched();
+    await s.put(track('here'));
+    await new Promise<void>((resolve, reject) => {
+      const later = factory.open('transition-dj-library', 99);
+      later.onsuccess = () => resolve(later.result.close());
+      later.onblocked = later.onerror = () => reject(new Error('This tab is in the way'));
+    });
+    await expect(s.get('here')).rejects.toThrow();
+  });
+
+  it('plays what the browser has no room for until the page is closed', async () => {
+    const { s, factory, opened } = await watched();
+    await s.put(track('old', { addedAt: 1 }), undefined, new Blob(['abc']));
+    // No room for files of ten bytes and more. The browser says so when it is about to write.
+    const db = opened[0];
+    const start = db.transaction.bind(db);
+    let full = true;
+    db.transaction = ((...args: Parameters<IDBDatabase['transaction']>) => {
+      const tx = start(...args);
+      const store = tx.objectStore.bind(tx);
+      tx.objectStore = (name) => {
+        const real = store(name);
+        const put = real.put.bind(real);
+        if (name === 'audio') real.put = (value, key) => (full && (value as Blob).size > 9 && queueMicrotask(() => tx.abort()), put(value, key));
+        return real;
+      };
+      return tx;
+    }) as IDBDatabase['transaction'];
+
+    const payload = { features: demoFeatures('slow-lantern'), waveform: buildWaveform(demoFeatures('slow-lantern'), 100) };
+    const saved = await s.put(track('large', { addedAt: 2 }), payload, new Blob(['0123456789']));
+    expect([saved.hasAudio, saved.onlyNow]).toEqual([true, true]);
+    expect((await s.audio('large'))?.size).toBe(10);
+    expect((await s.payload('large'))?.waveform.n).toBe(100);
+    expect((await s.list()).map((t) => [t.id, t.onlyNow])).toEqual([['large', true], ['old', undefined]]);
+    expect((await s.patch('large', { bpm: 99 }))?.bpm).toBe(99);
+    expect((await s.get('large'))?.bpm).toBe(99);
+
+    // On the next visit it is known, and the file has to be added again.
+    const next = await openLibrary(factory);
+    expect((await next.get('large'))?.hasAudio).toBe(false);
+    expect(await next.audio('large')).toBeNull();
+
+    // Room has been made meanwhile.
+    full = false;
+    const kept = await s.put({ ...(await s.get('large'))!, title: 'Kept' }, undefined, new Blob(['0123456789']));
+    expect([kept.hasAudio, kept.onlyNow]).toEqual([true, undefined]);
+    expect((await next.audio('large'))?.size).toBe(10);
+    await s.remove('large');
+    expect(await s.get('large')).toBeNull();
   });
 
   it('falls back to memory when the browser has no storage', async () => {

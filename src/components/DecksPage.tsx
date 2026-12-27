@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { analysisClient } from '../audio/analysisClient';
 import { MixEngine } from '../audio/engine';
-import { analyzeFeatures } from '../lib/dsp/analyze';
+import { countedAt } from '../lib/dsp/bars';
 import { formatBpm } from '../lib/format';
 import { planTransitions, suggestTempoMultiplier, type PlanOptions } from '../lib/planner';
 import { loadCatalog, type Catalog } from '../lib/recommend';
@@ -14,6 +14,7 @@ import { glide } from './glide';
 import { Guide } from './Guide';
 import { Library } from './Library';
 import { Recommendations } from './Recommendations';
+import { giveFocus } from './set/focus';
 import type { SeedSong } from './SongPicker';
 import { TransitionPanel } from './TransitionPanel';
 
@@ -95,11 +96,17 @@ export default function DecksPage({ library, saved, goTo, onState, onAddToSet, o
   }, []);
 
   // Sound belongs to the page it was started on.
-  useEffect(() => () => engineRef.current?.stop(), []);
+  useEffect(() => () => engineRef.current?.close(), []);
 
   useEffect(() => {
+    const part = document.getElementById(goTo.part);
     if (goTo.part === 'decks') window.scrollTo(0, 0);
-    else document.getElementById(goTo.part)?.scrollIntoView({ block: 'start' });
+    else part?.scrollIntoView({ block: 'start' });
+    // Reading, and going on by keyboard, begins at what was chosen.
+    const start = goTo.part === 'decks' ? part : part?.querySelector<HTMLElement>('h2');
+    if (!goTo.n || !start) return;
+    start.tabIndex = -1;
+    giveFocus(start);
   }, [goTo]);
 
   useEffect(() => {
@@ -116,10 +123,12 @@ export default function DecksPage({ library, saved, goTo, onState, onAddToSet, o
   const counted = useMemo(() => {
     if (!a || !deckB.analysis || !deckB.track) return null;
     const multiplier = suggestTempoMultiplier(a.bpm, deckB.analysis.bpm);
-    const combined = (deckB.options.tempoMultiplier ?? 1) * multiplier;
-    if (multiplier === 1 || (combined !== 0.5 && combined !== 1 && combined !== 2)) return { analysis: deckB.analysis, multiplier: 1 };
-    return { analysis: analyzeFeatures(deckB.track.features, { ...deckB.options, tempoMultiplier: combined }), multiplier };
-  }, [a, deckB.analysis, deckB.track, deckB.options]);
+    const { options } = deckB.analysis;
+    const tempoMultiplier = ([0.5, 1, 2] as const).find((m) => m === options.tempoMultiplier * multiplier);
+    if (multiplier === 1 || !tempoMultiplier) return { analysis: deckB.analysis, multiplier: 1 };
+    // Its bar lines stay where they are in the music.
+    return { analysis: { ...countedAt(deckB.track.features, deckB.analysis, multiplier), options: { ...options, tempoMultiplier } }, multiplier };
+  }, [a, deckB.analysis, deckB.track]);
 
   const result = useMemo(() => (a && counted ? planTransitions(a, counted.analysis, planOptions) : null), [a, counted, planOptions]);
 
@@ -193,7 +202,7 @@ export default function DecksPage({ library, saved, goTo, onState, onAddToSet, o
   const onSaveSong = useCallback((song: SeedSong) => saveSong(song).then((saved) => saved !== null), [saveSong]);
 
   return (
-    <main id="decks">
+    <main id="decks" aria-label="Two decks">
       <div className="decks">
         <Deck
           deck="A"

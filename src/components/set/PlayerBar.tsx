@@ -5,9 +5,11 @@ import { numbersFit } from '../../set/arrange';
 import { useDesk, useFinder, useHistory, usePlayerState, useRunState, useWorkspace } from '../../set/hooks';
 import { changeOvers, currentSet, ownFiles, pairKey, type PairNote, type SetSong } from '../../set/model';
 import type { Take } from '../../set/player';
+import { pressedTwice } from '../../set/press';
 import type { RunState } from '../../set/run';
-import { FIRST_ENDING, askWords, endWords, nowWords, reasons, silenceWords, songName, verdictWords, type Part } from '../../set/words';
+import { FIRST_ENDING, askWords, endWords, listeningTime, nowWords, reasons, silenceWords, songName, verdictWords, type Part } from '../../set/words';
 import { FitMark } from './FitMark';
+import { focusSoon, giveFocus, idleWhen } from './focus';
 import { Blocks, Timeline, timesOf } from './Timeline';
 import { copySetList } from './takeAway';
 import { Icon } from './icons';
@@ -42,7 +44,7 @@ const FocusLost = createContext<{ current: boolean }>({ current: false });
 function useTakesFocus(button: React.RefObject<HTMLElement | null>, selector?: string) {
   const lost = useContext(FocusLost);
   useLayoutEffect(() => {
-    if (lost.current) (selector ? button.current?.querySelector<HTMLElement>(selector) : button.current)?.focus({ preventScroll: true });
+    if (lost.current) giveFocus(selector ? button.current?.querySelector(selector) : button.current);
     lost.current = false;
     return () => {
       // Asked while the old buttons are still on the page.
@@ -59,7 +61,7 @@ export function PlayerBar(props: Props) {
   const { over, at } = useRunState();
   const { order } = currentSet(useWorkspace());
   return (
-    <section className={`player ${props.wide ? 'player-wide' : 'player-narrow'}`} aria-label="Player" id="player" ref={ref} data-keys>
+    <section className={`player ${props.wide ? 'player-wide' : 'player-narrow'}`} aria-label="Player" id="player" ref={ref}>
       <div className="player-inner">
         <FocusLost.Provider value={lost}>
           {over ? <TheEnd {...props} /> : at ? <Listening {...props} /> : <p className="player-empty">{order.length === 1 ? 'Add one more song to hear a transition.' : 'Two songs in the list make a transition.'}</p>}
@@ -117,9 +119,11 @@ function useRemark(remark: RunState['remark'], place: string): RunState['remark'
   return shown;
 }
 
+type Credited = Pick<SetSong, 'id' | 'title' | 'asked' | 'audio' | 'page'>;
+
 /** Where the clips come from, with a way to the whole songs. Apple asks for both. */
-export function Credits({ songs, short = false }: { songs: (SetSong | undefined)[]; short?: boolean }) {
-  const clips = songs.filter((s): s is SetSong => s?.audio?.kind === 'apple' && !!s.page);
+export function Credits({ songs, short = false }: { songs: (Credited | undefined)[]; short?: boolean }) {
+  const clips = songs.filter((s) => s !== undefined && s.audio?.kind === 'apple' && !!s.page) as Credited[];
   if (!clips.length) return null;
   return (
     <p className="credits">
@@ -213,24 +217,39 @@ function Listening(props: Props) {
   };
   const openSong = useCallback((which: 0 | 1) => open({ kind: 'song', id: which ? to : from, versions: true }), [open, from, to]);
 
-  if (state.starting || ((state.fresh || state.news) && !playing && !waiting)) return <Before s={s} wide={wide} more={more} setMore={setMore} />;
-
   const about = player.now?.kind === 'pair' && player.now.from === from && player.now.to === to;
   const alone = player.phase !== 'idle' && player.now?.kind !== 'pair' ? player.now : null;
+  const silence = about && !waiting ? silenceWords(player, ws.songs) : null;
+  const firstEnding = about && player.ended && player.phase === 'idle' && !silence && !state.exhausted && !settings.knowsAnswers;
+  // Whoever cannot see the player would only notice that nothing is to be heard.
+  const spoken = silence ?? (firstEnding ? FIRST_ENDING : null);
+  useEffect(() => {
+    if (!spoken) return;
+    // When it goes on by itself to a song that has a sound, that is said instead.
+    const timer = setTimeout(() => run.say(spoken), 150);
+    return () => clearTimeout(timer);
+  }, [spoken, run]);
+
+  const openMore = (on: boolean) => {
+    setMore(on);
+    // It opens above the button, where nobody would look for it who goes through the page step by step.
+    if (on) focusSoon('#player-more');
+  };
+  if (!run.asking()) return <Before s={s} wide={wide} more={more} setMore={openMore} />;
+
   const caption = ((): Caption => {
     const short = !wide;
-    const silence = about && !waiting ? silenceWords(player, ws.songs) : null;
     if (silence) {
-      const look = player.problem === 'no-sound' ? player.about[0] : undefined;
-      return { text: short && look ? `No sound for “${songName(ws.songs[look])}”.` : silence, long: true, bad: true, look };
+      const look = player.problem === 'no-sound' || player.problem === 'too-short' ? player.about[0] : undefined;
+      return { text: short && look ? (player.problem === 'too-short' ? `“${songName(ws.songs[look])}” is too short.` : `No sound for “${songName(ws.songs[look])}”.`) : silence, long: true, bad: true, look };
     }
     if (late) return { text: short ? 'Getting ready…' : 'Getting ready. It starts by itself.' };
     if (remark) return { text: short ? remark.short : remark.text };
     // It starts within a moment, so what will be true then is said already.
     if (playing || waiting) return { text: nowWords(part ?? 'first', names[0], names[1], { short, overlap: s.overlap }) };
-    if (alone) return { text: `Playing only “${alone.kind === 'song' ? songName(ws.songs[alone.id]) : 'another version'}”.` };
+    if (alone) return { text: `Playing only “${alone.kind === 'song' ? songName(ws.songs[alone.id]) : alone.recording.title}”.` };
     if (state.exhausted) return { text: `No other song is left to try after “${names[0]}”.`, long: true };
-    if (about && player.ended && !settings.knowsAnswers) return { text: FIRST_ENDING, long: true, first: true };
+    if (firstEnding) return { text: FIRST_ENDING, long: true, first: true };
     const said = verdictWords(note, ownFiles(ws, from, to));
     if (said) return { text: `You said: ${said[0].toLowerCase()}${said.slice(1)}.` };
     if (!note?.heard) return { text: short ? 'Not heard yet.' : `Hear “${names[0]}” go into “${names[1]}”.` };
@@ -240,12 +259,12 @@ function Listening(props: Props) {
 
   const answers = <Answers s={s} wide={wide} onAnswer={() => !settings.knowsAnswers && change({ knowsAnswers: true })} />;
   const beats = (
-    <button type="button" className="small-button" style={s.overlap ? undefined : { visibility: 'hidden' }} onClick={() => run.shiftBeats()} aria-label={`Beats clash? Move “${names[1]}” by one beat and play it again`}>
+    <button type="button" className="small-button" style={s.overlap ? undefined : { visibility: 'hidden' }} onClick={() => run.shiftBeats()} aria-label="Beats clash? Move one of the songs and play it again">
       Beats clash?
     </button>
   );
   const moreButton = (
-    <button type="button" className="small-button" aria-expanded={more} aria-controls="player-more" onClick={() => setMore(!more)}>
+    <button type="button" className="small-button" aria-expanded={more} aria-controls="player-more" onClick={() => openMore(!more)}>
       {more ? 'Less' : 'More'}
     </button>
   );
@@ -255,7 +274,7 @@ function Listening(props: Props) {
     </button>
   );
   const previous = (
-    <button type="button" className="small-button" disabled={!state.trying && run.index() <= 0} onClick={() => run.step(-1)} aria-label={state.trying ? 'Previous song tried here' : 'Previous transition'}>
+    <button type="button" className="small-button" {...idleWhen(!state.trying && run.index() <= 0, () => run.step(-1))} aria-label={state.trying ? 'Previous song tried here' : 'Previous transition'}>
       <Icon name="up" />
     </button>
   );
@@ -297,7 +316,7 @@ function Listening(props: Props) {
         <div className="narrow-side">
           {previous}
           {no}
-          <button type="button" className="small-button" id="show-follow" aria-expanded={following} onClick={onFollow} aria-label={following ? 'Back to the set' : others > 1 ? `Show all ${others} songs that could follow “${names[0]}”` : `Find other songs that could follow “${names[0]}”`}>
+          <button type="button" className="small-button" id="show-follow" aria-expanded={following} onClick={onFollow} aria-label={following ? 'Back to set' : others > 1 ? `Show all ${others} songs that could follow “${names[0]}”` : `Find others: songs that could follow “${names[0]}”`}>
             {following ? (
               'Back to set'
             ) : others < 2 ? (
@@ -459,14 +478,18 @@ function Before({ s, wide, more, setMore }: { s: Stage; wide: boolean; more: boo
   const main = useRef<HTMLButtonElement>(null);
   useTakesFocus(main);
   const late = useLate(starting);
+  const remark = useRemark(state.remark, pairKey(s.from, s.to));
   const [a, b] = s.names;
   const long = news?.kind === 'file' ? longWords(session.player.take(s.from, s.to, 'long')) : '';
+  const top = !starting && run.allSaid();
   const files = s.songs.filter((song) => song.audio?.kind === 'file').length;
 
   const label = starting
     ? late
       ? 'Cancel'
-      : `Hear “${a}” go into “${b}”`
+      : run.undecided()
+        ? 'Hear the first transition'
+        : `Hear “${a}” go into “${b}”`
     : news && joins.length
       ? joins.length === 1
         ? 'Hear the new transition'
@@ -479,17 +502,21 @@ function Before({ s, wide, more, setMore }: { s: Stage; wide: boolean; more: boo
           ? news.song === s.from
             ? `Hear it go into “${b}”`
             : `Hear “${a}” go into it`
-          : // Once everything has an answer, there is nothing to carry on with.
-            news?.kind === 'back' && !s.note?.verdict
-            ? `Carry on with “${a}” into “${b}”`
-            : `Hear “${a}” go into “${b}”`;
+          : top
+            ? 'Hear it all from the top'
+            : news?.kind === 'back' && !s.note?.verdict
+              ? `Carry on with “${a}” into “${b}”`
+              : // Another two may well be the first by the time this is pressed.
+                run.undecided()
+                ? 'Hear the first transition'
+                : `Hear “${a}” go into “${b}”`;
 
   return (
     <div className={`before ${news || starting ? 'before-news' : ''}`}>
       {more && news && <More s={s} wide={wide} />}
-      {(news || (starting && late)) && (
+      {(news || (starting && late) || remark) && (
         <div className="before-words">
-          <p>{starting ? 'Finding the first songs. It starts by itself.' : news!.lines.join(' ')}</p>
+          <p>{starting && late ? 'Finding the first songs. It starts by itself.' : remark ? (wide ? remark.text : remark.short) : news?.lines.join(' ')}</p>
           {news && news.kind !== 'back' && !starting && (
             <>
               {history.undo && (
@@ -508,6 +535,7 @@ function Before({ s, wide, more, setMore }: { s: Stage; wide: boolean; more: boo
         <Icon name={starting && late ? 'stop' : 'play'} />
         <span>{label}</span>
         {long && <span className="mono">{long}</span>}
+        {top && <span className="fine">{listeningTime(currentSet(session.store.get()).order.length - 1)}</span>}
       </button>
       {/* One of the two can be heard on its own from here. */}
       {session.player.get().phase !== 'idle' && !starting && <Credits songs={s.songs} short={!wide} />}
@@ -526,12 +554,13 @@ function More({ s, wide }: { s: Stage; wide: boolean }) {
   const { trying } = useRunState();
   const history = useHistory();
   const { from, to, names, note, songs, fit } = s;
+  const { order } = currentSet(useWorkspace());
   const spots = s.take?.pair.spots ?? 0;
   const files = songs.map((song) => song.audio?.kind === 'file');
   const long = session.player.take(from, to, 'long');
 
   return (
-    <div className="player-more" id="player-more">
+    <div className="player-more" id="player-more" role="group" aria-label="More about this transition" tabIndex={-1}>
       {!wide && fit && (
         <p>
           {GRADE_NAME[fit.grade]}: {reasons(fit)}
@@ -559,7 +588,7 @@ function More({ s, wide }: { s: Stage; wide: boolean }) {
         {[from, to].map((id, i) => {
           const on = session.player.isOnSong(id);
           return (
-            <button key={id} type="button" className="button" aria-pressed={on} onClick={() => (on ? session.player.stop() : void session.player.playSong(id))}>
+            <button key={id} type="button" className="button" aria-pressed={on} onClick={() => !pressedTwice(id) && (on ? session.player.stop() : void session.player.playSong(id))}>
               <Icon name={on ? 'stop' : 'play'} size={13} /> Only “{names[i]}”
             </button>
           );
@@ -569,12 +598,17 @@ function More({ s, wide }: { s: Stage; wide: boolean }) {
             Also works
           </button>
         )}
+        {order.includes(to) && order.length > 2 && (
+          <button type="button" className="button" onClick={() => run.aside(to)} title="Take it out of the order, and keep it at hand below the list">
+            Set “{names[1]}” aside
+          </button>
+        )}
         {note?.verdict && (
           <button type="button" className="button" onClick={() => run.forget(from, to)}>
             Clear my answer
           </button>
         )}
-        {!wide && history.undo && (
+        {history.undo && (
           <button type="button" className="button" onClick={() => run.undo()}>
             Undo: {history.undo}
           </button>
@@ -610,7 +644,7 @@ function More({ s, wide }: { s: Stage; wide: boolean }) {
 /** Everything has been gone through: what now? */
 function TheEnd({ example, onOwn }: Props) {
   const { run, session } = useDesk();
-  const { tell, open: openPanel, settings, change } = useUi();
+  const { open: openPanel, settings, change } = useUi();
   const ws = useWorkspace();
   const finder = useFinder();
   const { ends } = useRunState();
@@ -619,12 +653,12 @@ function TheEnd({ example, onOwn }: Props) {
   const works = new Set(pairs.filter(([a, b]) => ws.pairs[pairKey(a, b)]?.verdict === 'works').map(([a, b]) => pairKey(a, b)));
   const silent = set.order.filter((id) => finder.phase(id) === 'stuck');
   // Next to a song without sound there is nothing to hear, so nothing to hear again either.
-  const open = pairs.filter(([a, b]) => !works.has(pairKey(a, b)) && !silent.includes(a) && !silent.includes(b)).length;
+  const { open, unheard } = run.tally();
   // Songs that go well with neither of their neighbours.
   const loose = set.order.filter((id, i) => !works.has(pairKey(set.order[i - 1] ?? '', id)) && !works.has(pairKey(id, set.order[i + 1] ?? '')));
   const box = useRef<HTMLDivElement>(null);
   useTakesFocus(box, '.button-primary');
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'yes' | 'refused' | null>(null);
   const done = works.size === pairs.length;
   // Said once, when there is something worth keeping and nothing playing.
   const [advise] = useState(!example && !settings.toldToSave && works.size >= 3);
@@ -632,37 +666,40 @@ function TheEnd({ example, onOwn }: Props) {
     if (advise) change({ toldToSave: true });
   }, [advise, change]);
 
+  const top = { key: 'top', words: 'Hear it all from the top', play: true, go: () => run.hearAll() };
   /** The first of them that applies is the one to go for. */
   const buttons: ({ key: string; words: string; go: () => void; play?: boolean } | false)[] = example
-    ? [
-        { key: 'own', words: 'Paste your own songs', go: onOwn },
-        { key: 'top', words: 'Hear it all from the top', play: true, go: () => run.hearAll() },
-      ]
+    ? [{ key: 'own', words: 'Paste your own songs', go: onOwn }, top]
     : (() => {
         const copy = {
           key: 'copy',
-          words: copied ? 'Copied' : 'Copy the set list',
+          words: copied === 'yes' ? 'Copied' : copied ? 'The browser did not allow it' : 'Copy the set list',
           go: () =>
             void copySetList(session).then((ok) => {
-              if (!ok) return tell({ lines: ['The browser did not let this page copy. Open the set’s page and copy it from there.'], tone: 'bad' });
-              setCopied(true);
-              run.say('The set list is copied.');
+              setCopied(ok ? 'yes' : 'refused');
+              run.say(ok ? 'The set list is copied.' : 'The browser did not allow it.');
             }),
         };
-        if (done) return [copy, { key: 'top', words: 'Hear it all from the top', play: true, go: () => run.hearAll() }];
+        if (done) return [copy, top];
         const rearrange = open > 1 && { key: 'rearrange', words: 'Rearrange the others and play', play: true, go: () => run.rearrangeRest() };
         const again = open > 0 && { key: 'again', words: open === 1 ? 'Hear the other one again' : `Hear the other ${open} again`, play: true, go: () => run.hearRest() };
         return [
-          ...(set.auto ? [rearrange, again] : [again, rearrange]),
+          // Nobody can say yet whether these are any good, so they come before anything is done about the others.
+          ...(unheard
+            ? [{ key: 'unheard', words: unheard === 1 ? 'Hear the one not heard yet' : `Hear the ${unheard} not heard yet`, play: true, go: () => run.hearUnheard() }, rearrange]
+            : set.auto
+              ? [rearrange, again]
+              : [again, rearrange]),
           silent.length > 0 && { key: 'silent', words: `Find ${silent.length === 1 ? 'its sound' : 'their sound'}`, go: () => openPanel({ kind: 'song', id: silent[0] }) },
-          ends > 1 && loose.length > 0 && works.size > 0 && { key: 'loose', words: `Set ${plural(loose.length, 'leftover song')} aside`, go: () => run.asideAll(loose) },
+          ends > 1 && !unheard && loose.length > 0 && works.size > 0 && { key: 'loose', words: `Set ${plural(loose.length, 'leftover song')} aside`, go: () => run.asideAll(loose) },
           copy,
+          pairs.length > 1 && top,
         ];
       })();
 
   return (
     <div className="the-end" ref={box}>
-      <p className="the-end-words">{endWords(works.size, pairs.length)}</p>
+      <p className="the-end-words">{endWords(works.size, pairs.length, unheard)}</p>
       {!example && silent.length > 0 && (
         <p>{silent.length === 1 ? `“${songName(ws.songs[silent[0]])}” has no sound, so what goes into it and comes after it could not be heard.` : `${silent.length} songs have no sound, so what goes into them and comes after them could not be heard.`}</p>
       )}

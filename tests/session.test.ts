@@ -5,6 +5,8 @@ import { FEATURE_VERSION, fileId, trackName, type LibraryTrack } from '../src/li
 import { parseSongIndex } from '../src/lib/links';
 import type { AppleSource, FoundSong } from '../src/lib/sources/apple';
 import { readTags } from '../src/lib/tags';
+import { analyzeFeatures } from '../src/lib/dsp/analyze';
+import type { MusicalKey } from '../src/lib/camelot';
 import type { FrameFeatures } from '../src/lib/types';
 import { saveCopy } from '../src/set/backup';
 import { addSongs, createSet, currentSet, fromTrack, openSet, patchSong, placeSong, renameSet, type SetSong } from '../src/set/model';
@@ -13,7 +15,13 @@ import type { ImportedFile } from '../src/useLibrary';
 import { demoExcerpts } from './helpers';
 
 let features: FrameFeatures;
-beforeAll(() => void ({ features } = demoExcerpts('glasshouse', 40)[0]));
+/** The key that is heard in every file that is measured here. */
+let heard: MusicalKey;
+beforeAll(() => {
+  ({ features } = demoExcerpts('glasshouse', 40)[0]);
+  const { pc, mode } = analyzeFeatures(features).key;
+  heard = { pc, mode };
+});
 afterEach(() => void vi.useRealTimers());
 
 const letters = (text: string): number[] => [...text].map((c) => c.charCodeAt(0));
@@ -25,7 +33,6 @@ function mp3(name: string, { title = '', artist = '', bpm = '', key = '' } = {})
 }
 
 const am = { pc: 9, mode: 'minor' } as const;
-/** What is heard in every file that is measured here. */
 const em = { pc: 4, mode: 'minor' } as const;
 const gm = { pc: 7, mode: 'minor' } as const;
 /** What every clip turns out to be: 124 beats a minute, in A minor. */
@@ -45,7 +52,7 @@ const track = (id: string, more: Partial<LibraryTrack> = {}): LibraryTrack => ({
 async function visit(pasted = LIST, saved: LibraryTrack[] = [], { libraryLate = false } = {}) {
   const session = new Session({
     storage: null,
-    apple: { waiting: 0, answering: async () => true, search: async (words: string) => SHOP.filter((s) => `${s.artist} ${s.title}` === words) } as unknown as AppleSource,
+    apple: { waiting: 0, answering: async () => true, search: async (words: string) => SHOP.filter((s) => `${s.artist} ${s.title}` === words), byIds: async (ids: string[]) => new Map(SHOP.filter((s) => ids.includes(s.id)).map((s) => [s.id, s])) } as unknown as AppleSource,
     engine: { stop: () => undefined } as unknown as MixEngine,
     country: 'us',
     table: async () => parseSongIndex({ source: 'test', songs: [] }),
@@ -58,6 +65,7 @@ async function visit(pasted = LIST, saved: LibraryTrack[] = [], { libraryLate = 
   const saveReanalysed = vi.fn(async () => undefined);
   const port: LibraryPort = {
     tracks: [],
+    persistent: true,
     open: async (id) => (stored.get(id)?.hasAudio ? { track: stored.get(id)!, payload: { features, waveform: {} as ReadySong['waveform'] }, audio: new Blob() } : null),
     addFiles: (files, onFile) => files.forEach((file) => waiting.set(file.name, onFile!)),
     saveReanalysed,
@@ -82,12 +90,12 @@ async function visit(pasted = LIST, saved: LibraryTrack[] = [], { libraryLate = 
     saveReanalysed,
     /** Where the sound of each song comes from. */
     sources: () => songs().map((s) => `${s.title}: ${s.audio?.kind ?? 'nothing'}`),
-    /** These files have been read and saved, or read and found to be too large to keep. */
+    /** These files have been read and saved, or read and found to be too large to keep for another visit. */
     arrive: async (files: File[], { heardFirst = true, kept = true } = {}) => {
       for (const file of files) {
         const { bpm, key, ...name } = await readTags(file);
         const id = fileId(file);
-        stored.set(id, stored.get(id) ?? track(id, { ...trackName(file.name, name), key: key ?? em, tags: { bpm, key }, hasAudio: kept }));
+        stored.set(id, stored.get(id) ?? track(id, { ...trackName(file.name, name), key: key ?? em, tags: { bpm, key }, ...(kept ? {} : { onlyNow: true }) }));
         if (heardFirst) hear();
         waiting.get(file.name)!({ file, track: stored.get(id)!, problem: null });
         if (!heardFirst) hear();
@@ -123,7 +131,7 @@ describe('a file dropped on the set', () => {
     expect(v.sources()).toEqual(CLIPS);
     await v.arrive([file]);
     expect(v.sources()).toEqual(['Losing It: apple', 'Glue: file', 'Freed From Desire: apple']);
-    expect(v.named('Glue')).toMatchObject({ id: before.id, audio: { id: fileId(file) }, key: em });
+    expect(v.named('Glue')).toMatchObject({ id: before.id, audio: { id: fileId(file) }, key: heard });
     expect(v.session.reading()).toBe(0);
     expect(v.session.store.undoLabel).toBe('Used your own file for “Glue”');
     v.session.store.undo();
@@ -154,7 +162,7 @@ describe('a file dropped on the set', () => {
     const doubts = v.session.doubtful();
     expect(doubts).toEqual([{ fileName: file.name, row, song: v.named('Freed From Desire').id }]);
     expect(v.sources()).toEqual([...CLIPS, 'Freed From Desire (Mochakk Edit): file']);
-    v.session.settleDoubt(doubts[0], true);
+    v.session.settleDoubts([doubts[0]], true);
     expect(v.session.doubtful()).toEqual([]);
     expect(v.sources()).toEqual(['Losing It: apple', 'Glue: apple', 'Freed From Desire: file']);
     expect(v.named('Freed From Desire').asked.key).toEqual(gm);
@@ -168,13 +176,42 @@ describe('a file dropped on the set', () => {
     const v = await visit();
     const file = mp3('Gala - Freed From Desire (Mochakk Edit).mp3');
     await v.session.bringFiles([file]);
-    v.session.settleDoubt(v.session.doubtful()[0], true);
+    v.session.settleDoubts(v.session.doubtful(), true);
     expect(v.sources()).toEqual(CLIPS);
     expect(v.session.isReading(v.named('Freed From Desire').id)).toBe(true);
     await v.arrive([file]);
     expect(v.sources()).toEqual(['Losing It: apple', 'Glue: apple', 'Freed From Desire: file']);
     v.session.store.undo();
     expect(v.sources()).toEqual([...CLIPS, 'Freed From Desire (Mochakk Edit): file']);
+  });
+
+  it('finds its song under a name that somebody has saved it under', async () => {
+    const v = await visit();
+    const files = [mp3('fisher_-_losing_it_final2.mp3'), mp3('10 Bicep - Glue.mp3'), mp3('gala - freed from desire v3 320kbps.mp3')];
+    expect(await v.session.bringFiles(files)).toMatchObject({ added: [], replacing: [v.named('Losing It').id, v.named('Glue').id, v.named('Freed From Desire').id] });
+  });
+
+  it('is known by its title where only one song is called that, but not by a single word', async () => {
+    const v = await visit();
+    const files = [mp3('Freed From Desire.mp3'), mp3('02 Losing It.mp3'), mp3('Glue.mp3')];
+    expect(await v.session.bringFiles(files)).toMatchObject({ replacing: [v.named('Freed From Desire').id, v.named('Losing It').id] });
+    expect(v.session.doubtful().map((d) => [d.fileName, d.song])).toEqual([['Glue.mp3', v.named('Glue').id]]);
+  });
+
+  it('is asked about once for all when many are named a little differently', async () => {
+    const v = await visit();
+    const files = [mp3('FISHER - Losing It (Mochakk Edit).mp3'), mp3('10 Glue.mp3'), mp3('Gala - Freed From Desire (Mochakk Edit).mp3')];
+    await v.session.bringFiles(files);
+    expect(v.session.doubtful().map((d) => d.song)).toEqual([v.named('Losing It').id, v.named('Glue').id, v.named('Freed From Desire').id]);
+    // Two have been read by the time the answer comes, and one has not.
+    await v.arrive(files.slice(0, 2));
+    v.session.settleDoubts(v.session.doubtful(), true);
+    expect(v.session.doubtful()).toEqual([]);
+    expect(v.songs()).toHaveLength(3);
+    await v.arrive(files.slice(2));
+    expect(v.sources()).toEqual(['Losing It: file', 'Glue: file', 'Freed From Desire: file']);
+    while (v.session.store.undoLabel?.startsWith('Used')) v.session.store.undo();
+    expect(v.sources()).toEqual([...CLIPS, 'Losing It (Mochakk Edit): file', '10 Glue: file', 'Freed From Desire (Mochakk Edit): file']);
   });
 
   it('stays a song of its own when it is another one after all', async () => {
@@ -184,7 +221,7 @@ describe('a file dropped on the set', () => {
     await v.session.bringFiles([file]);
     await v.arrive([file]);
     expect(v.sources()).toEqual([...CLIPS, 'Free From Desires: file']);
-    v.session.settleDoubt(v.session.doubtful()[0], false);
+    v.session.settleDoubts(v.session.doubtful(), false);
     await v.another();
     expect(v.session.doubtful()).toEqual([]);
     expect(v.sources()).toEqual([...CLIPS, 'Free From Desires: file']);
@@ -218,16 +255,14 @@ describe('a file dropped on the set', () => {
     ]);
   });
 
-  it('leaves the clip in place when this browser has no room for it, and is looked for as a clip when it is a new song', async () => {
+  it('plays as well when this browser has no room for it, which is said once', async () => {
     const v = await visit('Bicep - Glue');
     const files = [mp3('Bicep - Glue.wav'), mp3('FISHER - Losing It.wav')];
     await v.session.bringFiles(files);
     await v.arrive(files, { kept: false });
-    expect(v.sources()).toEqual(['Glue: apple', 'Losing It: apple']);
+    expect(v.sources()).toEqual(['Glue: file', 'Losing It: file']);
     expect(v.songs().map((s) => v.session.finder.phase(s.id))).toEqual(['ready', 'ready']);
-    expect(v.session.fileTroubles()).toEqual(files.map((file) => `“${file.name}” was read, but this browser has no room left to keep it.`));
-    // Nothing has become of the first one, so there is nothing to undo either.
-    expect(v.session.store.undoLabel).toBe('Added 1 song');
+    expect(v.session.fileTroubles()).toEqual(['This browser has no room left to keep all of your files. Those it could not keep play until you close the page. Add them again next time.']);
   });
 
   it('leaves nothing behind when it cannot be read, although another set has been opened meanwhile', async () => {
@@ -514,13 +549,16 @@ describe('the saved library', () => {
     expect(v.named('Glue').problem).toBeUndefined();
   });
 
-  it('gives a song its file again that had been missed for a while', async () => {
+  it('plays a song from its clip while its file is missed, and from the file again when that is back', async () => {
     const v = await visit('');
     v.session.store.learn((ws) => addSongs(ws, [glue]).ws);
     v.session.finder.prefer([v.named('Glue').id]);
-    await vi.waitFor(() => expect(v.named('Glue').problem).toBe('file-gone'));
+    await vi.waitFor(() => expect(v.sources()).toEqual(['Glue: apple']));
+    await v.settled();
+    expect(v.named('Glue')).toMatchObject({ file: 'another', problem: undefined });
     await v.another();
-    expect(v.named('Glue').problem).toBeUndefined();
+    expect(v.sources()).toEqual(['Glue: file']);
+    expect(v.named('Glue').file).toBeUndefined();
   });
 
   it('still opens a track that an older version has saved', async () => {
@@ -582,8 +620,11 @@ describe('a copy of all sets', () => {
     const report = await v.session.bringFiles(when === 'together with it' ? [...files, copyOf(before)] : [copyOf(before)]);
     expect(report).toMatchObject({ added: [], opened: { sets: 1, songs: 3 } });
     if (when === 'after they have been missed') {
+      // They play from their clips meanwhile.
+      expect(report.opened?.missing).toBe(2);
       v.session.finder.prefer([v.named('Losing It').id, v.named('Glue').id]);
-      await vi.waitFor(() => expect(v.songs().map((s) => s.problem)).toEqual(['file-gone', 'file-gone', undefined]));
+      await v.settled();
+      expect(v.sources()).toEqual(CLIPS);
     }
     const { replacing } = when === 'together with it' ? report : await v.session.bringFiles(files);
     expect(replacing).toEqual([v.named('Losing It').id, v.named('Glue').id]);
@@ -591,12 +632,12 @@ describe('a copy of all sets', () => {
     expect(v.sources()).toEqual(['Losing It: file', 'Glue: file', 'Freed From Desire: apple']);
     expect(v.songs().map((s) => s.problem)).toEqual([undefined, undefined, undefined]);
     expect((await v.measured('Losing It')).key).toMatchObject(gm);
-    expect((await v.measured('Glue')).key).toMatchObject(em);
+    expect((await v.measured('Glue')).key).toMatchObject(heard);
     // The songs were to play from these files before, so there is nothing to take back.
     expect(v.session.store.undoLabel).toBe('Opened a copy');
   });
 
-  it('keeps a song whose file cannot be read here', async () => {
+  it('plays a song from its clip when its file cannot be read here', async () => {
     const before = await visit();
     const file = mp3('Bicep - Glue.m4a');
     await before.session.bringFiles([file]);
@@ -605,7 +646,7 @@ describe('a copy of all sets', () => {
     await v.session.bringFiles([copyOf(before)]);
     await v.session.bringFiles([file]);
     v.fail(file, 'is Apple Lossless, which this browser cannot play. A FLAC, WAV or MP3 copy will work');
-    expect(v.sources()).toEqual(['Losing It: apple', 'Glue: file', 'Freed From Desire: apple']);
+    expect(v.sources()).toEqual(CLIPS);
     expect(v.session.fileTroubles()).toHaveLength(1);
   });
 

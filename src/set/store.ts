@@ -74,10 +74,14 @@ export class SetStore {
     return () => this.listeners.delete(listener);
   };
 
+  /** Whether what is here came from another tab, and nobody has done anything in this one since. */
+  borrowed = false;
+
   /** Something the person did. Can be undone. */
   act(label: string, change: (ws: Workspace) => Workspace, mark?: unknown, group?: string): boolean {
     let next = change(this.ws);
     if (next === this.ws) return false;
+    this.borrowed = false;
     // An answer belongs to two songs and not to a set, but it was given while working on this one.
     if (next.sets === this.ws.sets && next.current === this.ws.current && next.pairs !== this.ws.pairs) next = touchSet(next);
     const songs = changedSongs(this.ws, next);
@@ -194,6 +198,7 @@ export class SetStore {
     }
     if (!ws) return;
     this.lastSaved = raw;
+    this.borrowed = true;
     // Keep looking at the same set as before, if it still exists.
     const current = currentSet(this.ws).id;
     this.ws = ws.sets.some((s) => s.id === current) ? { ...ws, current } : ws;

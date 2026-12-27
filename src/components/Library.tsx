@@ -194,7 +194,7 @@ export function Library({ library, onDeck, onLoad, onAddToSet, onSuggest }: Prop
                     <strong>{t.title}</strong>
                     <span>
                       {t.artist ? `${t.artist} · ` : ''}
-                      {t.kind === 'link' ? 'Tempo and key only, no audio' : t.hasAudio ? `${formatTime(t.duration)} · ${t.bars} bars` : 'Analysis saved, add the file again to play it'}
+                      {t.kind === 'link' ? 'Tempo and key only, no audio' : t.hasAudio ? `${formatTime(t.duration)} · ${t.bars} bars${t.onlyNow && library.persistent ? ' · here until you close this page' : ''}` : 'Analysis saved, add the file again to play it'}
                     </span>
                   </div>
                   <div className="rec-facts">

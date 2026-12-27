@@ -1,10 +1,12 @@
 import type { ArcId } from '../lib/order';
 import { GRADE_NAME, type AuditionLength, type MixStyle } from '../lib/pair';
+import { otherPlaces } from '../lib/places';
 import { bestOrder, followUps, growOrder, numbersFit, sortable, sounds, type FollowUp } from './arrange';
 import { onlyExamples } from './bring';
 import type { Finder } from './finder';
 import { addPair, bringBehind, chainFrom, changeOvers, currentSet, notePair, orderAsPasted, pairKey, placeSong, removeSong, setAside, setAuto, setOrder, splitPair, verdictOn, type PairNote, type Workspace } from './model';
 import type { Player, Playing } from './player';
+import { DOUBLE_PRESS_MS, TOO_SOON_MS, Presses } from './press';
 import type { SetStore } from './store';
 import { backWords, endWords, workCount } from './words';
 
@@ -75,13 +77,15 @@ export interface RunState {
 export interface RunDeps {
   store: SetStore;
   finder: Pick<Finder, 'phase' | 'progress' | 'subscribe' | 'ready' | 'fix'>;
-  player: Pick<Player, 'playPair' | 'stop' | 'get' | 'anticipate' | 'onFinished' | 'onInterrupted' | 'isOn' | 'wake' | 'progress'> & Partial<Pick<Player, 'keyLock'>>;
+  player: Pick<Player, 'playPair' | 'stop' | 'get' | 'anticipate' | 'onFinished' | 'onInterrupted' | 'isOn' | 'wake' | 'progress' | 'take'> & Partial<Pick<Player, 'keyLock'>>;
   now?: () => number;
 }
 
 interface Mark {
   at: Place | null;
   tried: string[];
+  /** Whether the order was a finished one, or was to be looked at once more when all songs are in. */
+  full: boolean;
 }
 
 const START: RunState = {
@@ -103,8 +107,6 @@ const START: RunState = {
   remark: null,
   ends: 0,
 };
-/** A second press this soon is a slip of the finger, about something nobody has heard yet. */
-const DOUBLE_PRESS_MS = 400;
 /** The pause between two change-overs that play by themselves. */
 const BREATH_MS = 400;
 /** Songs that can be heard, with known numbers, that are enough to choose a good first pair from. */
@@ -133,20 +135,31 @@ export class Run {
   private lastStir = -Infinity;
   /** What the person is in the middle of, during which no row may move. */
   private occupied = new Set<string>();
+  /** A step is being taken back or done again: songs that come back with it are not new ones to be sorted in. */
+  private returning = false;
   private lastAnswer = -Infinity;
+  /** When sound was last asked for by a press. The buttons may have changed places under the finger since. */
+  private lastStart = -Infinity;
   /** The change-over that ended just before this one began by itself. People answer a moment late. */
   private justEnded: Pick<RunState, 'at' | 'trying' | 'tried' | 'joins' | 'joinCount'> | null = null;
   /** Change-overs to go through once more whatever was said about them. What was said stays until it is answered anew. */
   private round: Set<string> | null = null;
+  /** Only what nobody has listened to yet is gone through, not what was heard and left open. */
+  private unheardOnly = false;
+  /** Change-overs that turned out to have too little sound to mix. */
+  private tooShort = new Set<string>();
   /** Follow-ups in the order they had when this place was reached, so that the list does not move while it is used. */
   private ranking: { from: string; known: number; ids: string[] } | null = null;
   /** Change-overs there were before a series of moves. */
   private before: Set<string> | null = null;
   /** Which way things go by themselves: on through the set, or on through the alternatives. */
   private heading: 'on' | 'other' = 'on';
+  /** Playing the whole set from the top, which goes on until Stop or the end. */
+  private throughout = false;
+  private presses = new Presses(() => this.now());
   private stops: (() => void)[] = [];
   /** The song whose bar lines are being moved, and where, so that pressing again goes on with the same one. */
-  private shifting: { from: string; to: string; id: string; times: number } | null = null;
+  private shifting: { from: string; to: string; id: string; places: number[]; beat: number; start: number; tries: number } | null = null;
 
   constructor(private deps: RunDeps) {
     const ws = deps.store.get();
@@ -199,7 +212,7 @@ export class Run {
   }
 
   /** For the eyes, on the player for a moment. `short` is for a phone. */
-  private remark(text: string, short: string): void {
+  remark(text: string, short = text): void {
     this.set({ remark: { text, short, n: (this.state.remark?.n ?? 0) + 1 } });
   }
 
@@ -235,9 +248,12 @@ export class Run {
     });
   }
 
-  /** Whether both songs have a sound, or may still get one. */
+  /** Whether both songs have a sound, or may still get one, and enough of it. */
   private playable(from: string, to: string): boolean {
-    return this.deps.finder.phase(from) !== 'stuck' && this.deps.finder.phase(to) !== 'stuck';
+    const { finder, player } = this.deps;
+    // One of them may have a longer recording by now.
+    if (this.tooShort.has(pairKey(from, to)) && !player.take(from, to)) return false;
+    return finder.phase(from) !== 'stuck' && finder.phase(to) !== 'stuck';
   }
 
   /** The first change-over from a place on that still wants an answer. Those with a silent song are passed over. */
@@ -250,6 +266,12 @@ export class Run {
       if (wants && this.playable(from, to)) return { from, to };
     }
     return null;
+  }
+
+  /** The next one that wants an answer: from a place on, and then what was never come to above it. */
+  private nextOpen(start: number): Place | null {
+    if (this.throughout) return this.open(start, 'any');
+    return this.open(start, this.unheardOnly ? 'unheard' : 'unanswered') ?? this.open(0, 'unheard');
   }
 
   private top(): Place | null {
@@ -273,16 +295,21 @@ export class Run {
       this.waitedFrom = null;
       this.firstOrder = this.fullOrder = set.order.length > 1 && (known || this.decided(ws));
       this.hold();
+      this.throughout = this.unheardOnly = false;
+      this.round = null;
       this.deps.player.stop();
       this.set({ ...START, rolling: this.state.rolling, quiet: this.state.quiet, said: this.state.said, at: this.top() });
       return;
     }
-    if (set.order.length > this.size) {
+    if (set.order.length > this.size && !this.returning) {
       this.fullOrder = false;
       if (this.state.fresh && !this.decided(ws)) this.firstOrder = false;
       if (this.state.over) this.set({ over: false });
     }
     this.size = set.order.length;
+    // Of the new transitions that wait to be heard, only those that are still in the set.
+    const joins = this.state.joins.filter(([a, b]) => set.order.some((id, i) => id === a && set.order[i + 1] === b));
+    if (joins.length < this.state.joins.length) this.set({ joins, joinCount: Math.max(0, this.state.joinCount - (this.state.joins.length - joins.length)) });
     const { at, trying } = this.state;
     if (this.state.fresh) {
       const top = this.top();
@@ -328,7 +355,7 @@ export class Run {
     if (this.state.fresh && this.state.at && !this.playable(this.state.at.from, this.state.at.to)) this.check();
     const ws = store.get();
     const set = currentSet(ws);
-    if (!set.auto || set.order.length < 3 || (this.firstOrder && this.fullOrder)) return;
+    if (this.returning || !set.auto || set.order.length < 3 || (this.firstOrder && this.fullOrder)) return;
     const { busy } = finder.progress();
     if (!this.firstOrder) {
       this.waitedFrom ??= this.now();
@@ -411,7 +438,7 @@ export class Run {
   }
 
   /** True while it is still open which two songs come first. */
-  private undecided(): boolean {
+  undecided(): boolean {
     const set = currentSet(this.deps.store.get());
     return this.state.fresh && !this.firstOrder && set.auto && set.order.length > 2;
   }
@@ -423,6 +450,7 @@ export class Run {
 
   /** Play what is on the player. Call it from a press. */
   play(length: AuditionLength = this.usualLength()): void {
+    this.lastStart = this.now();
     // What the page has put here by itself is passed over when it has no sound. What somebody chose stays, and says why.
     this.sound(this.state.fresh, length);
   }
@@ -449,20 +477,25 @@ export class Run {
     });
   }
 
-  /** A song that listening has come to turned out to have no sound: go on to one that has. */
+  /** A song that listening has come to turned out to have no sound, or too little: go on to one that has. */
   private passOver({ from, to }: Place): boolean {
     const { at, trying, joins, rolling } = this.state;
-    const { now, problem } = this.deps.player.get();
-    if (problem !== 'no-sound' || now?.kind !== 'pair' || now.from !== from || now.to !== to || at?.from !== from || at.to !== to) return false;
+    const { now, problem, about } = this.deps.player.get();
+    if ((problem !== 'no-sound' && problem !== 'too-short') || now?.kind !== 'pair' || now.from !== from || now.to !== to || at?.from !== from || at.to !== to) return false;
+    if (problem === 'too-short') this.tooShort.add(pairKey(from, to));
     const { phase } = this.deps.finder;
     // With the network gone, everything is stuck, and going on would only run to the end.
     if (!currentSet(this.deps.store.get()).order.some((id) => phase(id) !== 'stuck' && id !== from && id !== to)) return false;
-    const silent = phase(to) === 'stuck' ? to : from;
-    const what = `There is no sound for ${this.name(silent)}.`;
+    const silent = about[0] ?? (phase(to) === 'stuck' ? to : from);
+    const what = problem === 'too-short' ? `${this.name(silent)} is too short to mix.` : `There is no sound for ${this.name(silent)}.`;
     if (joins.length > 1) this.playJoin(joins.slice(1), what);
     else if (trying && silent === to) this.tryNext(what);
     else {
-      const next = this.open(this.index() + 1, rolling ? 'any' : 'unanswered');
+      const next = rolling ? this.open(this.index() + 1, 'any') : this.nextOpen(this.index() + 1);
+      if (!next && (rolling || this.throughout)) {
+        this.finish(what);
+        return true;
+      }
       if (!next) return false;
       this.look(next.from, next.to);
       this.sayNext(what);
@@ -474,7 +507,7 @@ export class Run {
   /** What an answer or a step leads to: the next sound, or silence for those who want to press play themselves. */
   private playOn(): void {
     const { at, quiet } = this.state;
-    if (quiet) {
+    if (quiet && !this.throughout) {
       this.stop();
       if (at) void this.deps.player.anticipate([[at.from, at.to]]);
     }
@@ -484,6 +517,7 @@ export class Run {
 
   stop(): void {
     this.hold();
+    this.throughout = false;
     if (this.state.starting || this.state.listening) this.set({ starting: false, listening: false });
     this.deps.player.stop();
   }
@@ -491,13 +525,22 @@ export class Run {
   /** A call came in, or the screen went off. It does not start again by itself. */
   private interrupted = (): void => {
     this.hold();
+    this.throughout = false;
     if (this.state.starting || this.state.listening) this.set({ starting: false, listening: false });
   };
 
   toggle(): void {
+    if (this.presses.twice('play')) return;
     if (this.sounding() || this.nextTimer || this.state.starting) this.stop();
     else if (this.state.news && this.state.joins.length) this.playJoins();
+    else if (this.allSaid()) this.hearAll();
     else this.play();
+  }
+
+  /** Somebody has come back to a set in which every change-over has an answer. What is left is to hear it as a whole. */
+  allSaid(): boolean {
+    const pairs = changeOvers(currentSet(this.deps.store.get()));
+    return this.state.news?.kind === 'back' && pairs.length > 1 && pairs.every(([a, b]) => this.note(a, b)?.verdict);
   }
 
   /** Whether a change-over is playing or about to. */
@@ -506,8 +549,11 @@ export class Run {
     return phase !== 'idle' && now?.kind === 'pair';
   }
 
-  /** Put a change-over on the player. It need not be one of the set: then it is being tried. */
-  look(from: string, to: string): void {
+  /**
+   * Put a change-over on the player. It need not be one of the set: then it is
+   * being tried. `picked`: by hand, so of all that were tried here it is the last.
+   */
+  look(from: string, to: string, picked = false): void {
     const { order } = currentSet(this.deps.store.get());
     const i = order.indexOf(from);
     if (i < 0 || from === to) return;
@@ -515,25 +561,40 @@ export class Run {
     this.justEnded = null;
     const trying = order[i + 1] !== to;
     const { at } = this.state;
-    const tried = at?.from === from ? [...new Set([...this.state.tried, at.to])] : order[i + 1] ? [order[i + 1]] : [];
+    const before = at?.from === from ? [...new Set([...this.state.tried, at.to])] : order[i + 1] ? [order[i + 1]] : [];
+    const tried = picked || !before.includes(to) ? [...before.filter((id) => id !== to), to] : before;
     this.heading = trying ? 'other' : 'on';
-    this.set({ at: { from, to }, fresh: false, starting: false, news: null, trying, tried: tried.includes(to) ? tried : [...tried, to], joins: [], joinCount: 0, over: false, exhausted: false });
+    this.set({ at: { from, to }, fresh: false, starting: false, news: null, trying, tried, joins: [], joinCount: 0, over: false, exhausted: false });
   }
 
   /** Play this one, because somebody asked for just this one. */
   playAt(from: string, to: string): void {
-    this.look(from, to);
+    this.lastStart = this.now();
+    this.throughout = false;
+    this.look(from, to, true);
     this.sound(false);
     this.refineSoon();
   }
 
+  /** The button of a change-over in a list: plays it, or stops it. `trying`: in the list of what could follow. */
+  press(from: string, to: string, trying = false): void {
+    if (this.presses.twice(pairKey(from, to))) return;
+    if (this.deps.player.isOn(from, to)) this.stop();
+    else if (trying) this.tryOut(to, from);
+    else this.playAt(from, to);
+  }
+
   /**
-   * Exactly one change-over on or back, without answering. Back from a song that
-   * is being tried is the one tried before it, and in the end the one whose
-   * place it is. It plays while somebody is listening; otherwise it only moves.
+   * Exactly one change-over on or back, without answering. Songs that were tried
+   * in a place are gone through on the way, back as well as on. It plays while
+   * somebody is listening; otherwise it only moves.
    */
-  step(by: 1 | -1, play = this.state.listening && !this.state.quiet): void {
-    const { at, trying, tried, joins, over } = this.state;
+  step(by: 1 | -1, play = this.state.listening && (!this.state.quiet || this.throughout)): void {
+    this.go(by, play, true);
+  }
+
+  private go(by: 1 | -1, play: boolean, throughTried: boolean): void {
+    const { at, tried, joins, over } = this.state;
     if (!at || (over && by > 0)) return;
     const arrive = (what: string) => {
       const { from, to } = this.state.at!;
@@ -551,11 +612,16 @@ export class Run {
       this.set({ at: { from, to }, tried: [to], joins: joins.slice(1), news: null, exhausted: false });
       return arrive('Next:');
     }
-    const before = trying && by < 0 ? tried[tried.indexOf(at.to) - 1] : undefined;
-    if (before !== undefined) {
-      this.look(at.from, before);
-      return arrive('Back to');
+    // One that has been removed since is passed over.
+    const { order, crate } = currentSet(this.deps.store.get());
+    const place = tried.indexOf(at.to);
+    const heard = !throughTried || place < 0 ? [] : by > 0 ? tried.slice(place + 1) : tried.slice(0, place).reverse();
+    const other = heard.find((id) => order.includes(id) || crate.includes(id));
+    if (other !== undefined) {
+      this.look(at.from, other);
+      return arrive(by > 0 ? 'Next:' : 'Back to');
     }
+    if (by > 0) this.round?.delete(pairKey(at.from, at.to));
     const pairs = changeOvers(currentSet(this.deps.store.get()));
     const i = this.index();
     let j = i + by;
@@ -575,18 +641,25 @@ export class Run {
     this.say(at ? `${what} Next: ${this.name(at.from)} into ${this.name(at.to)}.` : what);
   }
 
-  /** How many change-overs of the set work, and how many there are. */
-  private tally(): { works: number; all: number } {
+  /**
+   * How the change-overs of the set stand: how many there are, how many work, how
+   * many of the others can be heard, and to how many of those nobody has listened.
+   */
+  tally(): { all: number; works: number; open: number; unheard: number } {
     const pairs = changeOvers(currentSet(this.deps.store.get()));
-    return { works: pairs.filter(([a, b]) => this.note(a, b)?.verdict === 'works').length, all: pairs.length };
+    const others = pairs.filter(([a, b]) => this.note(a, b)?.verdict !== 'works');
+    const open = others.filter(([a, b]) => this.playable(a, b));
+    const unheard = open.filter(([a, b]) => !this.note(a, b)?.verdict && !this.note(a, b)?.heard);
+    return { all: pairs.length, works: pairs.length - others.length, open: open.length, unheard: unheard.length };
   }
 
   private finish(what = ''): void {
-    const { works, all } = this.tally();
+    const { works, all, unheard } = this.tally();
     this.stop();
     this.round = null;
+    this.unheardOnly = false;
     this.set({ over: true, joins: [], joinCount: 0, news: null, ends: this.state.ends + 1 });
-    this.say(`${what} ${endWords(works, all)}`.trim());
+    this.say(`${what} ${endWords(works, all, unheard)}`.trim());
     this.refineSoon();
   }
 
@@ -603,7 +676,7 @@ export class Run {
     const next: [string, string][] = [];
     if (joins.length > 1) next.push(joins[1]);
     const other = this.nextToTry();
-    const on = trying ? null : this.open(this.index() + 1);
+    const on = trying ? null : this.state.rolling ? this.open(this.index() + 1, 'any') : this.nextOpen(this.index() + 1);
     if (this.heading === 'other' && other) next.push([at.from, other]);
     if (on) next.push([on.from, on.to]);
     if (this.heading === 'on' && other) next.push([at.from, other]);
@@ -621,28 +694,45 @@ export class Run {
         this.justEnded = { at, trying, tried, joins, joinCount };
       }, BREATH_MS);
     };
-    if (joins.length) {
-      const [, ...rest] = joins;
-      if (rest.length) later(() => this.playJoin(rest));
-      else this.set({ joins: [], joinCount: 0 });
-    } else if (rolling && !this.state.quiet) {
-      if (this.heading === 'on') later(() => this.step(1, true));
-      else if (tried.length < TRIES_ALONE) later(() => this.tryNext());
-    }
+    const alone = rolling && !this.state.quiet;
+    if (joins.length > 1) {
+      if (alone) {
+        later(() => {
+          // One of them may have gone from the set in this moment.
+          const rest = this.state.joins.filter((join) => join !== joins[0]);
+          if (rest.length) this.playJoin(rest);
+        });
+      }
+    } else if (joins.length) this.set({ joins: [], joinCount: 0 });
+    else if (this.heading === 'on') {
+      if (alone || this.throughout) later(() => this.go(1, true, false));
+    } else if (alone && tried.length < TRIES_ALONE) later(() => this.tryNext());
     this.refineSoon();
   };
 
   setRolling(rolling: boolean): void {
-    if (!rolling) this.hold();
+    if (rolling === this.state.rolling) return;
+    if (!rolling && !this.throughout) this.hold();
     this.set({ rolling });
   }
 
   setQuiet(quiet: boolean): void {
-    if (quiet) this.hold();
+    if (quiet === this.state.quiet) return;
+    if (quiet && !this.throughout) this.hold();
     this.set({ quiet });
   }
 
   // ── Answers ───────────────────────────────────────────────────────────────
+
+  /**
+   * Whether there is a question to answer. Before the first play, and after a
+   * change of the list, the player is one wide button and nobody has heard
+   * anything yet, so a key must not answer either.
+   */
+  asking(): boolean {
+    const { at, over, starting, fresh, news } = this.state;
+    return at !== null && !over && !starting && ((!fresh && !news) || this.deps.player.isOn(at.from, at.to));
+  }
 
   /**
    * Which change-over an answer is about: the one on the player, or the one
@@ -662,22 +752,23 @@ export class Run {
     return before.at;
   }
 
-  private slip(): boolean {
+  /** A press that comes too soon after the one before to be about what has begun since. */
+  private slip(soon = TOO_SOON_MS): boolean {
     const now = this.now();
-    if (now - this.lastAnswer < DOUBLE_PRESS_MS) return true;
+    if (now - Math.max(this.lastAnswer, this.lastStart) < soon) return true;
     this.lastAnswer = now;
     return false;
   }
 
   private mark(): Mark {
-    return { at: this.state.at, tried: this.state.tried };
+    return { at: this.state.at, tried: this.state.tried, full: this.fullOrder };
   }
 
-  /** On to the next change-over from a place on that wants an answer, or to the end. */
+  /** On to the next change-over that wants an answer, or to the end once there is none. */
   private goOn(what: string, from: number): void {
     const { joins } = this.state;
     if (joins.length > 1) return this.playJoin(joins.slice(1), what);
-    const next = this.open(from);
+    const next = this.nextOpen(from);
     if (!next) return this.finish(what);
     this.look(next.from, next.to);
     this.sayNext(what);
@@ -718,12 +809,13 @@ export class Run {
         : `Works. ${workCount(works, all)}.`,
       currentSet(store.get()).order.indexOf(to),
     );
+    if (parted) this.remark(`“${this.name(to)}” was kept after “${this.name(parted)}”. That place is open again.`, `Open again: after “${this.name(parted)}”.`);
     this.refineSoon(trying);
   }
 
   /** Hear the next best song in this place. Says nothing about the one that was heard. */
   another(): void {
-    if (!this.state.at || this.state.over || this.slip()) return;
+    if (!this.state.at || this.state.over || this.slip(DOUBLE_PRESS_MS)) return;
     if (!this.meant()) return;
     this.tryNext();
     this.refineSoon();
@@ -766,9 +858,9 @@ export class Run {
     this.say(`${what} No other song is left to try after ${this.name(at.from)}.`.trim());
   }
 
-  private tryLook(id: string, what = '', from = this.state.at?.from): void {
+  private tryLook(id: string, what = '', from = this.state.at?.from, picked = false): void {
     if (!from) return;
-    this.look(from, id);
+    this.look(from, id, picked);
     this.heading = 'other';
     const fit = numbersFit(this.deps.store.get(), from, id, this.keyLock);
     this.say([what, `Trying ${this.name(id)}, number ${this.state.tried.indexOf(id) + 1} of ${this.followers(from).length}.`, fit && `${GRADE_NAME[fit.grade]}.`].filter(Boolean).join(' '));
@@ -788,7 +880,9 @@ export class Run {
 
   /** Hear a particular song in this place, or after another song of the set. */
   tryOut(id: string, from = this.state.at?.from): void {
-    this.tryLook(id, '', from);
+    this.lastStart = this.now();
+    this.throughout = false;
+    this.tryLook(id, '', from, true);
     this.sound(false);
     this.refineSoon();
   }
@@ -849,30 +943,49 @@ export class Run {
   }
 
   /**
-   * The beats do not line up: one of the two has its bar lines in the wrong
-   * place. Moves those of the less certain song on by a beat and plays again.
-   * Returns that song's id.
+   * The beats of the two songs clash: put those of the less certain song in
+   * another place, the likeliest first, and play it again. After all the others
+   * they are back where they were. Returns the song that was moved.
    */
   shiftBeats(): string | null {
     const { at } = this.state;
     if (!at) return null;
     const { from, to } = at;
+    const { finder, store, player } = this.deps;
     if (this.shifting?.from !== from || this.shifting.to !== to) {
       // A song that already goes well with another has its bar lines where they belong.
-      const { pairs } = this.deps.store.get();
+      const { pairs, songs } = store.get();
       const proven = (id: string) => Object.entries(pairs).filter(([key, note]) => note.verdict === 'works' && key !== pairKey(from, to) && splitPair(key).includes(id)).length;
-      const certain = (id: string) => this.deps.finder.ready(id)?.side.analysis.barConfidence ?? 0;
+      const certain = (id: string) => finder.ready(id)?.side.analysis.barConfidence ?? 0;
       const by = proven(from) - proven(to) || certain(from) - certain(to);
-      this.shifting = { from, to, id: by < 0 ? from : to, times: 0 };
+      const id = by < 0 ? from : to;
+      const take = player.take(from, to);
+      const [mine, other] = !take ? [] : id === from ? [take.a, take.b] : [take.b, take.a];
+      // What is one beat here may be two of the song's own, or half of one.
+      const counted = mine ? mine.side.analysis.options.tempoMultiplier / (finder.ready(id)?.side.analysis.options.tempoMultiplier ?? 1) : 1;
+      this.shifting = {
+        from,
+        to,
+        id,
+        places: mine && other ? otherPlaces({ features: mine.features, analysis: mine.side.analysis }, { features: other.features, analysis: other.side.analysis }) : [2, 6, 4, 1, 7, 3, 5],
+        beat: 1 / counted,
+        start: songs[id]?.fix?.shift ?? 0,
+        tries: 0,
+      };
     }
-    const { id } = this.shifting;
-    const shift = ((this.deps.store.get().songs[id]?.fix?.shift ?? 0) + 1) % 4;
-    this.deps.finder.fix(id, { shift });
-    this.sound(false, this.deps.player.get().length);
-    const back = (this.shifting.times = (this.shifting.times + 1) % 4) === 0;
-    this.say(back ? `${this.name(id)} is back where it started.` : `Moved ${this.name(id)} by one beat.`);
-    if (back) this.remark(`“${this.name(id)}” is back where it started.`, 'Back where it started.');
-    else this.remark(`Moved “${this.name(id)}” by one beat. Press again if it still clashes.`, 'Moved by one beat.');
+    const { shifting } = this;
+    const { id, places, beat, start } = shifting;
+    shifting.tries = (shifting.tries + 1) % (places.length + 1);
+    finder.fix(id, { shift: start + (shifting.tries && (places[shifting.tries - 1] / 2) * beat) });
+    this.sound(false, player.get().length);
+    if (shifting.tries) {
+      const tries = `try ${shifting.tries} of ${places.length}`;
+      this.say(`Moved the beats of ${this.name(id)}, ${tries}.`);
+      this.remark(`Moved the beats of “${this.name(id)}”, ${tries}. Press again if they still clash.`, `Moved, ${tries}.`);
+    } else {
+      this.say(`The beats of ${this.name(id)} are back where they started.`);
+      this.remark(`The beats of “${this.name(id)}” are back where they started.`, 'Back where they started.');
+    }
     return id;
   }
 
@@ -886,17 +999,38 @@ export class Run {
 
   // ── Moving songs ──────────────────────────────────────────────────────────
 
-  /** Change the order by hand, line up the change-overs this has made, and say what has changed. */
-  private rearrangedByHand(label: string, change: (ws: Workspace) => Workspace, kind: News['kind'], what: () => string): boolean {
+  /**
+   * Change the order by hand, line up the change-overs this has made, and say
+   * what has changed. Returns that, or null when nothing has. `aside`: it is no
+   * more than sorting songs out, so whoever is listening goes on listening.
+   */
+  private rearrangedByHand(label: string, change: (ws: Workspace) => Workspace, kind: News['kind'], what: () => string, aside = kind === 'aside'): string[] | null {
     const { store } = this.deps;
+    const { at, listening, quiet, over } = this.state;
     const were = changeOvers(currentSet(store.get()));
     const before = (this.before ??= new Set(were.map(([a, b]) => pairKey(a, b))));
-    if (!store.act(label, change, this.mark())) return false;
+    if (!store.act(label, change, this.mark())) return null;
     const pairs = changeOvers(currentSet(store.get()));
     const joins = pairs.filter(([a, b]) => !before.has(pairKey(a, b)) && !this.note(a, b)?.verdict);
-    this.stop();
     const lines = [what()];
     if (joins.length) lines.push(joins.length === 1 ? '1 new transition.' : `${joins.length} new transitions.`);
+    if (aside && listening && !over && at) {
+      // The two songs on the player are still there. The new transition is come to in its turn.
+      const now = this.state.at;
+      const untouched = now === at;
+      // Without the song that was on the player, the one before it goes into the one after it.
+      const instead = joins.some(([a, b]) => a === now?.from && b === now.to) ? now : null;
+      if (untouched || (instead && !quiet)) {
+        this.before = null;
+        if (instead && !untouched) {
+          this.look(instead.from, instead.to);
+          this.sound(true);
+        }
+        this.remark(lines.join(' '), lines[0]);
+        return lines;
+      }
+    }
+    this.stop();
     if (kind === 'moved') {
       for (const [a, b] of were) {
         if (this.note(a, b)?.verdict === 'works' && !pairs.some(([c, d]) => c === a && d === b)) lines.push(`“${this.name(a)}” and “${this.name(b)}” worked together. They are apart now.`);
@@ -908,7 +1042,7 @@ export class Run {
       this.set({ at: { from, to }, fresh: false, trying: false, tried: [to], joins, joinCount: joins.length, over: false, exhausted: false, news });
       void this.deps.player.anticipate(joins.slice(0, 2));
     } else this.set({ fresh: false, joins: [], joinCount: 0, over: false, news });
-    return true;
+    return lines;
   }
 
   /** Put a song at a place in the order, counted from 0. */
@@ -917,11 +1051,18 @@ export class Run {
     const { order } = currentSet(store.get());
     const place = Math.max(0, Math.min(order.length - (order.includes(id) ? 1 : 0), index));
     const was = order.indexOf(id);
-    if (!this.rearrangedByHand(`Moved ${this.name(id)} to ${place + 1}`, (ws) => placeSong(ws, id, place), 'moved', () => (was < 0 ? `“${this.name(id)}” is back, as number ${place + 1}.` : `“${this.name(id)}” is number ${place + 1} now.`))) return;
+    const lines = this.rearrangedByHand(
+      `Moved ${this.name(id)} to ${place + 1}`,
+      (ws) => placeSong(ws, id, place),
+      'moved',
+      () => (was < 0 ? `“${this.name(id)}” is back, as number ${place + 1}.` : `“${this.name(id)}” is number ${place + 1} now.`),
+      was < 0,
+    );
+    if (!lines) return;
     const total = currentSet(store.get()).order.length;
     // With fewer than two songs below it there is nothing to sort.
     this.set({ moved: total - place > 2 ? id : null });
-    this.say([`${this.name(id)} is now number ${place + 1} of ${total}.`, ...this.state.news!.lines.slice(1)].join(' '));
+    this.say([`${this.name(id)} is now number ${place + 1} of ${total}.`, ...lines.slice(1)].join(' '));
   }
 
   /** Put everything below a song in the order that mixes best from there. What lies above it stays, and so does it. */
@@ -935,20 +1076,22 @@ export class Run {
   }
 
   aside(id: string): void {
-    if (this.rearrangedByHand(`Set ${this.name(id)} aside`, (ws) => setAside(ws, id), 'aside', () => `“${this.name(id)}” is set aside.`)) this.say(this.state.news!.lines.join(' '));
+    const lines = this.rearrangedByHand(`Set ${this.name(id)} aside`, (ws) => setAside(ws, id), 'aside', () => `“${this.name(id)}” is set aside.`);
+    if (lines) this.say(lines.join(' '));
   }
 
   /** Two songs that are known to go together come into this set. */
   addPair(from: string, to: string): void {
     const names = `“${this.name(from)}” and “${this.name(to)}”`;
-    if (!this.rearrangedByHand(`Added ${names}`, (ws) => addPair(ws, from, to), 'moved', () => `${names} are in the set now.`)) return;
-    this.say(this.state.news!.lines.join(' '));
+    const lines = this.rearrangedByHand(`Added ${names}`, (ws) => addPair(ws, from, to), 'moved', () => `${names} are in the set now.`);
+    if (lines) this.say(lines.join(' '));
   }
 
   /** Take a song out of the set altogether. */
   remove(id: string): void {
     const name = this.name(id);
-    if (this.rearrangedByHand(`Removed ${name}`, (ws) => removeSong(ws, id), 'aside', () => `“${name}” is removed.`)) this.say(this.state.news!.lines.join(' '));
+    const lines = this.rearrangedByHand(`Removed ${name}`, (ws) => removeSong(ws, id), 'aside', () => `“${name}” is removed.`);
+    if (lines) this.say(lines.join(' '));
   }
 
   /** Set several songs aside in one step. */
@@ -965,6 +1108,7 @@ export class Run {
   playJoins(): void {
     const { joins } = this.state;
     if (!joins.length) return;
+    this.lastStart = this.now();
     this.toJoin(joins);
     this.sound(true);
   }
@@ -1031,6 +1175,7 @@ export class Run {
 
   private restart(news: News | null = null): void {
     this.round = null;
+    this.unheardOnly = false;
     this.set({ at: this.top(), fresh: true, trying: false, tried: [], joins: [], joinCount: 0, over: false, exhausted: false, moved: null, news });
     if (news) this.say(news.lines.join(' '));
     this.getFirstReady();
@@ -1043,25 +1188,35 @@ export class Run {
     if (!next) return;
     this.look(next.from, next.to);
     this.sayNext('Arranged again. What works stayed together.');
+    this.lastStart = this.now();
     this.sound(true);
+  }
+
+  /** From the end of the set: go through what was never heard. */
+  hearUnheard(): void {
+    this.round = null;
+    this.unheardOnly = true;
+    this.begin(this.open(0, 'unheard'));
   }
 
   /** From the end of the set: go once more through everything that does not work, or was left open. */
   hearRest(): void {
     const pairs = changeOvers(currentSet(this.deps.store.get()));
     this.round = new Set(pairs.filter(([a, b]) => this.note(a, b)?.verdict !== 'works').map(([a, b]) => pairKey(a, b)));
-    const next = this.open(0);
-    if (!next) return;
-    this.look(next.from, next.to);
-    this.sound(true);
+    this.unheardOnly = false;
+    this.begin(this.open(0));
   }
 
   /** From the first change-over to the last without stopping, whatever was said about them. */
   hearAll(): void {
-    const next = this.open(0, 'any');
-    if (!next) return;
-    this.setRolling(true);
-    this.look(next.from, next.to);
+    this.begin(this.open(0, 'any'), true);
+  }
+
+  private begin(first: Place | null, throughout = false): void {
+    if (!first) return;
+    this.lastStart = this.now();
+    this.throughout = throughout;
+    this.look(first.from, first.to);
     this.sound(true);
   }
 
@@ -1080,24 +1235,40 @@ export class Run {
   // ── Undo ──────────────────────────────────────────────────────────────────
 
   undo(): void {
-    this.back(this.deps.store.undo(), 'Undone');
+    this.back(() => this.deps.store.undo(), 'Undone');
   }
 
   redo(): void {
-    this.back(this.deps.store.redo(), 'Done again');
+    this.back(() => this.deps.store.redo(), 'Done again');
   }
 
-  private back(label: string | null, word: string): void {
+  /** What is on the player, and all there is to know about it that can be heard. */
+  private heardNow(): unknown[] {
+    const { at } = this.state;
+    const { songs } = this.deps.store.get();
+    return at ? [at.from, at.to, this.note(at.from, at.to), songs[at.from], songs[at.to]] : [];
+  }
+
+  private back(go: () => string | null, word: string): void {
+    const was = this.heardNow();
+    this.returning = true;
+    const label = go();
+    this.returning = false;
     if (label === null) return;
     this.before = null;
-    this.stop();
     const mark = this.deps.store.returned as Mark | undefined;
+    // Whoever is listening goes on listening when it is about other songs.
+    const elsewhere = this.sounding() && mark?.at?.from === was[0] && mark?.at?.to === was[1] && this.heardNow().every((x, i) => x === was[i]);
+    if (!elsewhere) this.stop();
     if (mark?.at) {
-      this.look(mark.at.from, mark.at.to);
+      if (!elsewhere) this.look(mark.at.from, mark.at.to);
       this.set({ tried: mark.tried });
     }
     this.set({ news: null, moved: null });
     this.check();
+    // The order that has come back is as finished as it was then.
+    if (mark) this.fullOrder = mark.full;
+    this.tend();
     this.say(`${word}: ${label}.`);
   }
 }

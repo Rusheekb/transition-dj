@@ -65,6 +65,21 @@ function split(ws: Workspace, settled: number) {
 }
 
 /**
+ * What is pinned to an end stays there, also when nothing is known about it
+ * yet. A transition that works goes along with it.
+ */
+function pinned(ws: Workspace, order: string[], settled: number): string[] {
+  const { opener, closer } = currentSet(ws);
+  let out = order;
+  if (settled === 0 && opener !== undefined && out.includes(opener)) out = [opener, ...out.filter((id) => id !== opener)];
+  const last = closer === undefined ? -1 : out.indexOf(closer);
+  if (last < settled || last === out.length - 1) return out;
+  let from = last;
+  while (from > settled && out[from - 1] !== opener && ws.pairs[pairKey(out[from - 1], out[from])]?.verdict === 'works') from--;
+  return [...out.slice(0, from), ...out.slice(last + 1), ...out.slice(from, last + 1)];
+}
+
+/**
  * A quick order for while songs are still arriving: the best pair first, then
  * always whatever follows best. Fast enough to redo after every song found.
  */
@@ -75,6 +90,9 @@ export function growOrder(ws: Workspace, { keyLock = true, settled = 0, near = (
   const leader = new Map([...kept].map(([a, b]) => [b, a]));
   const left = new Set(free);
   const out: string[] = [];
+  // The last song and what leads up to it wait until the others have their places.
+  const end: string[] = [];
+  for (let id = set.closer; id !== undefined && id !== set.opener && left.delete(id); id = leader.get(id)) end.unshift(id);
   /** Take a song with everything that is kept after it. */
   const take = (id: string) => {
     for (let next: string | undefined = id; next !== undefined && left.has(next); next = kept.get(next)) {
@@ -124,13 +142,13 @@ export function growOrder(ws: Workspace, { keyLock = true, settled = 0, near = (
     const from = out.at(-1) ?? top.at(-1);
     take((from ? best(from, heads()) : null) ?? [...left][0]);
   }
-  return [...top, ...out, ...later];
+  return pinned(ws, [...top, ...out, ...later, ...end], settled);
 }
 
 /** The best order found for everything that is not settled, following the shape chosen for the set. */
 export function bestOrder(ws: Workspace, { keyLock = true, settled = 0 }: ArrangeOptions = {}): string[] {
   const { top, free, later } = split(ws, settled);
-  if (free.length < 2) return [...top, ...free, ...later];
+  if (free.length < 2) return pinned(ws, [...top, ...free, ...later], settled);
   const set = currentSet(ws);
   // The settled rows take part as one block at the front, so what follows them fits too.
   const ids = [...top, ...free];
@@ -149,7 +167,7 @@ export function bestOrder(ws: Workspace, { keyLock = true, settled = 0 }: Arrang
     first: top.length ? 0 : set.opener !== undefined ? (at.get(set.opener) ?? null) : null,
     last: set.closer !== undefined ? (at.get(set.closer) ?? null) : null,
   });
-  return [...order.map((i) => ids[i]), ...later];
+  return pinned(ws, [...order.map((i) => ids[i]), ...later], settled);
 }
 
 export interface FollowUp {

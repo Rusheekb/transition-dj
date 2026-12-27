@@ -29,6 +29,7 @@ class FakeNode {
   onended: (() => void) | null = null;
   start = vi.fn();
   stop = vi.fn();
+  disconnect = vi.fn();
   connect<T>(to: T): T {
     return to;
   }
@@ -200,8 +201,8 @@ describe('playing a transition', () => {
         const [{ sources, gains, currentTime }] = contexts;
         const cut = currentTime + 0.08 + 2;
         expect(sources[1].start.mock.calls[0]).toEqual([expect.closeTo(cut - runUp, 6), expect.closeTo(bStart - runUp, 6)]);
-        // The faders come right after the loudness trims of the two decks, which come after the two of the master.
-        const [faderA, faderB] = [gains[3], gains[5]].map((g) => g.gain);
+        // The faders come right after the loudness trims of the two decks, which come after the three of the master.
+        const [faderA, faderB] = [gains[4], gains[6]].map((g) => g.gain);
         expect(faderA.linearRampToValueAtTime.mock.calls.at(-1)).toEqual([0, expect.closeTo(cut, 6)]);
         expect(faderB.setValueAtTime.mock.calls).toEqual([[0, expect.any(Number)], [0, expect.closeTo(cut - runUp, 6)]]);
         const [level, when] = faderB.linearRampToValueAtTime.mock.calls[0] as [number, number];
@@ -276,6 +277,35 @@ describe('playing a transition', () => {
   });
 });
 
+describe('stopping', () => {
+  it('fades out in a moment, from whatever the level is', async () => {
+    const engine = new MixEngine();
+    for (const play of [() => engine.playTransition(request()), () => engine.playDeck(buffer, 0, 'a')]) {
+      contexts.at(-1)?.gains.splice(0);
+      await play();
+      const [, out, end] = contexts[0].gains.map((g) => g.gain);
+      const faded = [out.cancelScheduledValues, out.setTargetAtTime].map((f) => f.mock.calls.length);
+      engine.stop();
+      // Cancelling a fade that is under way would make the sound jump back up for a moment.
+      expect([out.cancelScheduledValues, out.setTargetAtTime].map((f) => f.mock.calls.length)).toEqual(faded);
+      expect(end.setTargetAtTime.mock.calls).toEqual([[0, 10, expect.any(Number)]]);
+      expect(contexts[0].sources.at(-1)!.stop.mock.calls.at(-1)![0]).toBeGreaterThan(10.05);
+    }
+  });
+
+  it('gives back what the browser keeps ready for sound when the page is left', async () => {
+    const engine = new MixEngine();
+    engine.close();
+    await engine.playTransition(request());
+    engine.close();
+    expect(contexts[0].closed).toBe(true);
+    expect(engine.isPlaying).toBe(false);
+    await engine.playTransition(request());
+    expect(contexts).toHaveLength(2);
+    expect(engine.isPlaying).toBe(true);
+  });
+});
+
 describe('a browser that holds sound back', () => {
   it('says so instead of waiting for ever, and starts afresh on the next press', async () => {
     mode = 'blocked';
@@ -300,6 +330,8 @@ describe('a browser that holds sound back', () => {
     contexts[0].become('interrupted');
     expect(interrupted).toHaveBeenCalledTimes(1);
     expect(engine.isPlaying).toBe(false);
+    // Its clock stands still, so a fade would be heard when the sound comes back, and what plays goes on from there.
+    expect(contexts[0].gains[2].disconnect).toHaveBeenCalledTimes(1);
     // It does not start again by itself, and what happens while nothing plays is nobody's business.
     contexts[0].become('running');
     contexts[0].become('suspended');

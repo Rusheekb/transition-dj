@@ -1,11 +1,12 @@
 import { analysisClient } from '../audio/analysisClient';
 import { MixEngine } from '../audio/engine';
 import { Shelf } from '../audio/shelf';
+import { loadArtists, type ArtistNumbers } from '../lib/artists';
 import type { MusicalKey } from '../lib/camelot';
 import { decodeText, type Intake } from '../lib/intake';
-import { FEATURE_VERSION, fileId, measureTrack, nameFromFile, trackName, type LibraryTrack } from '../lib/library';
-import { loadSongIndex, matchSongs, type SongIndex } from '../lib/links';
-import { POSSIBLE, SURE, rankMatches } from '../lib/match';
+import { FEATURE_VERSION, fileId, measureTrack, nameFromFile, otherNames, trackName, type LibraryTrack } from '../lib/library';
+import { likelyArtist, loadSongIndex, type SongIndex } from '../lib/links';
+import { POSSIBLE, SURE, nameKey, rankMatches } from '../lib/match';
 import { Resolver } from '../lib/resolve';
 import { AppleSource, likelyCountry } from '../lib/sources/apple';
 import { readTags, type FileTags } from '../lib/tags';
@@ -16,6 +17,7 @@ import { Finder } from './finder';
 import { attachFile, currentSet, patchSong, removeSong, type NewSong, type SetSong, type Workspace } from './model';
 import { Player } from './player';
 import { SetStore, type Storage } from './store';
+import { filesOnlyNow } from './words';
 
 /**
  * Everything the set page works with, put together once per visit: the saved
@@ -25,8 +27,8 @@ import { SetStore, type Storage } from './store';
 export interface FileReport extends Report {
   /** Songs that will play from a dropped file once it has been read. */
   replacing: string[];
-  /** How many sets and songs a copy has brought that were not here before. Null when none was opened. */
-  opened: { sets: number; songs: number } | null;
+  /** How many sets and songs a copy has brought that were not here before, and how many songs of the open set play from clips for want of their files. Null when none was opened. */
+  opened: { sets: number; songs: number; missing: number } | null;
   /** Names of files that are none of these. */
   other: string[];
 }
@@ -41,7 +43,7 @@ export interface Doubt {
 }
 
 /** The parts of the saved library used here. */
-export type LibraryPort = Pick<LibraryState, 'tracks' | 'open' | 'addFiles' | 'saveReanalysed'>;
+export type LibraryPort = Pick<LibraryState, 'tracks' | 'open' | 'addFiles' | 'saveReanalysed' | 'persistent'>;
 
 export interface SessionOptions {
   storage?: Storage | null;
@@ -49,6 +51,7 @@ export interface SessionOptions {
   engine?: MixEngine;
   country?: string;
   table?: () => Promise<SongIndex>;
+  artists?: () => Promise<ArtistNumbers>;
 }
 
 /** A hundred files are not opened all at once. */
@@ -94,6 +97,8 @@ async function songsIn(list: File): Promise<Intake | null> {
 
 const sameKey = (a: MusicalKey | undefined, b: MusicalKey | undefined): boolean => a?.pc === b?.pc && a?.mode === b?.mode;
 const hasFile = (song: SetSong, file: string): boolean => song.audio?.kind === 'file' && song.audio.id === file;
+/** Whether it belongs to a song, be the file here or not. */
+const isItsFile = (song: SetSong, file: string): boolean => hasFile(song, file) || song.file === file;
 /** Whether a song plays from this file already, without trouble. */
 const playsFrom = (song: SetSong, file: string): boolean => hasFile(song, file) && song.numbers === 'measured' && !song.problem;
 /** Whether any set has the song. One that was taken out is only remembered. */
@@ -121,9 +126,11 @@ export class Session {
   private tracks: LibraryTrack[] | null = null;
   /** Dropped files on their way into the library, the song each is for (or null when it has got a row of its own), which drop it came with, and onto which set. */
   private importing = new Map<string, { song: string | null; drop: string; set: string }>();
+  /** Files read a moment ago, which the list of the library may not have yet. */
+  private arrived = new Set<string>();
   private drops = 0;
-  /** The step that gave songs the files of a drop: how many so far, and what it is called. */
-  private given = new Map<string, { songs: number; label: string }>();
+  /** The step that gave songs the files of a drop: which so far, and what it is called. */
+  private given = new Map<string, { songs: string[]; label: string }>();
   /** Songs that have got a file in this visit, and which. */
   private gave = new Map<string, string>();
   /** What was asked for before the file of a song had its say, and after. */
@@ -134,7 +141,6 @@ export class Session {
   /** What was wrong with dropped files, one line each. */
   private troubles: string[] = [];
   private listeners = new Set<() => void>();
-  private index: SongIndex | null = null;
   private table: Promise<SongIndex> | null = null;
 
   constructor(private options: SessionOptions = {}) {
@@ -144,7 +150,11 @@ export class Session {
     this.resolver = new Resolver({
       apple: this.apple,
       country: options.country ?? likelyCountry(),
-      likelyArtist: (title) => (this.index ? (matchSongs(this.index, title, '', 1)[0]?.song.artist ?? null) : null),
+      artists: options.artists ?? loadArtists,
+      likelyArtist: async (title) => {
+        const index = await this.loadTable().catch(() => null);
+        return index && likelyArtist(index, title);
+      },
     });
     this.shelf = new Shelf({ openFile: (id) => this.openFile(id) });
     this.finder = new Finder({
@@ -155,6 +165,8 @@ export class Session {
       library: () => this.spareTracks(),
       importing: (id) => this.importing.has(id),
       table: () => this.loadTable(),
+      // Two tabs share what Apple allows, so a tab in the background leaves the songs of another one to that.
+      asleep: () => this.store.borrowed && globalThis.document?.visibilityState === 'hidden',
     });
     this.player = new Player({
       engine: this.engine,
@@ -176,10 +188,18 @@ export class Session {
     const disconnect = this.store.connect(target);
     const online = () => this.finder.retryPassing();
     target.addEventListener('online', online);
-    if (currentSet(this.store.get()).order.length) this.finder.start();
+    const begin = () => {
+      if (currentSet(this.store.get()).order.length) this.finder.start();
+    };
+    const visible = () => {
+      if (target.document.visibilityState === 'visible') begin();
+    };
+    target.document.addEventListener('visibilitychange', visible);
+    begin();
     return () => {
       disconnect();
       target.removeEventListener('online', online);
+      target.document.removeEventListener('visibilitychange', visible);
       this.player.stop();
     };
   }
@@ -217,7 +237,7 @@ export class Session {
    */
   async bringFiles(files: File[], onto?: string): Promise<FileReport> {
     const { audio, lists, copies, other } = sortFiles(files);
-    let opened: FileReport['opened'] = null;
+    let opened: { sets: number; songs: number } | null = null;
     // These go first, because the music that comes along may be what their songs were played from.
     for (const file of copies) {
       const done = this.openCopy(await file.arrayBuffer().then(decodeText, () => ''));
@@ -237,14 +257,15 @@ export class Session {
       const { id: set } = currentSet(this.store.get());
       const fresh: NewSong[] = [];
       const maybe = new Map<string, { fileName: string; song: string }>();
-      let here = 0;
+      const here: string[] = [];
       for (const [i, file] of audio.entries()) {
         const id = fileId(file);
         const { bpm, key } = tags[i];
         const given = onto !== undefined && audio.length === 1 ? { id: onto, sure: true } : null;
         // The same folder once more, with a few new songs in it. What was put right about the others stays.
-        if (!given && this.isHere(id)) {
-          here++;
+        const known = given ? undefined : this.whoHas(id);
+        if (known) {
+          here.push(known.id);
           continue;
         }
         const its = given ?? this.songOf(file, tags[i], replacing);
@@ -264,7 +285,7 @@ export class Session {
           });
         }
       }
-      const { added, repeats } = putIn(this, fresh);
+      const { added, repeats, there } = putIn(this, fresh);
       for (const { title, artist, audio } of fresh) {
         const file = audio && this.importing.get(audio.id);
         if (!file || Object.values(this.store.get().songs).some((s) => hasFile(s, audio.id))) continue;
@@ -272,7 +293,7 @@ export class Session {
         const its = this.songNamed({ title, artist }, replacing);
         if (its?.sure && added.includes(its.id) && !this.isReading(its.id)) this.importing.set(audio.id, { ...file, song: its.id });
       }
-      if (fresh.length || here) reports.push({ ...bring(this, { songs: [], collections: [], skipped: [] }), added, repeats: repeats + here });
+      if (fresh.length || here.length) reports.push({ ...bring(this, { songs: [], collections: [], skipped: [] }), added, repeats: repeats + here.length, there: [...there, ...here] });
       for (const song of Object.values(this.store.get().songs)) {
         const doubt = song.audio?.kind === 'file' ? maybe.get(song.audio.id) : undefined;
         if (doubt && doubt.song !== song.id) this.doubts = [...this.doubts.filter((d) => d.row !== song.id), { ...doubt, row: song.id }];
@@ -281,11 +302,12 @@ export class Session {
       this.finder.start();
       this.tell();
     }
-    return { ...combine(reports), replacing, opened, other };
+    const missing = this.songs().filter((s) => s.file !== undefined && !this.isReading(s.id)).length;
+    return { ...combine(reports), replacing, opened: opened && { ...opened, missing }, other };
   }
 
   /** Put the sets of a copy beside those that are here. Null when the text is something else. */
-  private openCopy(text: string): FileReport['opened'] {
+  private openCopy(text: string): { sets: number; songs: number } | null {
     const copy = readCopy(text);
     if (!copy) return null;
     const were = this.store.get();
@@ -293,6 +315,7 @@ export class Session {
     // Another set is on the page from now on, and what plays is not in it.
     if (ws.current !== were.current) this.player.stop();
     this.store.act('Opened a copy', () => ws);
+    this.missFiles();
     // The copy may know songs that were looked for here in vain, and the library may have files for those it brought.
     this.finder.recheck();
     this.finder.checkLibrary();
@@ -307,24 +330,29 @@ export class Session {
     return [...order, ...crate].map((id) => ws.songs[id]).filter(Boolean);
   }
 
-  /** Whether a song of the set plays from this file, or will as soon as it has been read. */
-  private isHere(file: string): boolean {
+  /** The song of the set that plays from this file, or will as soon as it has been read. */
+  private whoHas(file: string): SetSong | undefined {
     const coming = this.importing.get(file);
     const saved = this.library?.tracks.some((t) => t.id === file);
-    return this.songs().some((s) => (saved && playsFrom(s, file)) || (coming && (s.id === coming.song || hasFile(s, file))));
+    return this.songs().find((s) => (saved && playsFrom(s, file)) || (coming && (s.id === coming.song || hasFile(s, file))));
   }
 
   /** The song of the set that a file belongs to: by what the file says about itself, or else by what it is called. */
   private songOf(file: File, tags: FileTags, taken: string[]): { id: string; sure: boolean } | null {
     // A set that was made on another computer names files that are not here yet.
-    const own = this.songs().find((s) => hasFile(s, fileId(file)));
+    const own = this.songs().find((s) => isItsFile(s, fileId(file)));
     if (own) return { id: own.id, sure: true };
     const said = trackName(file.name, tags);
     const called = nameFromFile(file.name);
-    const song = this.songNamed(said, taken);
     // Where the file says who it is by, a bare title is no reason to doubt that.
-    if (song || spelled(said) === spelled(called) || (tags.artist && !called.artist)) return song;
-    return this.songNamed(called, taken);
+    const names = spelled(said) === spelled(called) || (tags.artist && !called.artist) ? [said] : [said, called];
+    let maybe: { id: string; sure: boolean } | null = null;
+    for (const name of [...names, ...names.flatMap(otherNames)]) {
+      const song = this.songNamed(name, taken);
+      if (song?.sure) return song;
+      maybe ??= song;
+    }
+    return maybe;
   }
 
   /** The song of the current set that goes by a name, leaving out those that have got a file already. */
@@ -333,8 +361,13 @@ export class Session {
       .filter((s) => s.audio?.kind !== 'demo' && !taken.includes(s.id) && (s.title || s.asked.title))
       // What was asked for says which version is meant, even where the clip is of another.
       .map((s) => ({ title: s.standsInFor || s.check ? s.asked.title || s.title : s.title || s.asked.title, artist: s.artist || s.asked.artist, playable: true, id: s.id }));
-    const best = rankMatches({ ...name, text: `${name.artist} ${name.title}`.trim() }, songs)[0];
-    return best && best.confidence >= POSSIBLE ? { id: best.candidate.id, sure: best.confidence >= SURE } : null;
+    const want = { ...name, text: `${name.artist} ${name.title}`.trim() };
+    // One at a time: the order of a set says nothing about which of its songs is meant.
+    const [best, next] = songs.flatMap((song) => rankMatches(want, [song])).sort((a, b) => b.confidence - a.confidence);
+    if (!best || best.confidence < POSSIBLE) return null;
+    // A name without an artist is enough where only one song of the set is called that. Names of a single word belong to many songs.
+    const vague = !name.artist && best.confidence < 0.9 && (nameKey(name.title).split(' ').length === 1 || next?.confidence === best.confidence);
+    return { id: best.candidate.id, sure: best.confidence >= SURE && !vague };
   }
 
   private fileDone({ file, track, problem }: ImportedFile): void {
@@ -342,23 +375,22 @@ export class Session {
     const { song, drop = '', set = '' } = this.importing.get(id) ?? {};
     this.importing.delete(id);
     const ws = this.store.get();
-    const its = Object.values(ws.songs).filter((s) => s.id === song || hasFile(s, id));
-    // A file that this browser had no room for has been measured all the same, but there is nothing to play.
-    if (track?.hasAudio) {
+    const its = Object.values(ws.songs).filter((s) => s.id === song || isItsFile(s, id));
+    if (track) {
+      if (track.onlyNow) this.trouble(filesOnlyNow(this.library?.persistent ?? false));
+      this.arrived.add(id);
       for (const s of its) {
         const before = this.tagsOn(s);
-        if (!hasFile(s, id) && inUse(ws, s.id)) this.give(s, track, drop);
+        if (!isItsFile(s, id) && inUse(ws, s.id)) this.give(s, track, drop);
         // It was to play from this file all along, or was taken out meanwhile. Neither is something to undo.
         else if (!playsFrom(s, id)) this.finder.attach(s.id, track);
         this.heed(s.id, track, before);
       }
     } else {
-      // A song that was here before stays as it was. A row that was only made for this file has nothing left to show, unless there is a clip of it.
-      if (track) for (const s of its) if (s.id !== song) this.withoutFile(s, track);
-      if (!track && song !== undefined) this.unreadable.set(id, { song, set });
+      // A song that was here before stays as it was. A row that was only made for this file has nothing left to show.
+      if (song !== undefined) this.unreadable.set(id, { song, set });
       this.keepOut();
-      const trouble = `“${file.name}” ${problem ?? (track ? 'was read, but this browser has no room left to keep it' : 'could not be read')}.`;
-      this.troubles = [...this.troubles.filter((t) => t !== trouble), trouble];
+      this.trouble(`“${file.name}” ${problem ?? 'could not be read'}.`);
       this.doubts = this.doubts.filter((d) => this.store.get().songs[d.row] && !its.some((s) => s.id === d.row));
     }
     this.finder.start();
@@ -367,14 +399,19 @@ export class Session {
     this.tell();
   }
 
-  /** A song that had a clip gets the person's own file. One Undo takes back all that came with the same drop, as long as nothing else was done in between. */
+  /** A song that had a clip gets the person's own file. */
   private give(song: SetSong, track: LibraryTrack, drop: string): void {
-    const last = this.given.get(drop);
-    const songs = last && last.label === this.store.undoLabel ? last.songs + 1 : 1;
-    const label = songs === 1 ? `Used your own file for “${song.title || track.title}”` : `Used your own files for ${songs} songs`;
-    this.given.set(drop, { songs, label });
     this.gave.set(song.id, track.id);
-    this.finder.attach(song.id, track, { label, group: drop });
+    this.finder.attach(song.id, track, { label: this.giving(song, drop), group: drop });
+  }
+
+  /** What to call the step. One Undo takes back all that came with the same drop, as long as nothing else was done in between. */
+  private giving(song: SetSong, drop: string): string {
+    const last = this.given.get(drop);
+    const songs = last && last.label === this.store.undoLabel ? [...new Set([...last.songs, song.id])] : [song.id];
+    const label = songs.length === 1 ? `Used your own file for “${song.title || song.asked.title}”` : `Used your own files for ${songs.length} songs`;
+    this.given.set(drop, { songs, label });
+    return label;
   }
 
   /** Take out the rows of files that cannot be read, also when Undo has gone back to a time when that was not known. */
@@ -384,10 +421,11 @@ export class Session {
     }
   }
 
-  /** What was to play from a file that could not be kept is looked for like any other song. */
-  private withoutFile({ id, clip }: SetSong, { bpm, key, energy }: LibraryTrack): void {
-    this.store.learn((ws) => patchSong(ws, id, { audio: clip ?? null, bpm, key, energy, numbers: 'published' }));
-    if (inUse(this.store.get(), id)) this.finder.retry(id);
+  /** Songs that are to play from files this browser does not have, once it is known which it has. */
+  private missFiles(): void {
+    if (!this.tracks) return;
+    const there = new Set([...this.tracks.filter((t) => t.hasAudio).map((t) => t.id), ...this.arrived, ...this.importing.keys()]);
+    for (const { id, audio } of Object.values(this.store.get().songs)) if (audio?.kind === 'file' && !there.has(audio.id)) this.finder.miss(id);
   }
 
   /** Files that may be a song of the set, for a person to say. There is nothing to ask once one of the two has been taken out, or while another set is open. */
@@ -396,26 +434,30 @@ export class Session {
     return this.doubts.filter((d) => here.has(d.row) && here.has(d.song));
   };
 
-  /** Whether the file is that song after all. If it is, the song takes it over and the row made for the file goes. */
-  settleDoubt(doubt: Doubt, same: boolean): void {
-    this.doubts = this.doubts.filter((d) => d !== doubt);
-    const { songs } = this.store.get();
-    const audio = songs[doubt.row]?.audio;
-    if (same && audio?.kind === 'file' && songs[doubt.song]) {
-      const label = `Used your own file for “${songs[doubt.song].title}”`;
+  /** Whether these files are those songs after all. A song takes over the file that is its own, and the row made for the file goes. */
+  settleDoubts(settled: Doubt[], same: boolean): void {
+    this.doubts = this.doubts.filter((d) => !settled.includes(d));
+    const together = `doubts ${++this.drops}`;
+    const done = new Set<string>();
+    for (const { row, song: id } of same ? settled : []) {
+      const { songs } = this.store.get();
+      const [song, audio] = [songs[id], songs[row]?.audio];
+      // Of two files that are named like the same song, the first is it.
+      if (!song || audio?.kind !== 'file' || done.has(id)) continue;
       const track = this.library?.tracks.find((t) => t.id === audio.id);
       const pending = this.importing.get(audio.id);
       if (pending) {
-        this.importing.set(audio.id, { ...pending, song: doubt.song });
+        this.importing.set(audio.id, { ...pending, song: id });
         // The song gets the file when that has been read, and one Undo takes back both.
-        this.store.act(label, (ws) => removeSong(ws, doubt.row), undefined, pending.drop);
+        this.store.act(this.giving(song, pending.drop), (ws) => removeSong(ws, row), undefined, pending.drop);
       } else if (track) {
-        const before = this.tagsOn(songs[doubt.song]);
-        this.store.act(label, (ws) => removeSong(attachFile(ws, doubt.song, track), doubt.row));
-        this.heed(doubt.song, track, before);
-        this.finder.recheck();
-      }
+        const before = this.tagsOn(song);
+        this.store.act(this.giving(song, together), (ws) => removeSong(attachFile(ws, id, track), row), undefined, together);
+        this.heed(id, track, before);
+      } else continue;
+      done.add(id);
     }
+    if (done.size) this.finder.recheck();
     this.tell();
   }
 
@@ -428,6 +470,9 @@ export class Session {
     return audio?.kind === 'file' && this.importing.has(audio.id);
   };
   fileTroubles = (): string[] => this.troubles;
+  private trouble(line: string): void {
+    this.troubles = [...this.troubles.filter((t) => t !== line), line];
+  }
   forgetTroubles(): void {
     this.troubles = [];
     this.tell();
@@ -441,17 +486,10 @@ export class Session {
     this.handOver();
     if (!ready || library.tracks === this.tracks) return;
     this.tracks = library.tracks;
-    this.findAgain(library.tracks);
+    for (const t of library.tracks) this.arrived.delete(t.id);
+    this.missFiles();
     this.finder.checkLibrary();
-  }
-
-  /** Files that had been missed may be there again. */
-  private findAgain(tracks: LibraryTrack[]): void {
-    const there = new Set(tracks.map((t) => (t.hasAudio ? t.id : null)));
-    const back = Object.values(this.store.get().songs).filter((s) => s.problem === 'file-gone' && s.audio?.kind === 'file' && there.has(s.audio.id));
-    if (!back.length) return;
-    this.store.learn((ws) => back.reduce((next, s) => patchSong(next, s.id, { problem: undefined }), ws));
-    this.finder.recheck();
+    if (currentSet(this.store.get()).order.length) this.finder.start();
   }
 
   /**
@@ -512,7 +550,7 @@ export class Session {
   }
 
   private loadTable(): Promise<SongIndex> {
-    this.table ??= (this.options.table ?? loadSongIndex)().then((index) => (this.index = index));
+    this.table ??= (this.options.table ?? loadSongIndex)();
     return this.table;
   }
 }

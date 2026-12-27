@@ -4,20 +4,38 @@ import { pairFit } from '../src/lib/pair';
 import { addSongs, changeOvers, currentSet, emptyWorkspace, fromCatalog, fromTrack, notePair, patchSong, planMinutes, readWorkspace, verdictOn, type NewSong, type SetSong } from '../src/set/model';
 import { DEFAULTS } from '../src/set/settings';
 import type { FileReport } from '../src/set/session';
-import { NOTHING_READ, backWords, endWords, fileNews, lengthLine, listeningTime, minutesWords, reasons, reportLines, setLength, songTag, statusLine, strength, verdictWords, whenWords } from '../src/set/words';
+import { NOTHING_READ, backWords, endWords, fileNews, lengthLine, listeningTime, minutesWords, problemWords, reasons, reportLines, setLength, silenceWords, songTag, statusLine, strength, verdictWords, whenWords } from '../src/set/words';
 
 const key = (c: string) => fromCamelot({ n: Number(c.slice(0, -1)), letter: c.at(-1) as 'A' | 'B' });
 const song = (more: Partial<SetSong> = {}): SetSong => ({ id: 's', title: 'Glue', artist: 'Bicep', audio: { kind: 'apple', id: '1', country: 'us' }, asked: { text: '', title: 'Glue', artist: 'Bicep' }, ...more });
 
 describe('what became of what was brought in', () => {
-  const nothing = { added: [], repeats: 0, over: 0, closed: [], failed: null, playlists: [], skipped: [], opening: null, ordered: false, replacing: [], other: [], opened: null } as unknown as FileReport;
+  const empty = emptyWorkspace();
+  const nothing = { added: [], repeats: 0, there: [], over: 0, closed: [], failed: null, playlists: [], skipped: [], opening: null, ordered: false, replacing: [], other: [], opened: null } as unknown as FileReport;
 
   it('says what came out of a copy, and never that there was nothing in it', () => {
-    expect(reportLines({ ...nothing, opened: { sets: 3, songs: 42 } })).toEqual(['3 sets came in from the copy, with 42 new songs.']);
-    expect(reportLines({ ...nothing, opened: { sets: 1, songs: 1 } })).toEqual(['1 set came in from the copy, with 1 new song.']);
-    expect(reportLines({ ...nothing, opened: { sets: 1, songs: 0 } })).toEqual(['1 set came in from the copy.']);
-    expect(reportLines({ ...nothing, opened: { sets: 0, songs: 0 } })).toEqual(['Everything in that copy is here already.']);
-    expect(reportLines(nothing)).toEqual([NOTHING_READ]);
+    expect(reportLines({ ...nothing, opened: { sets: 3, songs: 42, missing: 0 } }, empty)).toEqual(['3 sets came in from the copy, with 42 new songs.']);
+    expect(reportLines({ ...nothing, opened: { sets: 1, songs: 1, missing: 0 } }, empty)).toEqual(['1 set came in from the copy, with 1 new song.']);
+    expect(reportLines({ ...nothing, opened: { sets: 1, songs: 0, missing: 0 } }, empty)).toEqual(['1 set came in from the copy.']);
+    expect(reportLines({ ...nothing, opened: { sets: 0, songs: 0, missing: 0 } }, empty)).toEqual(['Everything in that copy is here already.']);
+    expect(reportLines({ ...nothing, opened: { sets: 1, songs: 9, missing: 4 } }, empty)[1]).toBe('4 songs played from files that are not in this browser. They play from clips until you drop the files here.');
+    expect(reportLines({ ...nothing, opened: { sets: 0, songs: 0, missing: 1 } }, empty)[1]).toMatch(/^One song played from a file/);
+    expect(reportLines(nothing, empty)).toEqual([NOTHING_READ]);
+  });
+
+  it('says where a song is that was asked for once more', () => {
+    const named = (title: string): NewSong => ({ title, artist: 'x', audio: null, asked: { text: title, title, artist: 'x' } });
+    const { ws: two } = addSongs(empty, ['Glue', 'Opus'].map(named));
+    const ws = addSongs(two, [named('Jaguar')], 'crate').ws;
+    const again = (...titles: string[]) => {
+      const { added, repeats, there } = addSongs(ws, titles.map(named));
+      return reportLines({ ...nothing, added, repeats, there }, ws);
+    };
+    expect(again('Opus')).toEqual(['“Opus” is in the set already, as number 2.']);
+    expect(again('Opus', 'Opus')).toEqual(['“Opus” is in the set already, as number 2.']);
+    expect(again('Jaguar')).toEqual(['“Jaguar” is in the set already, among the songs you set aside.']);
+    expect(again('Opus', 'Glue')).toEqual(['Those songs are in the set already.']);
+    expect(again('Opus', 'Archangel')).toEqual(['1 repeat left out.']);
   });
 });
 
@@ -57,6 +75,7 @@ describe('what a song is called on the list', () => {
     expect(songTag(song({ check: true }), 'ready')).toEqual({ text: 'Right song?', tone: 'ask' });
     expect(songTag(song({ audio: null, problem: 'no-clip' }), 'stuck').text).toBe('No clip');
     expect(songTag(song({ audio: null, problem: 'busy' }), 'stuck')).toEqual({ text: 'Waiting for Apple', tone: 'busy' });
+    expect(songTag(song({ audio: null }), 'again')).toEqual({ text: 'Not found yet', tone: 'busy' });
   });
 });
 
@@ -158,14 +177,39 @@ describe('the whole set, in words', () => {
     expect(statusLine({ ...p, ready: 5, busy: 7, secondsLeft: 25 })).toBe('12 songs. 7 still being found, about 30 seconds. You can listen already.');
     expect(statusLine({ ...p, ready: 5, busy: 7, held: true })).toMatch(/slow down.*within a minute\. The 5 songs that are ready can be played\.$/);
     expect(statusLine({ ...p, total: 0, ready: 0 })).toBe('');
+    // Songs that are set aside are no part of the set, but they are not gone either.
+    expect(statusLine({ ...p, aside: 40 })).toBe('12 songs, all ready. 40 set aside.');
+    expect(statusLine({ ...p, ready: 5, busy: 7, secondsLeft: 25, aside: 1 })).toMatch(/You can listen already\. 1 set aside\.$/);
+    expect(statusLine({ ...p, total: 0, ready: 0, aside: 3 })).toBe('Every song is set aside.');
+    expect(statusLine({ ...p, total: 0, ready: 0, aside: 1 })).toBe('The only song is set aside.');
   });
 
   it('says how it went at the end', () => {
     expect(endWords(29, 29)).toBe('All 29 transitions work. Your set is ready.');
     expect(endWords(1, 1)).toBe('That one works.');
     expect(endWords(12, 29)).toBe('That was the last one. 12 of 29 work.');
+    expect(endWords(3, 19, 12)).toBe('That was the last one. 3 of 19 work, and 12 were not heard yet.');
+    expect(endWords(1, 3, 1)).toBe('That was the last one. 1 of 3 works, and 1 was not heard yet.');
     expect(listeningTime(3)).toBe('under a minute');
     expect(listeningTime(29)).toBe('about 6 minutes');
+  });
+});
+
+describe('why there is silence', () => {
+  const idle = { now: null, phase: 'idle', length: 'short', ended: false } as const;
+
+  it('names the song, and says nothing any more once it has its sound', () => {
+    const silent = song({ problem: 'not-found' });
+    const state = { ...idle, problem: 'no-sound', about: ['s'] } as const;
+    expect(silenceWords({ ...state, about: ['s'] }, { s: silent })).toMatch(/^No sound for “Glue”\. /);
+    expect(silenceWords({ ...state, about: ['s'] }, { s: song() })).toBeNull();
+    expect(silenceWords({ ...idle, problem: 'too-short', about: ['s'] }, { s: song() })).toBe('“Glue” is too short to mix. Use a longer file, or another version.');
+  });
+
+  it('says of a link that has not told its song yet that it is asked again', () => {
+    const link = song({ title: '', artist: '', audio: null, problem: 'unnamed', asked: { text: '', title: '', artist: '', link: { service: 'spotify', kind: 'song', id: 'x', url: 'https://open.spotify.com/track/x' } } });
+    expect(songTag(link, 'stuck', false)).toEqual({ text: 'No name yet', tone: 'busy' });
+    expect(problemWords(link)).toMatch(/^Spotify did not answer, so .* It asks again by itself\./);
   });
 });
 

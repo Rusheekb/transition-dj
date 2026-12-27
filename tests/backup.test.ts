@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AudioRef, ReadySong } from '../src/audio/shelf';
 import { readIntake } from '../src/lib/intake';
-import { fileId } from '../src/lib/library';
+import { fileId, type LibraryTrack } from '../src/lib/library';
+import type { Resolution } from '../src/lib/resolve';
 import type { FoundSong } from '../src/lib/sources/apple';
 import { mergeCopy, readCopy, saveCopy } from '../src/set/backup';
 import { fromFoundSong } from '../src/set/bring';
@@ -11,7 +12,7 @@ import {
   type DjSet, type PairNote, type SetSong, type Workspace,
 } from '../src/set/model';
 import { SetStore } from '../src/set/store';
-import { problemWords } from '../src/set/words';
+import { problemWords, songTag } from '../src/set/words';
 
 const adding = (ws: Workspace, text: string): Workspace => addSongs(ws, readIntake(text).songs.map(fromIntake)).ws;
 const set = (text: string, name = 'My set'): Workspace => renameSet(adding(emptyWorkspace(), text), name);
@@ -558,27 +559,44 @@ describe('opening a copy', () => {
     expect(Math.min(joined, apart)).toBeGreaterThan(30);
   });
 
-  it('opens songs whose files are not in this browser, and says so when they are about to be played', async () => {
-    let theirs = set('A - One\nB - Two\nC - Three');
-    ids(theirs).forEach((id, i) => (theirs = attachFile(theirs, id, track(`a-${i}`))));
-    const store = new SetStore(null);
-    const measure = vi.fn(async (ref: AudioRef): Promise<ReadySong> => {
-      // The third file is in this browser as well.
-      if (ref.kind === 'file' && ref.id === 'a-2') return { side: { analysis: { bpm: 124, key: { pc: 9, mode: 'minor', confidence: 1 }, energy: 6, barConfidence: 1 } }, gain: 0 } as unknown as ReadySong;
-      throw new Error('That file is no longer in your library.');
+  it('plays songs from clips whose files are not in this browser, and knows the files when they come', async () => {
+    let theirs = set('A - One\nB - Two\nC - Three\nD - Four');
+    ids(theirs).forEach((id, i) => {
+      // The first one had been found before it got its file.
+      if (!i) theirs = patchSong(theirs, id, { audio: { kind: 'apple', id: '11', country: 'us' } });
+      theirs = attachFile(theirs, id, track(`a-${i}`));
     });
-    const finder = new Finder({ store, shelf: { measure, drop: () => undefined }, resolver: { resolve: vi.fn(), search: vi.fn() }, apple: { byIds: vi.fn(), waiting: 0 } });
+    const store = new SetStore(null);
+    const measured: string[] = [];
+    const measure = vi.fn(async (ref: AudioRef): Promise<ReadySong> => {
+      const name = ref.kind === 'preview' ? ref.url : ref.id;
+      // The third file is in this browser as well.
+      if (ref.kind === 'file' && name !== 'a-2') throw new Error('That file is no longer in your library.');
+      measured.push(name);
+      return { side: { analysis: { bpm: 124, key: { pc: 9, mode: 'minor', confidence: 1 }, energy: 6, barConfidence: 1 } }, gain: 0 } as unknown as ReadySong;
+    });
+    const shop = (id: string, title: string): FoundSong => ({ id, title, artist: 'B', album: '', artwork: null, preview: `clip-${id}`, page: '', explicit: false, country: 'us', playable: true });
+    const resolve = vi.fn(async ({ title }: { title: string }): Promise<Resolution> => ({ title, artist: '', match: title === 'Two' ? shop('12', title) : null, confidence: 1, check: false, others: [], problem: title === 'Two' ? null : 'not-found' }));
+    const library: LibraryTrack[] = [];
+    const finder = new Finder({ store, shelf: { measure, drop: () => undefined }, resolver: { resolve: resolve as never, search: vi.fn() }, apple: { byIds: async (all) => new Map(all.map((id) => [id, shop(id, 'One')])), waiting: 0 }, library: () => library });
     store.act('Opened a copy', (ws) => mergeCopy(ws, copyOf(theirs)).ws);
     finder.start();
-    const [a, b, c] = ids(store.get());
-    expect(titles(store.get())).toEqual(['One', 'Two', 'Three']);
+    const all = ids(store.get());
     // Measured before the copy was made, so there is nothing to do until one of them is wanted.
-    expect(finder.progress()).toMatchObject({ total: 3, ready: 3, stuck: 0 });
+    expect(finder.progress()).toMatchObject({ total: 4, ready: 4, stuck: 0 });
     expect(measure).not.toHaveBeenCalled();
-    finder.prefer([a, c]);
-    await vi.waitFor(() => expect([a, b, c].map(finder.phase)).toEqual(['stuck', 'resting', 'ready']));
-    expect(problemWords(store.get().songs[a])).toBe('This file is no longer in your library. Choose it again.');
-    // Its name, place and answers are all still there for when the file comes back.
-    expect(titles(store.get())).toEqual(['One', 'Two', 'Three']);
+    finder.prefer(all);
+    await vi.waitFor(() => expect(all.map(finder.phase)).toEqual(['ready', 'ready', 'ready', 'stuck']));
+    expect(measured.sort()).toEqual(['a-2', 'clip-11', 'clip-12']);
+    expect(songTag(store.get().songs[all[3]], 'stuck').text).toBe('File missing');
+    expect(problemWords(store.get().songs[all[3]])).toMatch(/^Your file is not in this browser/);
+    // The same copy once more: they are these songs still.
+    expect(mergeCopy(store.get(), copyOf(theirs))).toMatchObject({ sets: 0, songs: 0 });
+    // The files arrive in the library, whatever they are called.
+    library.push(...[0, 1, 3].map((i) => ({ ...track(`a-${i}`), kind: 'audio' as const, hasAudio: true, title: 'x', artist: 'y' }) as LibraryTrack));
+    finder.checkLibrary();
+    expect(all.map((id) => store.get().songs[id].audio)).toEqual(all.map((_, i) => ({ kind: 'file', id: `a-${i}` })));
+    expect(all.map((id) => store.get().songs[id].file)).toEqual([undefined, undefined, undefined, undefined]);
+    expect(titles(store.get())).toEqual(['One', 'Two', 'Three', 'Four']);
   });
 });

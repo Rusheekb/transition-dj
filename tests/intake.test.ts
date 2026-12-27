@@ -225,6 +225,50 @@ describe('reading exports from more programs', () => {
     expect(readCopiedPage('')).toBeNull();
   });
 
+  it('puts them together too when a name stands open somewhere before, or a mark stands in the text', () => {
+    const read = readCopiedPage('<a name="top"><a class="x" HREF=\'https://youtu.be/5NV6Rdv1a3I\'>Get Lucky < 3 <b>Mix</b></A><a href="https://youtu.be/dQw4w9WgXcQ" title="b">Never</a><a href="https://youtu.be/5NV6Rdv1a3J">');
+    expect(read?.songs.map((x) => [x.title, x.link?.id])).toEqual([
+      ['Get Lucky < 3 Mix', '5NV6Rdv1a3I'],
+      ['Never', 'dQw4w9WgXcQ'],
+    ]);
+  });
+
+  it('is done soon with files and pages that are broken all the way through', () => {
+    const [xml, traktor] = ['<?xml version="1.0"?><DJ_PLAYLISTS><COLLECTION>', '<?xml version="1.0"?><NML><COLLECTION>'];
+    const full = (part: string) => part.repeat(Math.ceil(300_000 / part.length));
+    const files = [
+      xml + full('<TRACK Name="x" '),
+      `${xml}<TRACK ${full(' ')}`,
+      `${xml}${full('<PLAYLISTS>')}`,
+      `${xml}<TRACK Name="x"/><PLAYLISTS>${full('<NODE Name="x" ')}</PLAYLISTS>`,
+      traktor + full('<ENTRY TITLE="x" ARTIST="y">'),
+      traktor + full('<ENTRY TITLE="x" '),
+      `#EXTM3U\n#EXTINF:${full('1')}`,
+      `Title,Artist\nx,a${full(' ')}b`,
+      full('https://a.b '),
+      full(`${'?'.repeat(290)}a\n`),
+      full(`${'- '.repeat(140)}a\n`),
+    ];
+    const link = '<a href="https://open.spotify.com/track/2Foc5Q5nqNiosCNqttzHof">';
+    const pages = [full(link), full('<a href '), full('<a href="x" ').replaceAll('<a h', ' h').replace(' h', '<a h'), `${link}${full('<')}</a>`, full('<')];
+    for (const text of files) {
+      const began = performance.now();
+      readIntake(text);
+      expect(performance.now() - began, text.slice(0, 90)).toBeLessThan(1000);
+    }
+    for (const html of pages) {
+      const began = performance.now();
+      readCopiedPage(html);
+      expect(performance.now() - began, html.slice(0, 90)).toBeLessThan(1000);
+    }
+  });
+
+  it('knows a track that nobody has named', () => {
+    const { songs, skipped } = readIntake('ID - ID\nUnknown\n???\n[ID]\nID?\nAvicii - ID\nКино - ID\nUnknown T - Mission');
+    expect(skipped.map((s) => s.raw)).toEqual(['ID - ID', 'Unknown', '???', '[ID]', 'ID?']);
+    expect(songs.map((s) => `${s.artist} - ${s.title}`)).toEqual(['Avicii - ID', 'Кино - ID', 'Unknown T - Mission']);
+  });
+
   it('decodes the encodings DJ programs write', () => {
     const text = '#\tTrack Title\tArtist\nÜber\tKölsch';
     const utf16 = (bom: boolean, big = false) => {

@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { SoundBlocked, type PreviewRequest } from '../src/audio/engine';
 import type { ReadySong } from '../src/audio/shelf';
 import { readIntake } from '../src/lib/intake';
+import type { FoundSong } from '../src/lib/sources/apple';
 import { addSongs, currentSet, fromIntake, notePair, pairKey } from '../src/set/model';
 import { Player, tellingMoment, type PlayerDeps } from '../src/set/player';
 import { SetStore } from '../src/set/store';
@@ -41,7 +42,10 @@ function stage(known = 3) {
     engine,
     store,
     stretch: vi.fn(),
-    shelf: { part: vi.fn(async (ref) => ({ buffer: { name: 'url' in ref ? ref.url : ref.id } as unknown as AudioBuffer, from: 0 })) },
+    shelf: {
+      part: vi.fn(async (ref) => ({ buffer: { name: 'url' in ref ? ref.url : ref.id } as unknown as AudioBuffer, from: 0 })),
+      recording: vi.fn(async (url) => ({ buffer: { name: url } as unknown as AudioBuffer, gain: -3 })),
+    },
     finder: {
       ready: (id: string) => ready.get(id) ?? null,
       whenReady: (id: string, signal?: AbortSignal) =>
@@ -132,6 +136,19 @@ describe('playing a change-over', () => {
     expect(s.player.get()).toMatchObject({ phase: 'idle', problem: 'no-sound', about: [s.order[1]] });
   });
 
+  it('says which song is too short to be mixed', async () => {
+    const s = stage();
+    const [first] = clips;
+    const { analysis } = first.side;
+    clips = [first, { ...first, side: { ...first.side, analysis: { ...analysis, duration: 5, barTimes: analysis.barTimes.slice(0, 2), beats: analysis.beats.slice(0, 5) } } }, clips[2]];
+    s.arrive(s.order[1], 1);
+    clips = [first, stage().player.take(s.order[0], s.order[2])?.b ?? clips[2], clips[2]];
+    await s.player.playPair(s.order[0], s.order[1]);
+    expect(s.player.get()).toMatchObject({ phase: 'idle', problem: 'too-short', about: [s.order[1]] });
+    await s.player.playPair(s.order[1], s.order[2]);
+    expect(s.player.get()).toMatchObject({ problem: 'too-short', about: [s.order[1]] });
+  });
+
   it('says so when the browser holds the sound back, and clears that on the next try', async () => {
     const s = stage();
     s.wake(() => Promise.reject(new SoundBlocked()));
@@ -219,6 +236,18 @@ describe('playing a change-over', () => {
 });
 
 describe('playing one song', () => {
+  it('plays a recording that is only being looked at as loud as the songs of the set', async () => {
+    const s = stage();
+    const recording = { id: '77', title: 'Song One (Extended)', artist: 'A One', page: 'https://music.apple.com/us/song/77', preview: 'https://audio-ssl.itunes.apple.com/77.m4a' } as unknown as FoundSong;
+    await s.player.playRecording(recording);
+    expect(s.engine.playDeck).toHaveBeenLastCalledWith({ name: recording.preview }, 0, 'a', -3);
+    // Whoever says where it is from has all of it.
+    expect(s.player.get()).toMatchObject({ phase: 'playing', now: { kind: 'recording', id: '77', recording } });
+    expect(s.player.isOnSong('77')).toBe(true);
+    await s.player.playRecording({ ...recording, preview: null });
+    expect(s.player.get()).toMatchObject({ phase: 'idle', problem: 'no-sound', about: ['77'] });
+  });
+
   it('starts a clip at the top and a whole track where it gets going', () => {
     expect(tellingMoment(clips[0])).toBe(0);
     const analysis = demoAnalysis('glasshouse');

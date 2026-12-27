@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { plainWords } from '../../lib/links';
-import { pairFit } from '../../lib/pair';
+import { GRADE_NAME, pairFit } from '../../lib/pair';
 import { loadCatalog, recommend, type Catalog } from '../../lib/recommend';
 import { numbersFit, numbersOf } from '../../set/arrange';
 import { hear } from '../../set/hear';
@@ -8,6 +8,7 @@ import { useDesk, useFinder, usePlayerState, useRunState, useWorkspace } from '.
 import { currentSet, fromCatalog, pairKey } from '../../set/model';
 import { VERDICT_WORDS, reasons, songName } from '../../set/words';
 import { FitMark } from './FitMark';
+import { focusSoon } from './focus';
 import { Icon } from './icons';
 import { Cover } from './SongList';
 import { useUi } from './ui';
@@ -45,6 +46,8 @@ export function FollowList() {
     const note = ws.pairs[pairKey(from, id)];
     if (finder.phase(id) === 'stuck') return 'No sound';
     if (note?.verdict) return VERDICT_WORDS[note.verdict];
+    const leader = run.keptAfter(id, from);
+    if (leader) return `Kept after “${songName(ws.songs[leader])}”`;
     if (note?.heard) return 'Heard';
     if (id === next) return 'Next now';
     const i = order.indexOf(id);
@@ -52,7 +55,7 @@ export function FollowList() {
   };
 
   return (
-    <div className="follow" data-keys>
+    <div className="follow">
       <p className="fine">Best fit first, by speed, key and energy. Nothing in the set changes until you press Works.</p>
       {list.length > SHOWN || wanted ? (
         <input type="search" className="follow-find" value={wanted} placeholder="Find a song in this list" aria-label="Find a song in this list" onChange={(e) => setWanted(e.target.value)} />
@@ -71,11 +74,10 @@ export function FollowList() {
                 className={`follow-song ${at.to === id ? 'follow-here' : ''} ${note?.verdict ? `follow-${note.verdict}` : ''}`}
                 aria-pressed={on}
                 disabled={finder.phase(id) === 'stuck'}
-                aria-label={`Hear “${songName(ws.songs[from])}” go into “${songName(song)}”${song.artist ? ` by ${song.artist}` : ''}. ${fit ? reasons(fit) : 'Fit not known yet'}. ${where}.`}
+                aria-label={`Hear “${songName(ws.songs[from])}” go into “${songName(song)}”${song.artist ? ` by ${song.artist}` : ''}. ${fit ? `${GRADE_NAME[fit.grade]}: ${reasons(fit)}` : 'Fit not known yet'}. ${where}.`}
                 onClick={(e) => {
                   e.currentTarget.focus();
-                  if (on) run.stop();
-                  else run.tryOut(id);
+                  run.press(from, id, true);
                 }}
               >
                 <span className="join-play">
@@ -97,7 +99,14 @@ export function FollowList() {
       </ol>
       {!list.length && <p className="fine">{wanted ? 'No song in this set is called that.' : 'There is no other song in the set yet.'}</p>}
       {shown.length < list.length && (
-        <button type="button" className="link-button" onClick={() => setAll(true)}>
+        <button
+          type="button"
+          className="link-button"
+          onClick={() => {
+            setAll(true);
+            focusSoon(`.follow > .follow-list li:nth-child(${SHOWN + 1}) button`);
+          }}
+        >
           Show all {list.length}
         </button>
       )}
@@ -164,7 +173,7 @@ function Ideas({ from }: { from: string }) {
               const fit = pairFit(numbers, { bpm: idea.bpm, key: idea.key, energy: idea.energy }, settings.keepPitch);
               return (
                 <li key={idea.id}>
-                  <button type="button" className="follow-song" onClick={() => hear(desk, from, fromCatalog(idea))} aria-label={`Hear “${songName(song)}” go into “${idea.title}” by ${idea.artist}. ${reasons(fit)}.`}>
+                  <button type="button" className="follow-song" onClick={() => hear(desk, from, fromCatalog(idea))} aria-label={`Hear “${songName(song)}” go into “${idea.title}” by ${idea.artist}. ${GRADE_NAME[fit.grade]}: ${reasons(fit)}.`}>
                     <span className="join-play">
                       <Icon name="play" size={14} />
                     </span>

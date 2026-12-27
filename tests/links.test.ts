@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { LinkError, loadSongIndex, matchSongs, normalise, oembedUrl, parseSongIndex, parseSongLink, plainWords, readLinkInfo, resolveSongLink, searchSongs, stripUploadNoise } from '../src/lib/links';
+import { MAX_NAME } from '../src/lib/intake';
+import { LinkError, likelyArtist, loadSongIndex, matchSongs, normalise, oembedUrl, parseSongIndex, parseSongLink, plainWords, readLinkInfo, resolveSongLink, searchSongs, stripUploadNoise } from '../src/lib/links';
 
 describe('song links', () => {
   it('recognises track links and tidies them', () => {
@@ -62,6 +63,12 @@ describe('song links', () => {
     await expect(resolveSongLink(link, ok)).resolves.toEqual({ artist: 'Daft Punk', title: 'Get Lucky', raw: 'Daft Punk - Get Lucky (Official Audio)', by: 'DaftPunk' });
     expect(calls).toEqual(['https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D5NV6Rdv1a3I']);
 
+    // Whoever names a song at such length is up to something, and nothing after this has to deal with it.
+    const endless = (async () => new Response(JSON.stringify({ title: '('.repeat(80_000), author_name: 'x'.repeat(80_000) }))) as typeof fetch;
+    const began = performance.now();
+    expect((await resolveSongLink(link, endless)).raw).toHaveLength(MAX_NAME);
+    expect(performance.now() - began).toBeLessThan(500);
+
     const reason = (f: typeof fetch) =>
       resolveSongLink(link, f).then(
         () => 'resolved',
@@ -72,6 +79,7 @@ describe('song links', () => {
     expect(await reason((async () => new Response('Bad Request', { status: 400 })) as typeof fetch)).toBe('rejected');
     expect(await reason((async () => new Response(JSON.stringify({ html: '<iframe>' }), { status: 200 })) as typeof fetch)).toBe('rejected');
     expect(await reason((async () => new Response('<html>', { status: 200 })) as typeof fetch)).toBe('rejected');
+    expect(await reason((async () => new Response('null', { status: 200 })) as typeof fetch)).toBe('rejected');
     // The service could not be asked: blocked, offline or overloaded.
     const blocked = (async () => {
       throw new TypeError('Failed to fetch');
@@ -122,6 +130,24 @@ describe('song database lookup', () => {
   it('offers every version when the artist is unknown, best known first', () => {
     const m = matchSongs(index, 'Get Lucky (Radio Edit) [feat. Pharrell Williams and Nile Rodgers]', '');
     expect(m.map((x) => x.song.artist)).toEqual(['Daft Punk', 'Some Cover Band']);
+  });
+
+  it('says whose song a title most likely is, and whether it could as well be somebody else’s', () => {
+    const songs = parseSongIndex({
+      source: 'test',
+      songs: [
+        ['One More Time', 'Daft Punk', 123, 2, 1, 70, 82],
+        ['One More Time', 'Craig David', 102, 9, 1, 80, 41],
+        ['Hello', 'Adele', 79, 5, 0, 44, 84],
+        ['Hello', 'Martin Solveig', 128, 0, 1, 90, 70],
+        ['Hello', 'Adele, Somebody', 79, 5, 0, 44, 83],
+        ['Glue', 'Bicep', 129, 4, 0, 60, 66],
+      ],
+    });
+    expect(likelyArtist(songs, 'One More Time')).toEqual({ artist: 'Daft Punk', alone: true });
+    expect(likelyArtist(songs, 'Hello')).toEqual({ artist: 'Adele', alone: false });
+    expect(likelyArtist(songs, 'glue')).toEqual({ artist: 'Bicep', alone: true });
+    expect(likelyArtist(songs, 'A Song Released In 2025')).toBeNull();
   });
 
   it('finds nothing for a song that is not in the table', () => {

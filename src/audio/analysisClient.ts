@@ -28,6 +28,9 @@ const STRETCH_WORKER = 3;
 const FIRST_CLIP_WORKER = 4;
 const CLIP_WORKERS = Math.max(1, Math.min(3, (globalThis.navigator?.hardwareConcurrency ?? 4) - 1));
 
+/** Seconds to wait before a worker whose file did not load is started once more: the connection may be back by then. */
+const RESTARTS = [1, 4];
+
 type Pending = {
   slot: number;
   resolve: (value: WorkerResponse) => void;
@@ -37,42 +40,73 @@ type Pending = {
 
 /** Promise wrapper around the analysis workers. Each is started the first time it is needed. */
 class AnalysisClient {
-  private workers: Worker[] = [];
+  private workers: (Promise<Worker> | undefined)[] = [];
   private pending = new Map<number, Pending>();
   private nextJob = 1;
 
-  private worker(slot: number): Worker {
-    if (!this.workers[slot]) {
-      const w = new Worker(new URL('../worker/analysis.worker.ts', import.meta.url), { type: 'module' });
-      w.onmessage = (event: MessageEvent<WorkerResponse>) => {
-        const msg = event.data;
-        const p = this.pending.get(msg.job);
-        if (!p) return;
-        if (msg.type === 'progress') {
-          p.onProgress?.(msg.stage, msg.fraction);
-          return;
-        }
-        this.pending.delete(msg.job);
-        if (msg.type === 'error') p.reject(new Error(msg.message));
-        else p.resolve(msg);
-      };
-      w.onerror = (event) => {
-        for (const [job, p] of this.pending) {
-          if (p.slot !== slot) continue;
-          p.reject(new Error(event.message || 'The analysis worker stopped unexpectedly.'));
-          this.pending.delete(job);
-        }
-      };
-      this.workers[slot] = w;
+  private worker(slot: number): Promise<Worker> {
+    let known = this.workers[slot];
+    if (!known) {
+      known = this.workers[slot] = this.start(slot);
+      // The next job tries again.
+      known.catch(() => (this.workers[slot] = undefined));
     }
-    return this.workers[slot];
+    return known;
+  }
+
+  /** Nothing is handed over before the worker has said that it is there, because what is handed over is gone. */
+  private async start(slot: number): Promise<Worker> {
+    for (let turn = 0; ; turn++) {
+      const w = new Worker(new URL('../worker/analysis.worker.ts', import.meta.url), { type: 'module' });
+      const there = await new Promise<boolean>((resolve) => {
+        w.onmessage = () => resolve(true);
+        w.onerror = () => resolve(false);
+      });
+      if (there) {
+        w.onmessage = (event: MessageEvent<WorkerResponse>) => this.hear(event.data);
+        w.onerror = (event) => this.lose(slot, w, event.message);
+        return w;
+      }
+      w.terminate();
+      if (turn >= RESTARTS.length) throw new Error('A part of this page did not load.');
+      await new Promise((r) => setTimeout(r, RESTARTS[turn] * 1000));
+    }
+  }
+
+  private hear(msg: WorkerResponse): void {
+    if (msg.type === 'ready') return;
+    const p = this.pending.get(msg.job);
+    if (!p) return;
+    if (msg.type === 'progress') {
+      p.onProgress?.(msg.stage, msg.fraction);
+      return;
+    }
+    this.pending.delete(msg.job);
+    if (msg.type === 'error') p.reject(new Error(msg.message));
+    else p.resolve(msg);
+  }
+
+  /** It has broken down, and what it was doing with it. Whatever comes next gets a new one. */
+  private lose(slot: number, w: Worker, why: string | undefined): void {
+    w.terminate();
+    this.workers[slot] = undefined;
+    for (const [job, p] of this.pending) {
+      if (p.slot !== slot) continue;
+      p.reject(new Error(why || 'The analysis worker stopped unexpectedly.'));
+      this.pending.delete(job);
+    }
   }
 
   private send(slot: number, build: (job: number) => WorkerRequest, transfer: Transferable[], onProgress?: Pending['onProgress']): Promise<WorkerResponse> {
     const job = this.nextJob++;
     return new Promise((resolve, reject) => {
       this.pending.set(job, { slot, resolve, reject, onProgress });
-      this.worker(slot).postMessage(build(job), transfer);
+      this.worker(slot)
+        .then((w) => w.postMessage(build(job), transfer))
+        .catch((error: unknown) => {
+          this.pending.delete(job);
+          reject(error instanceof Error ? error : new Error(String(error)));
+        });
     });
   }
 
@@ -96,6 +130,8 @@ class AnalysisClient {
   }
 
   async clip(mono: Float32Array, sampleRate: number, bpmHint?: number): Promise<AnalysedClip> {
+    // It will be wanted for the first transition, and a page that stays open for days may find its file gone by then.
+    void this.worker(STRETCH_WORKER).catch(() => undefined);
     const r = await this.send(this.quietest(), (job) => ({ type: 'clip', job, mono, sampleRate, bpmHint }), [mono.buffer]);
     if (r.type !== 'clip-analysed') throw new Error('Unexpected worker reply');
     return r;

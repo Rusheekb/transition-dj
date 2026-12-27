@@ -47,11 +47,13 @@ describe('a set list as text', () => {
     ws = notePair(ws, b, c, { verdict: 'works', clips: true, note: ' wait for the vocal,\nthen go ' });
     ws = notePair(ws, c, d, { verdict: 'no', note: 'try it the other way round' });
     ws = notePair(ws, d, e, { verdict: 'maybe', heard: true });
+    // A second choice, for a place that has a song already.
     ws = notePair(ws, a, c, { verdict: 'works', note: 'these two are not neighbours' });
     expect(setListText(ws)).toBe(
       [
         '01. FISHER - Losing It',
         '    ↓ works',
+        '    ↓ also works: Eric Prydz - Opus',
         '02. Bicep - Glue',
         '    ↓ works, on clips: wait for the vocal, then go',
         '03. Eric Prydz - Opus',

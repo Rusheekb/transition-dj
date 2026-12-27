@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { filesFromDrop } from '../../lib/dropFiles';
 import { plural } from '../../lib/format';
+import { glide } from '../glide';
 import { onlyExamples, putIn, type Report } from '../../set/bring';
 import { exampleSongs } from '../../set/examples';
 import { DeskContext, useDesk, useFinder, useHistory, useMedia, useRunState, useSessionNews, useWorkspace, type Desk } from '../../set/hooks';
-import { changeOvers, createSet, currentSet, pairKey } from '../../set/model';
+import { changeOvers, createSet, currentSet, pairKey, type SetSong } from '../../set/model';
 import { readSettings, saveSettings, type Settings } from '../../set/settings';
 import type { FileReport } from '../../set/session';
-import { fileNews, lengthLine, reportLines, songName, songTag, statusLine } from '../../set/words';
+import { fileNews, lengthLine, numberWords, reportLines, songName, songTag, statusLine } from '../../set/words';
 import { AddBox, HowToBring, PASTE_KEYS, TOUCH } from './AddBox';
+import { focusSoon, giveFocus, idleWhen } from './focus';
 import { FollowList } from './FollowList';
 import { Icon } from './icons';
 import { PlayerBar } from './PlayerBar';
@@ -18,7 +20,7 @@ import { copySetList } from './takeAway';
 import { Cover, Numbers, SongList } from './SongList';
 import { SongSheet } from './SongSheet';
 import { useKeys } from './useKeys';
-import { UiContext, useNumbers, useUi, type Notice, type Panel, type Ui } from './ui';
+import { UiContext, useNumbers, useUi, type Notice, type Panel, type Told, type Ui } from './ui';
 
 /**
  * The set: a list of songs to be put in order by listening. Paste, press Play,
@@ -31,14 +33,15 @@ const WIDE = '(min-width: 1100px)';
 export function SetPage({ desk, greeting, onDecks }: { desk: Desk; greeting: Notice | null; onDecks: (from: string, to: string) => void }) {
   const { session, run } = desk;
   const [panel, setPanel] = useState<Panel | null>(null);
-  const [notice, setNotice] = useState<Notice | null>(greeting);
+  const told = useCallback((notice: Notice | null): Told | null => notice && { ...notice, set: session.store.get().current, step: session.store.undoLabel }, [session]);
+  const [notice, setNotice] = useState<Told | null>(() => told(greeting));
   const [settings, setSettings] = useState<Settings>(readSettings);
   const [following, setFollowing] = useState(false);
   const leftAt = useRef(0);
   /** Songs that a file was brought for and that wait for it to be read. */
   const filing = useRef<string[]>([]);
 
-  useEffect(() => setNotice(greeting), [greeting]);
+  useEffect(() => setNotice(told(greeting)), [greeting, told]);
 
   // Before anything is played or drawn, so in the order in which effects run: first of all.
   session.player.keyLock = settings.keepPitch;
@@ -91,31 +94,47 @@ export function SetPage({ desk, greeting, onDecks }: { desk: Desk; greeting: Not
     setFollowing(open);
     requestAnimationFrame(() => {
       if (!wide) window.scrollTo(0, open ? 0 : leftAt.current);
-      document.getElementById(open ? 'follow-title' : 'show-follow')?.focus({ preventScroll: true });
+      giveFocus(open ? '#follow-title' : '#show-follow');
     });
   }, []);
 
   const change = useCallback((some: Partial<Settings>) => setSettings((s) => ({ ...s, ...some })), []);
 
   const ui = useMemo<Ui>(() => {
+    /** What is said above the list is said on the player as well, when somebody has scrolled away from there. */
+    const repeat = (where: string, text: string, short?: string) => requestAnimationFrame(() => outOfView(where) && run.remark(text, short));
+    const tell = (what: Notice | null, short?: string) => {
+      setNotice(told(what));
+      if (what) repeat('.notices', what.lines[0], short);
+    };
     /** Say what became of what was brought in. True when there was something in it. */
     const take = (report: Report | FileReport, before: number): boolean => {
       if (report.playlists.length) setPanel({ kind: 'playlists', playlists: report.playlists });
-      const lines = reportLines(report);
+      const lines = reportLines(report, session.store.get());
       const { added } = report;
       if (added.length) {
-        run.say(`${plural(added.length, 'song')} added.`);
+        run.say([`${plural(added.length, 'song')} added.`, ...lines].join(' '));
         // The next thing to do is to listen. Somebody who is typing one song after another stays in the box.
         const typing = document.activeElement?.closest('.add') && !document.activeElement.closest('.add-large');
-        if (!typing) requestAnimationFrame(() => document.getElementById('play')?.focus({ preventScroll: true }));
+        if (!typing) focusSoon('#play');
         // A list that brings its own numbers was made by somebody who works with them.
         const { songs } = session.store.get();
         if (added.some((id) => songs[id]?.asked.bpm || songs[id]?.asked.key)) setSettings((s) => (s.numbers === 'fits' ? { ...s, numbers: 'on' } : s));
       } else if (lines.length) run.say(lines.join(' '));
       const files = 'replacing' in report ? report : null;
+      const [known, ...others] = added.length ? [] : new Set(report.there);
       const offer: Notice['offer'] = report.closed.length
         ? { label: 'Choose the file', go: () => document.querySelector<HTMLInputElement>('#add input[type="file"]')?.click() }
-        : // Files of which some belong to songs that are here were meant for this set.
+        : known && !others.length
+          ? {
+              label: 'Show it',
+              go: () => {
+                setNotice(null);
+                setFollowing(false);
+                requestAnimationFrame(() => showSong(known));
+              },
+            }
+          : // Files of which some belong to songs that are here were meant for this set.
           added.length > 1 && before > 1 && !files?.replacing.length
           ? {
               label: `Start a new set with these ${added.length} instead`,
@@ -131,7 +150,8 @@ export function SetPage({ desk, greeting, onDecks }: { desk: Desk; greeting: Not
           : undefined;
       if (offer && added.length && !lines.length) lines.push(`${plural(added.length, 'song')} added to “${currentSet(session.store.get()).name}”.`);
       const read = added.length > 0 || report.repeats > 0 || report.closed.length > 0 || report.playlists.length > 0 || report.opening !== null || !!files?.replacing.length || !!files?.opened;
-      setNotice(lines.length ? { lines, undo: added.length > 0 || !!files?.opened?.sets, tone: read ? 'plain' : 'bad', offer } : null);
+      tell(lines.length ? { lines, undo: added.length > 0 || !!files?.opened?.sets, tone: read ? 'plain' : 'bad', offer } : null, read ? undefined : 'Nothing was added.');
+      if (added.length && !lines.length) repeat('.set-lines', `${plural(added.length, 'song')} added.`);
       void report.opening?.then((more) => take(more, before));
       return read;
     };
@@ -142,7 +162,7 @@ export function SetPage({ desk, greeting, onDecks }: { desk: Desk; greeting: Not
       open: setPanel,
       close: () => setPanel(null),
       notice,
-      tell: setNotice,
+      tell,
       settings,
       change,
       bringText: (text, html = '') => {
@@ -160,7 +180,7 @@ export function SetPage({ desk, greeting, onDecks }: { desk: Desk; greeting: Not
       follow,
       onDecks,
     };
-  }, [panel, notice, settings, change, following, follow, run, session, onDecks]);
+  }, [panel, notice, told, settings, change, following, follow, run, session, onDecks]);
 
   return (
     <DeskContext.Provider value={desk}>
@@ -255,7 +275,7 @@ function Page() {
   const ownSongs = () => {
     run.stop();
     const box = document.querySelector<HTMLElement>('#add textarea');
-    box?.focus({ preventScroll: true });
+    giveFocus(box);
     box?.scrollIntoView({ block: 'center' });
   };
 
@@ -283,13 +303,13 @@ function Page() {
     <main className={`set-page ${empty ? 'set-page-empty' : example ? 'set-page-first' : ''}`} id="set">
       {!empty && (
         <>
-          <a className="skip-link" href="#songs" onClick={(e) => skipTo(e, '.songs .song-open')}>
+          <a className="skip-link" href="#songs" onClick={(e) => skipTo(e, '.songs .song-open', '#follow-title')}>
             Skip to the songs
           </a>
           <label className="skip-link">
             <input type="checkbox" checked={ui.settings.onlyPlay} onChange={(e) => ui.change({ onlyPlay: e.target.checked })} /> Play only when I press Play
           </label>
-          <a className="skip-link" href="#play" onClick={(e) => skipTo(e, '#play')}>
+          <a className="skip-link" href="#play" onClick={(e) => skipTo(e, '#play', '.player .button')}>
             Skip to the player
           </a>
         </>
@@ -342,6 +362,21 @@ function Page() {
   );
 }
 
+/** Whether something is not to be seen just now: not on the page, scrolled away, or behind the player. */
+function outOfView(selector: string): boolean {
+  const box = document.querySelector(selector)?.getBoundingClientRect();
+  return !box || box.bottom < 40 || box.top > window.innerHeight - (document.getElementById('player')?.offsetHeight ?? 0) - 40;
+}
+
+/** Brings a song of the set into view, and the focus to it. */
+function showSong(id: string) {
+  const row = document.querySelector<HTMLElement>(`[data-song="${CSS.escape(id)}"]`);
+  const fold = row?.closest('details');
+  if (fold) fold.open = true;
+  row?.scrollIntoView({ block: 'center', behavior: glide() });
+  giveFocus(row);
+}
+
 /** What is being dragged is a single file that may be music. Not every browser tells before it is dropped. */
 function holdsOneFile(data: DataTransfer | null): boolean {
   const items = Array.from(data?.items ?? []);
@@ -377,9 +412,9 @@ function Said({ covered }: { covered: boolean }) {
 }
 
 /** Moves the focus without touching the address, which says which page is open. */
-function skipTo(e: React.MouseEvent, selector: string) {
+function skipTo(e: React.MouseEvent, ...places: string[]) {
   e.preventDefault();
-  document.querySelector<HTMLElement>(selector)?.focus();
+  places.some(giveFocus);
 }
 
 function Welcome() {
@@ -413,7 +448,7 @@ function OtherSets() {
         sets={sets}
         onOpen={(s) => {
           run.say(`This is “${s.name}”.`);
-          requestAnimationFrame(() => document.getElementById('play')?.focus({ preventScroll: true }));
+          focusSoon('#play');
           window.scrollTo(0, 0);
         }}
       />
@@ -435,7 +470,9 @@ function SetHead() {
   const works = pairs.filter(([a, b]) => ws.pairs[pairKey(a, b)]?.verdict === 'works').length;
   const progress = finder.progress();
   const ids = [...set.order, ...set.crate];
-  const failed = ids.filter((id) => finder.phase(id) === 'stuck' && ws.songs[id]?.problem === 'offline');
+  const stuck = (why: SetSong['problem']) => ids.filter((id) => finder.phase(id) === 'stuck' && ws.songs[id]?.problem === why);
+  const failed = stuck('offline');
+  const unnamed = stuck('unnamed');
   const look = finder.toCheck();
   const reading = news.reading();
   const length = progress.busy ? null : lengthLine(ws);
@@ -458,10 +495,10 @@ function SetHead() {
           </p>
         )}
         <div className="set-history">
-          <button type="button" className="square-button" disabled={!history.undo} onClick={() => run.undo()} aria-label={history.undo ? `Undo: ${history.undo}` : 'Undo'} title={history.undo ? `Undo: ${history.undo}` : undefined}>
+          <button type="button" className="square-button" {...idleWhen(!history.undo, () => run.undo())} aria-label={history.undo ? `Undo: ${history.undo}` : 'Undo'} title={history.undo ? `Undo: ${history.undo}` : undefined}>
             <Icon name="undo" />
           </button>
-          <button type="button" className="square-button" disabled={!history.redo} onClick={() => run.redo()} aria-label={history.redo ? `Redo: ${history.redo}` : 'Redo'} title={history.redo ? `Redo: ${history.redo}` : undefined}>
+          <button type="button" className="square-button" {...idleWhen(!history.redo, () => run.redo())} aria-label={history.redo ? `Redo: ${history.redo}` : 'Redo'} title={history.redo ? `Redo: ${history.redo}` : undefined}>
             <Icon name="redo" />
           </button>
         </div>
@@ -478,6 +515,14 @@ function SetHead() {
             {failed.length === 1 ? '1 song did not load.' : `${failed.length} songs did not load.`} Check your connection.{' '}
             <button type="button" className="link-button" onClick={() => finder.retry(failed[0])}>
               Try again
+            </button>
+          </p>
+        )}
+        {unnamed.length > 0 && (
+          <p className="set-look">
+            {unnamed.length === 1 ? '1 link has not said what song it is.' : `${unnamed.length} links have not said what songs they are.`} This page asks again by itself.{' '}
+            <button type="button" className="link-button" onClick={() => finder.retry(unnamed[0])}>
+              Ask now
             </button>
           </p>
         )}
@@ -531,25 +576,34 @@ function SetHead() {
 function Doubts() {
   const session = useSessionNews();
   const ws = useWorkspace();
+  const doubts = session.doubtful().filter((d) => ws.songs[d.song] && ws.songs[d.row]);
   return (
     <ul className="doubts" role="list">
-      {session
-        .doubtful()
-        .filter((d) => ws.songs[d.song] && ws.songs[d.row])
-        .slice(0, 5)
-        .map((d) => (
-          <li key={d.row}>
-            <p>
-              Is “{d.fileName}” your copy of “{songName(ws.songs[d.song])}”?
-            </p>
-            <button type="button" className="button" onClick={() => session.settleDoubt(d, true)}>
-              Yes, play that file
-            </button>
-            <button type="button" className="button" onClick={() => session.settleDoubt(d, false)}>
-              No, keep both
-            </button>
-          </li>
-        ))}
+      {doubts.length > 1 && (
+        <li>
+          <p>{doubts.length} of your files are named like songs of this set. Are they your copies of those songs?</p>
+          <button type="button" className="button" onClick={() => session.settleDoubts(doubts, true)}>
+            Yes, play them all
+          </button>
+          <button type="button" className="button" onClick={() => session.settleDoubts(doubts, false)}>
+            No, keep all of both
+          </button>
+        </li>
+      )}
+      {doubts.slice(0, 5).map((d) => (
+        <li key={d.row}>
+          <p>
+            Is “{d.fileName}” your copy of “{songName(ws.songs[d.song])}”?
+          </p>
+          <button type="button" className="button" onClick={() => session.settleDoubts([d], true)}>
+            Yes, play that file
+          </button>
+          <button type="button" className="button" onClick={() => session.settleDoubts([d], false)}>
+            No, keep both
+          </button>
+        </li>
+      ))}
+      {doubts.length > 5 && <li className="fine">And {doubts.length - 5} more like these.</li>}
     </ul>
   );
 }
@@ -557,9 +611,13 @@ function Doubts() {
 /** What there is to say about the last thing that was brought in. */
 function Notices() {
   const { run } = useDesk();
-  const { notice, tell } = useUi();
+  const { notice: told, tell } = useUi();
   const session = useSessionNews();
-  const { saved } = useHistory();
+  const { saved, undo } = useHistory();
+  const { current } = useWorkspace();
+  const notice = told?.set === current ? told : null;
+  // Anything done since would be taken back instead.
+  const undoes = notice?.undo && notice.step === undo;
   const [warned, setWarned] = useState(false);
   const [copied, setCopied] = useState(false);
   const troubles = session.fileTroubles();
@@ -578,20 +636,21 @@ function Notices() {
             {notice.lines.map((line) => (
               <p key={line}>{line}</p>
             ))}
-            {(notice.offer || notice.undo) && (
+            {(notice.offer || undoes) && (
               <p className="notice-buttons">
                 {notice.offer && (
                   <button type="button" className="button" onClick={notice.offer.go}>
                     {notice.offer.label}
                   </button>
                 )}
-                {notice.undo && (
+                {undoes && (
                   <button
                     type="button"
                     className="button"
                     onClick={() => {
                       run.undo();
                       tell(null);
+                      focusSoon('#play', '.set-name');
                     }}
                   >
                     Undo
@@ -600,7 +659,15 @@ function Notices() {
               </p>
             )}
           </div>
-          <button type="button" className="square-button" aria-label="Close this message" onClick={() => tell(null)}>
+          <button
+            type="button"
+            className="square-button"
+            aria-label="Close this message"
+            onClick={() => {
+              tell(null);
+              focusSoon('#play', '.set-name');
+            }}
+          >
             <Icon name="cross" />
           </button>
         </div>
@@ -653,13 +720,14 @@ function Aside() {
         <Icon name="open" size={14} /> Set aside ({crate.length})
       </summary>
       <ul className="songs" role="list">
-        {crate.map((id) => {
+        {crate.map((id, i) => {
           const song = ws.songs[id];
           const tag = songTag(song, finder.phase(id), news.isReading(id));
+          const next = crate[i + 1] ?? crate[i - 1];
           return (
             <li key={id}>
               <div className="song">
-                <button type="button" className="song-open" data-song={id} onClick={() => open({ kind: 'song', id })} aria-label={`${songName(song)}${song.artist ? `, by ${song.artist}` : ''}. ${tag.text}. Open`}>
+                <button type="button" className="song-open" data-song={id} onClick={() => open({ kind: 'song', id })} aria-label={`${songName(song)}${song.artist ? `, by ${song.artist}` : ''}. ${numbers ? numberWords(song) : ''}${tag.text}. Open`}>
                   <Cover song={song} />
                   <span className="song-name">
                     <strong>{songName(song)}</strong>
@@ -668,7 +736,16 @@ function Aside() {
                   {numbers && <Numbers song={song} />}
                   <span className={`song-tag song-tag-${tag.tone}`}>{tag.text}</span>
                 </button>
-                <button type="button" className="button song-back" onClick={() => run.move(id, order.length)}>
+                <button
+                  type="button"
+                  className="button song-back"
+                  data-back={id}
+                  onClick={() => {
+                    run.move(id, order.length);
+                    // The row goes, and the next one of these is what somebody who sorts them wants.
+                    focusSoon(...(next ? [`[data-back="${CSS.escape(next)}"]`] : []), '#play');
+                  }}
+                >
                   Put back<span className="visually-hidden"> {songName(song)}</span>
                 </button>
               </div>

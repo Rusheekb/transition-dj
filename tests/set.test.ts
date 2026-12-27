@@ -448,13 +448,15 @@ describe('reading saved data', () => {
     messy.songs[a].artwork = 'http://plain.example/x.jpg';
     messy.songs[a].bpm = -4;
     messy.songs[b].audio = { kind: 'apple', id: '12abc', country: 'us' };
-    messy.sets[0].order = [a, 'missing', b, a];
+    messy.sets[0].order = [a, 'missing', 'constructor', b, a];
+    messy.sets[0].crate = ['toString', '__proto__'];
     messy.sets[0].arc = 'sideways';
     messy.sets.push(null, { id: 5 });
     messy.current = 'gone';
-    messy.pairs = { [pairKey(a, b)]: { verdict: 'great', spot: 1 }, 'x>y': { verdict: 'works' }, [pairKey(b, a)]: 7 };
+    messy.pairs = { [pairKey(a, b)]: { verdict: 'great', spot: 1 }, 'x>y': { verdict: 'works' }, [pairKey(b, a)]: 7, [pairKey(a, 'constructor')]: { verdict: 'works' } };
     const back = readWorkspace(messy)!;
     expect(currentSet(back).order).toEqual([a, b]);
+    expect(currentSet(back).crate).toEqual([]);
     expect(back.songs[a].page).toBeUndefined();
     expect(back.songs[a].artwork).toBeUndefined();
     expect(back.songs[a].bpm).toBeUndefined();

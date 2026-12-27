@@ -104,6 +104,36 @@ describe('putting songs in order', () => {
     expect([applied.opener, applied.closer]).toEqual([id(ws, 'F'), id(ws, 'A')]);
   });
 
+  it('keeps the chosen first and last song at their ends, whatever is known about them and the others', () => {
+    // E has no numbers yet, and neither has F.
+    const ws = songs([
+      ['A', '128 BPM, 8A'],
+      ['B', '92 BPM, 3B'],
+      ['C', '127 BPM, 9A'],
+      ['D', '95 BPM, 4B'],
+      ['E', ''],
+      ['F', ''],
+    ]);
+    for (const arrange of [growOrder, bestOrder]) {
+      const last = letters(ws, arrange(pin(ws, id(ws, 'C'), 'closer', true)));
+      expect(last.slice(-1)).toBe('C');
+      expect(last.slice(-3, -1)).toBe('EF');
+      expect(letters(ws, arrange(pin(ws, id(ws, 'F'), 'closer', true))).slice(-1)).toBe('F');
+      expect(letters(ws, arrange(pin(ws, id(ws, 'E'), 'opener', true)))[0]).toBe('E');
+      // It is not pulled out from under what is playing.
+      expect(letters(ws, arrange(pin(ws, id(ws, 'E'), 'opener', true), { settled: 2 }))[0]).toBe('E');
+    }
+  });
+
+  it('takes what works with the last song along to the end', () => {
+    let ws = mixed();
+    ws = pin(ws, id(ws, 'H'), 'closer', true);
+    const rest = currentSet(ws).order.filter((x) => !['F', 'H'].includes(ws.songs[x].title.slice(-1)));
+    ws = setOrder(ws, [...rest, id(ws, 'F'), id(ws, 'H')]);
+    ws = notePair(ws, id(ws, 'F'), id(ws, 'H'), { verdict: 'works' });
+    for (const arrange of [growOrder, bestOrder]) expect(letters(ws, arrange(ws)).slice(-2)).toBe('FH');
+  });
+
   it('copes with nothing, one song and two', () => {
     expect(growOrder(emptyWorkspace())).toEqual([]);
     expect(bestOrder(emptyWorkspace())).toEqual([]);

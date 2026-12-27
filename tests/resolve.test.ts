@@ -84,7 +84,7 @@ describe('from pasted text to a song that plays', () => {
     // Only one song is called this, so there is nothing to choose between.
     expect(brief(await make(shop(), names).resolve(one('https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b')))).toEqual(['The Weeknd – Blinding Lights', false, null]);
     // Knowing which artist is famous for the title makes a better first guess, not a certain one.
-    const guess = await make(shop(), names, { likelyArtist: () => 'Anna Clendening' }).resolve(one('https://open.spotify.com/track/2Foc5Q5nqNiosCNqttzHof'));
+    const guess = await make(shop(), names, { likelyArtist: async () => ({ artist: 'Anna Clendening', alone: false }) }).resolve(one('https://open.spotify.com/track/2Foc5Q5nqNiosCNqttzHof'));
     expect(brief(guess)).toEqual(['Anna Clendening – Losing It', true, null]);
   });
 
@@ -178,9 +178,9 @@ function appleLike(songs: FoundSong[], { silent = false, only = '' } = {}) {
       const names = new Map(sold(country).map((s) => [s.artistId!, s.artist]));
       return [...names].filter(([, n]) => plain(n).some((w) => plain(name).includes(w))).map(([id, n]) => ({ id, name: n }));
     },
-    songsBy: async (artistId: string, country: string) => {
-      asked.push(`everything by ${artistId} in ${country}`);
-      return sold(country).filter((s) => s.artistId === artistId);
+    songsBy: async (artistIds: string[], country: string, { each = 200 } = {}) => {
+      asked.push(`${each} songs by ${artistIds.join(' and by ')} in ${country}`);
+      return new Map(artistIds.map((id) => [id, sold(country).filter((s) => s.artistId === id).slice(0, each)]));
     },
   };
 }
@@ -214,9 +214,10 @@ describe('songs the search does not show', () => {
     const found = await r.resolve(one('Skepta - Shutdown'));
     expect(brief(found)).toEqual(['Skepta – Shutdown', false, null]);
     expect(found.match?.explicit).toBe(true);
-    expect(apple.asked).toEqual(['songs like “Skepta Shutdown” in us', 'everything by 7 in us']);
+    expect(apple.asked).toEqual(['songs like “Skepta Shutdown” in us', '200 songs by 7 in us']);
+    // By now it is known who Skepta is, and what they have made.
     expect(brief(await r.resolve(one('Skepta - Man')))[0]).toBe('Skepta – Man');
-    expect(apple.asked.slice(2)).toEqual(['songs like “Skepta Man” in us']);
+    expect(apple.asked).toHaveLength(2);
   });
 
   it('does not ask for the list when the search has the song', async () => {
@@ -239,7 +240,7 @@ describe('songs the search does not show', () => {
     expect(apple.asked).toEqual(['songs like “Skepta Shutdown” in us']);
     expect(brief(await r.resolve(one('Skepta - Shutdown'), { deep: true }))).toEqual(['Skepta – Shutdown', false, null]);
     // The search is made once more, because an empty answer may have been a refusal. An artist who only sounds alike is passed over.
-    expect(apple.asked.slice(1)).toEqual(['songs like “Skepta Shutdown” in us', 'artists like “Skepta” in us', 'everything by 7 in us']);
+    expect(apple.asked.slice(1)).toEqual(['songs like “Skepta Shutdown” in us', 'artists like “Skepta” in us', '200 songs by 7 in us']);
   });
 
   it('looks in one other country last, and remembers which', async () => {
@@ -290,7 +291,7 @@ describe('when Apple sends empty answers instead of a refusal', () => {
     for (let i = 0; i < 2; i++) expect((await r.resolve(one('Nobody - Zzyzx'))).problem).toBe('not-found');
     expect(apple.asked).toHaveLength(2);
     for (let i = 0; i < 2; i++) expect(brief(await r.resolve(one('Bicep - Glue')))).toEqual(['Bicep – Glue', false, null]);
-    expect([apple.asked.length, r.asked]).toEqual([3, 3]);
+    expect(r.asked).toBe(3);
   });
 
   /** The search still answers; the very next request, for the list of the artist, is the first to come back empty. */
@@ -302,7 +303,7 @@ describe('when Apple sends empty answers instead of a refusal', () => {
       artists: async () => [{ id: '7', name: 'Skepta' }],
       songsBy: async () => {
         state.lists++;
-        return state.silent ? [] : [song('Skepta', 'Shutdown', { artistId: '7', explicit: true })];
+        return new Map(state.silent ? [] : [['7', [song('Skepta', 'Shutdown', { artistId: '7', explicit: true })]]]);
       },
       answering: async () => !state.silent,
     };
@@ -368,6 +369,117 @@ describe('a version that is not there', () => {
       const r = await find(asked);
       expect([r.match?.title, r.standsInFor, r.check], asked).toEqual([title, undefined, false]);
     }
+  });
+});
+
+describe('songs by artists whose number is known', () => {
+  const filler = (artist: string, artistId: string, n: number) => Array.from({ length: n }, (_, i) => song(artist, `${artist} Number ${i + 1}`, { artistId }));
+  const SONGS = [
+    song('FISHER', 'Losing It', { artistId: '4', explicit: true }),
+    song('Fisher', 'I Will Love You', { artistId: '40' }),
+    song('Bicep', 'Glue', { artistId: '3' }),
+    ...filler('Bicep', '3', 60),
+    song('Bicep', 'Atlas', { artistId: '3' }),
+    song('The Weeknd', 'Blinding Lights', { artistId: '5' }),
+    song('CamelPhat & Elderbrook', 'Cola', { artistId: '6' }),
+    song('CamelPhat', 'Constellations', { artistId: '6' }),
+    song('Four Tet', 'Baby', { artistId: '8' }),
+  ];
+  const TABLE: Record<string, string[]> = { fisher: ['4', '40'], bicep: ['3'], 'the weeknd': ['5'], 'four tet': ['8'] };
+  const known = (more = {}) => {
+    const apple = appleLike(SONGS);
+    return { apple, r: new Resolver({ apple, country: 'us', nameOf: says({}), artists: async () => (name) => TABLE[name] ?? [], sleep: async () => undefined, ...more }) };
+  };
+
+  it('finds a whole list without a single search, a few artists to a request', async () => {
+    const { apple, r } = known();
+    const found = await Promise.all(readIntake('FISHER - Losing It\nBicep - Glue\nThe Weeknd - Blinding Lights\nBicep - Bicep Number 7\nSomebody Else - Something').songs.map((s) => r.quick(s)));
+    expect(found.map((f) => f && brief(f)[0])).toEqual(['FISHER – Losing It', 'Bicep – Glue', 'The Weeknd – Blinding Lights', 'Bicep – Bicep Number 7', null]);
+    expect(apple.asked).toEqual(['50 songs by 4 and by 40 and by 3 and by 5 in us']);
+  });
+
+  it('asks first, and by itself, for what somebody is waiting for', async () => {
+    const { apple, r } = known();
+    const songs = readIntake('Bicep - Glue\nFISHER - Losing It\nFour Tet - Baby').songs;
+    await Promise.all(songs.map((s, i) => r.quick(s, { urgent: () => i === 2 })));
+    expect(apple.asked).toEqual(['50 songs by 8 in us', '50 songs by 3 and by 4 and by 40 in us']);
+  });
+
+  it('cuts a long list of artists into requests that go side by side', async () => {
+    const asked: string[][] = [];
+    const apple = { ...appleLike([]), songsBy: async (ids: string[]) => (asked.push(ids), new Map<string, FoundSong[]>()) };
+    const r = new Resolver({ apple, country: 'us', artists: async () => (name) => [name.replace(/\D/g, '')].filter(Boolean), sleep: async () => undefined });
+    await Promise.all(readIntake(Array.from({ length: 80 }, (_, i) => `Artist ${i + 1} - Title ${i + 1}`).join('\n')).songs.map((s) => r.quick(s)));
+    const first = asked.filter((_, i) => i < 8);
+    expect(first.map((ids) => ids.length)).toEqual(Array(8).fill(10));
+    expect(first.flat()).toEqual(Array.from({ length: 80 }, (_, i) => String(i + 1)));
+  });
+
+  it('looks further down the list of the artist before it searches', async () => {
+    const { apple, r } = known();
+    expect(brief(await r.resolve(one('Bicep - Atlas')))).toEqual(['Bicep – Atlas', false, null]);
+    expect(apple.asked).toEqual(['50 songs by 3 in us', '200 songs by 3 in us']);
+    // Both lists are kept for the next song.
+    expect(brief((await r.quick(one('Bicep - Bicep Number 58')))!)[0]).toBe('Bicep – Bicep Number 58');
+    expect(await r.quick(one('Bicep - Not By Them'))).toBeNull();
+    expect(apple.asked).toHaveLength(2);
+  });
+
+  it('goes on looking when an artist only has a song that is called nearly the same', async () => {
+    const all = ['Stay High', 'Beautiful Now', 'Stay'].map((title) => song('Zedd', title, { artistId: '11' }));
+    const apple = { ...appleLike(all), songsBy: async (ids: string[], _country: string, { each = 200 } = {}) => new Map(ids.map((id) => [id, each === 50 ? all.slice(0, 2) : all])) };
+    const r = new Resolver({ apple, country: 'us', artists: async () => (name) => (name === 'zedd' ? ['11'] : []), sleep: async () => undefined });
+    expect((await r.quick(one('Zedd - Stay')))?.match?.title).toBe('Stay');
+    // A slip of the pen is only believed when a search has nothing better.
+    expect(await r.quick(one('Zedd - Beautifull Now'))).toBeNull();
+    expect((await r.resolve(one('Zedd - Beautifull Now'))).match?.title).toBe('Beautiful Now');
+  });
+
+  it('remembers whose song a search has found', async () => {
+    const { apple, r } = known();
+    expect(await r.quick(one('CamelPhat - Constellations'))).toBeNull();
+    expect(brief(await r.resolve(one('CamelPhat & Elderbrook - Cola')))[0]).toBe('CamelPhat & Elderbrook – Cola');
+    expect(apple.asked).toEqual(['songs like “CamelPhat & Elderbrook Cola” in us']);
+    // The number on that song is that of the artist who is named first.
+    expect(brief((await r.quick(one('CamelPhat - Constellations')))!)[0]).toBe('CamelPhat – Constellations');
+    expect(apple.asked.slice(1)).toEqual(['50 songs by 6 in us']);
+  });
+
+  it('understands the two names the other way round, and without anything between them', async () => {
+    for (const text of ['Losing It - Fisher', 'fisher losing it', 'losing it fisher', 'FISHER (OZ) - Losing It', 'Weeknd - Blinding Lights']) {
+      const { apple, r } = known({ artists: async () => (name: string) => TABLE[name] ?? TABLE[`the ${name}`] ?? [] });
+      const found = await r.quick(one(text));
+      expect(found && brief(found), text).toEqual([/weeknd/i.test(text) ? 'The Weeknd – Blinding Lights' : 'FISHER – Losing It', false, null]);
+      expect(apple.asked, text).toHaveLength(1);
+    }
+  });
+
+  it('works out the artist from a title alone, and asks for a second look when others have a song of that name', async () => {
+    for (const alone of [true, false]) {
+      const { r } = known({ likelyArtist: async (title: string) => (title === 'Losing It' ? { artist: 'FISHER', alone } : null), nameOf: says({ 'https://open.spotify.com/track/6ho0GyrWZN3mhi9zVRW7xi': ['Losing It', ''] }) });
+      const found = await r.quick(one('https://open.spotify.com/track/6ho0GyrWZN3mhi9zVRW7xi'));
+      expect(found && brief(found)).toEqual(['FISHER – Losing It', !alone, null]);
+    }
+  });
+
+  it('asks for the name of a link once, though the song has to be searched for', async () => {
+    const url = 'https://open.spotify.com/track/6ho0GyrWZN3mhi9zVRW7xi';
+    const nameOf = vi.fn(says({ [url]: ['Constellations', 'CamelPhat'] }));
+    const { r } = known({ nameOf });
+    expect(await r.quick(one(url))).toBeNull();
+    expect(brief(await r.resolve(one(url)))[0]).toBe('CamelPhat – Constellations');
+    expect(nameOf).toHaveBeenCalledTimes(1);
+  });
+
+  it('searches when the table of numbers does not arrive', async () => {
+    const { apple, r } = known({
+      artists: async () => {
+        throw new Error('offline');
+      },
+    });
+    expect(await r.quick(one('Bicep - Glue'))).toBeNull();
+    expect(brief(await r.resolve(one('Bicep - Glue')))[0]).toBe('Bicep – Glue');
+    expect(apple.asked[0]).toBe('songs like “Bicep Glue” in us');
   });
 });
 

@@ -364,7 +364,8 @@ main {
   gap: 6px;
   padding: 2px 8px;
   border-radius: 6px;
-  background: hsl(var(--hue) 70% 30%);
+  /* Any lighter, and the yellow and green ones could not be read. */
+  background: hsl(var(--hue) 70% 27%);
   color: hsl(var(--hue) 90% 92%);
   font-family: var(--font-mono);
   font-weight: 600;
@@ -738,6 +739,11 @@ main {
   padding: 12px 0;
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
+}
+
+/* Its three pairs of words stand in one row with the buttons. */
+.pair > dl {
+  display: contents;
 }
 
 .pair dt {

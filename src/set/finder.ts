@@ -2,25 +2,28 @@ import { correct, type AudioRef, type Correction, type ReadySong, type Shelf } f
 import type { MusicalKey } from '../lib/camelot';
 import type { LibraryTrack } from '../lib/library';
 import { matchSongs, type SongIndex } from '../lib/links';
-import { SURE, rankMatches } from '../lib/match';
-import type { Resolver } from '../lib/resolve';
-import type { AppleSource, FoundSong } from '../lib/sources/apple';
-import { attachFile, backToClip, changeRecording, currentSet, patchSong, settleSong, type SetSong, type SongAudio, type Workspace } from './model';
+import { SURE, nameKey, rankMatches } from '../lib/match';
+import { PASSING, type Resolution, type Resolver } from '../lib/resolve';
+import { NoSound, type AppleSource, type FoundSong } from '../lib/sources/apple';
+import { attachFile, backToClip, changeRecording, currentSet, missFile, patchSong, settleSong, type SetSong, type SongAudio, type Workspace } from './model';
 import type { SetStore } from './store';
 
 /**
  * Turns pasted songs into songs that can be played, in the background.
  *
  * Each goes through the same steps: find it, fetch its clip, measure tempo, key
- * and bars. Songs are worked on in the order of the set, except that whatever
- * the person is about to listen to jumps the queue, so the first change-over is
- * ready within seconds however long the list is.
+ * and bars. Most are found all at once, the quick way; the rest are searched
+ * for a few at a time. Songs are worked on in the order of the set, except that
+ * whatever the person is about to listen to jumps the queue, so the first
+ * change-over is ready within seconds however long the list is.
  */
 
 export type Phase =
   /** In line to be looked up. */
   | 'waiting'
   | 'finding'
+  /** The first search has found nothing. A longer one follows when nothing else is waiting. */
+  | 'again'
   /** Found; its sound is being fetched and measured. */
   | 'loading'
   /** Measured on an earlier visit. Its sound is fetched when it is about to be heard. */
@@ -29,6 +32,7 @@ export type Phase =
   /** Cannot be played for now; the song says why. */
   | 'stuck';
 
+/** How far the songs in the running order are. Those set aside are only counted. */
 export interface Progress {
   total: number;
   /** Can be played, including those worth a second look. */
@@ -39,30 +43,37 @@ export interface Progress {
   busy: number;
   /** Rough seconds until every song has been looked up. */
   secondsLeft: number;
-  /** Apple has asked for a pause, so nothing is looked up for up to a minute. */
+  /** Apple has been turning searches away for a while, so songs that have to be searched for take longer. */
   held?: boolean;
+  aside?: number;
 }
 
 export interface FinderDeps {
   store: SetStore;
   shelf: Pick<Shelf, 'measure' | 'drop'>;
-  resolver: Pick<Resolver, 'resolve' | 'search'> & { asked?: number };
-  apple: Pick<AppleSource, 'byIds' | 'waiting'> & Partial<Pick<AppleSource, 'answering' | 'free' | 'heldFor' | 'onWait'>>;
+  resolver: Pick<Resolver, 'resolve' | 'search'> & Partial<Pick<Resolver, 'quick' | 'asked'>>;
+  apple: Pick<AppleSource, 'byIds' | 'waiting'> & Partial<Pick<AppleSource, 'answering' | 'free' | 'heldFor' | 'held' | 'onWait'>>;
   /** Tracks saved in this browser. A song the person owns is played from their own file. */
   library?: () => LibraryTrack[];
   /** Whether a file is still on its way into the library, so its song has to wait for it. */
   importing?: (fileId: string) => boolean;
   /** Known tempos and keys, to show and sort by before the sound has been measured. */
   table?: () => Promise<SongIndex>;
+  /** Whether another tab is seeing to these songs, so that this one can leave it to that. */
+  asleep?: () => boolean;
 }
 
-/** Songs being looked up at once. More would only wait for the service's limit, where they cannot be reordered. */
-const LOOKUPS = 6;
+/** Songs being searched for at once. More would only wait for the service's limit, where they cannot be reordered. */
+const SEARCHES = 4;
 /** Songs being fetched and measured at once. */
 const MEASURES = 4;
-/** Seconds between lookups once the first burst is spent, for the estimate. */
-const PACE_SECONDS = 4.5;
+/** Seconds that each further search takes on average, those that are turned away and tried again included. For the estimate. */
+const PACE_SECONDS = 6;
+/** The quick way takes about this long however many songs there are. */
+const QUICK_SECONDS = 5;
+/** What failed for a passing reason is tried again after this long, and after twice as long each time that this brings nothing. */
 const RETRY_AFTER_MS = 45_000;
+const LONGEST_WAIT_MS = 6 * 60_000;
 
 /** Days since 1970. What was not found is asked for once more on another day, since songs come and go. */
 const today = (): number => Math.floor(Date.now() / 86_400_000);
@@ -101,15 +112,27 @@ export class Finder {
   private corrected = new Map<string, { from: ReadySong; by: string; song: ReadySong }>();
   private wanted: string[] = [];
   private finding = new Set<string>();
+  /** Those of them that are being searched for, and whose songs they are. */
+  private searching = new Map<string, string>();
+  /** Songs that the quick way did not find. */
+  private hard = new Set<string>();
   private measuring = new Set<string>();
+  /** Files that the library has and that could not be opened, so that nothing tries for ever. */
+  private unopened = new Set<string>();
   private listeners = new Set<() => void>();
   private index: SongIndex | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private refreshing: Promise<void> | null = null;
-  /** Songs that have had an answer, for the estimate of how long the rest will take. */
+  /** Songs that were searched for and have had an answer, for the estimate of how long the rest will take. */
   private answered = 0;
   /** Not found at first: looked for more thoroughly once every other song has had its turn. */
   private later = new Set<string>();
+  /** Rounds of trying again in a row that have brought nothing. */
+  private vain = 0;
+  /** Whether clips come at all on this visit. Then one that has no sound in it is itself to blame. */
+  private clipsCome = false;
+  /** How often there was no sound in a clip. */
+  private soundless = new Map<string, number>();
 
   constructor(private deps: FinderDeps) {
     // The page says that it has to wait, and how far it is once that is over.
@@ -133,7 +156,10 @@ export class Finder {
     for (const l of [...this.listeners]) l();
   }
 
-  phase = (id: string): Phase => this.phases.get(id) ?? 'waiting';
+  phase = (id: string): Phase => {
+    const phase = this.phases.get(id) ?? 'waiting';
+    return this.later.has(id) && (phase === 'waiting' || phase === 'finding') ? 'again' : phase;
+  };
 
   /** A measured song, with corrections applied, or null while it is not ready. */
   ready = (id: string): ReadySong | null => {
@@ -177,42 +203,49 @@ export class Finder {
     return url ? { kind: 'preview', url } : null;
   }
 
-  /** Songs of the set that a person should look at: the page is not sure of them, or has found nothing to play. */
+  /** Songs in the running order that a person should look at: the page is not sure of them, or has found nothing to play. */
   toCheck(): string[] {
     const ws = this.deps.store.get();
     const { songs } = ws;
-    const { order, crate } = currentSet(ws);
-    return [...order, ...crate].filter((id) => songs[id]?.check || (this.phase(id) === 'stuck' && songs[id]?.problem !== 'busy' && songs[id]?.problem !== 'offline'));
+    return currentSet(ws).order.filter((id) => songs[id]?.check || (this.phase(id) === 'stuck' && !PASSING.has(songs[id]?.problem)));
   }
 
   progress(): Progress {
     const { store } = this.deps;
     const ws = store.get();
-    const ids = [...currentSet(ws).order, ...currentSet(ws).crate];
-    const p: Progress = { total: ids.length, ready: 0, check: 0, stuck: 0, busy: 0, secondsLeft: 0 };
+    const { order: ids, crate } = currentSet(ws);
+    const p: Progress = { total: ids.length, ready: 0, check: 0, stuck: 0, busy: 0, secondsLeft: 0, aside: crate.length };
+    let quick = 0;
     let inLine = 0;
-    let finding = 0;
+    let searching = 0;
     for (const id of ids) {
       const phase = this.phase(id);
       // One that was measured on an earlier visit only has to be fetched again.
       if (phase === 'ready' || phase === 'resting' || (phase === 'loading' && ws.songs[id]?.numbers === 'measured')) p.ready++;
       else if (phase === 'stuck') p.stuck++;
       else p.busy++;
-      if (!ws.songs[id]?.audio) {
-        if (phase === 'waiting') inLine++;
-        else if (phase === 'finding') finding++;
+      if (!ws.songs[id]?.audio && (phase === 'waiting' || phase === 'finding' || phase === 'again')) {
+        if (this.searching.has(id)) searching++;
+        else if (this.needsSearch(id)) inLine++;
+        else quick++;
       }
       if (ws.songs[id]?.check && phase !== 'stuck') p.check++;
       if (phase === 'stuck' && ws.songs[id]?.problem === 'busy') p.held = true;
     }
-    if (!inLine && !finding) return p;
-    const { waiting, free = 0, heldFor = 0 } = this.deps.apple;
-    if (heldFor) p.held = true;
-    // The first few answers come at once; after that the service allows about one every few seconds. A song that is hard to find takes up to three.
+    if (quick) p.secondsLeft = QUICK_SECONDS;
+    if (!inLine && !searching) return p;
+    const { waiting, free = 0, heldFor = 0, held } = this.deps.apple;
+    if (held) p.held = true;
+    // A few searches may go at once; after that there is one every few seconds. A song that is hard to find takes up to three.
     const asks = this.answered >= 3 ? Math.min(3, Math.max(1, (this.deps.resolver.asked ?? 0) / this.answered)) : 1.2;
-    const requests = waiting + inLine * asks + finding * (asks - 1);
+    const requests = waiting + inLine * asks + searching * (asks - 1);
     p.secondsLeft = Math.round(heldFor / 1000 + Math.max(5, (requests - free) * PACE_SECONDS));
     return p;
+  }
+
+  /** The quick way has been tried for this song, or there is none. */
+  private needsSearch(id: string): boolean {
+    return !this.deps.resolver.quick || this.hard.has(id);
   }
 
   /** Work on every song of the current set that still needs something. Call after adding songs or opening a set. */
@@ -232,8 +265,11 @@ export class Finder {
   retry(id: string): void {
     const song = this.deps.store.get().songs[id];
     if (!song) return;
-    if (song.problem === 'offline' || song.problem === 'busy') this.retryPassing();
-    if (song.audio) this.forget(song);
+    if (PASSING.has(song.problem)) this.retryPassing();
+    if (song.audio) {
+      this.forget(song);
+      this.soundless.delete(refKeyOf(song.audio));
+    }
     this.later.delete(id);
     this.deps.store.learn((ws) => patchSong(ws, id, { problem: undefined }));
     this.phases.delete(id);
@@ -260,7 +296,7 @@ export class Finder {
     const rest = this.others(id).filter((s) => s.id !== recording.id);
     this.found.set(id, rest);
     store.act(label, (ws) => changeRecording(ws, id, recording));
-    this.phases.delete(id);
+    this.startAfresh(id);
     this.prefer([id]);
     this.tell();
   }
@@ -272,7 +308,9 @@ export class Finder {
     const plain = song?.audio && this.measured.get(refKeyOf(song.audio));
     if (!song || !plain) return;
     const fix: Correction = { ...song.fix, ...change };
-    fix.shift = ((((fix.shift ?? 0) % 4) + 4) % 4) || undefined;
+    // Bars found at another speed are other bars.
+    if ('count' in change && change.count !== song.fix?.count) delete fix.shift;
+    fix.shift = (((Math.round((fix.shift ?? 0) * 4) / 4) % 8) + 8) % 8 || undefined;
     for (const k of Object.keys(fix) as (keyof Correction)[]) if (fix[k] === undefined) delete fix[k];
     const { analysis } = plain.side;
     const next: SetSong = { ...song, fix: Object.keys(fix).length ? fix : undefined, numbers: undefined };
@@ -289,7 +327,8 @@ export class Finder {
     const change = (ws: Workspace) => attachFile(ws, id, track);
     if (step) this.deps.store.act(step.label, change, undefined, step.group);
     else this.deps.store.learn(change);
-    this.phases.delete(id);
+    this.unopened.delete(track.id);
+    this.startAfresh(id);
     this.prefer([id]);
     this.tell();
   }
@@ -307,19 +346,32 @@ export class Finder {
     }
   }
 
+  /** The file of this song is not here. It plays from a clip until that is. */
+  miss(id: string): void {
+    this.deps.store.learn((ws) => missFile(ws, id));
+    this.startAfresh(id);
+  }
+
   /** Play a song from its clip again instead of from the person's own file. */
   detach(id: string, label: string): void {
     this.deps.store.act(label, (ws) => backToClip(ws, id));
-    this.phases.delete(id);
+    this.startAfresh(id);
     this.prefer([id]);
     this.tell();
+  }
+
+  /** It plays from something else now, so how far it was no longer counts. */
+  private startAfresh(id: string): void {
+    this.phases.delete(id);
+    this.later.delete(id);
   }
 
   /** Songs may have got another recording back by undoing: go by what they are now. */
   recheck(): void {
     const { songs } = this.deps.store.get();
     for (const [id, phase] of [...this.phases]) {
-      if ((phase === 'ready' && !this.ready(id)) || phase === 'resting' || (phase === 'stuck' && !songs[id]?.problem)) this.phases.delete(id);
+      const outdated = phase === 'ready' && (!this.ready(id) || songs[id]?.numbers !== 'measured');
+      if (outdated || phase === 'resting' || (phase === 'stuck' && !songs[id]?.problem)) this.phases.delete(id);
     }
     this.tell();
     this.pump();
@@ -334,16 +386,27 @@ export class Finder {
   }
 
   private pump(): void {
+    if (this.deps.asleep?.()) return;
     const { store } = this.deps;
     const songs = store.get().songs;
     const queue = this.queue().filter((id) => songs[id]);
     let changed = false;
 
-    const linked: string[] = [];
+    const quick: string[] = [];
     const stale: string[] = [];
     const again: string[] = [];
+    const search = (id: string, deep = false) => {
+      // Once one song of an artist has been found, the others by the same artist need no search.
+      const by = nameKey(songs[id].asked.artist);
+      const wait = this.searching.size >= SEARCHES || (by && [...this.searching.values()].includes(by));
+      if (wait && !this.wanted.includes(id)) return;
+      void this.find(id, deep ? 'deep' : 'search');
+      changed = true;
+    };
     for (const id of queue) {
-      const song = songs[id];
+      // A file of the person's own may have been given to it a moment ago.
+      const song = store.get().songs[id];
+      if (!song) continue;
       if (this.finding.has(id) || this.measuring.has(id) || this.phases.get(id) === 'ready' || this.phases.get(id) === 'stuck') continue;
       if (song.audio?.kind === 'file' && this.deps.importing?.(song.audio.id)) {
         // It is told when the file is in. Waiting for it here would keep other songs from being measured.
@@ -363,61 +426,66 @@ export class Finder {
           void this.measure(id);
           changed = true;
         }
-      } else if (song.problem && !this.phases.has(id)) {
+      } else if (song.problem && !this.phases.has(id) && !this.hard.has(id) && !this.later.has(id)) {
         // Known from last time to have no answer; only what may be different by now is asked again.
-        const passed = song.problem === 'busy' || song.problem === 'offline' || (MAY_CHANGE.has(song.problem) && song.askedOn !== undefined && song.askedOn < today());
+        const passed = PASSING.has(song.problem) || (MAY_CHANGE.has(song.problem) && song.askedOn !== undefined && song.askedOn < today());
         if (!passed) {
           this.phases.set(id, 'stuck');
           changed = true;
-        } else if (this.finding.size < LOOKUPS) {
-          void this.find(id);
-          changed = true;
-        }
-      } else if (this.later.has(id)) {
-        // Someone is waiting for it, or everything else has had its turn.
-        if (this.wanted.includes(id)) void this.find(id, true);
-        else again.push(id);
-      } else if (song.asked.link?.service === 'apple') {
-        linked.push(id);
-      } else if (this.finding.size < LOOKUPS) {
-        void this.find(id);
-        changed = true;
-      }
+        } else if (!this.needsSearch(id)) quick.push(id);
+        else search(id);
+      } else if (!this.needsSearch(id)) {
+        quick.push(id);
+      } else if (this.later.has(id) && !this.wanted.includes(id)) {
+        again.push(id);
+      } else search(id, this.later.has(id));
     }
-    // Apple links carry an id, and any number of those can be looked up in one request.
-    for (const id of linked) void this.find(id);
-    for (const id of again) {
-      if (this.finding.size >= LOOKUPS) break;
-      void this.find(id, true);
-      changed = true;
-    }
+    // Any number of songs can go the quick way together. While they are on it nothing else needs looking further for.
+    for (const id of quick) void this.find(id, 'quick');
+    if (!quick.length && ![...this.finding].some((id) => !this.searching.has(id))) for (const id of again) search(id, true);
     if (stale.length) void this.refresh(stale);
-    if (changed || linked.length) this.tell();
+    if (changed || quick.length) this.tell();
   }
 
-  private async find(id: string, deep = false): Promise<void> {
+  private async find(id: string, how: 'quick' | 'search' | 'deep'): Promise<void> {
     const { store, resolver } = this.deps;
     const song = store.get().songs[id];
-    if (!song) return;
+    if (!song || song.audio || this.finding.has(id)) return;
     const own = this.ownFile(song);
     if (own) {
       this.attach(id, own);
       return;
     }
     this.finding.add(id);
+    if (how !== 'quick') this.searching.set(id, nameKey(song.asked.artist));
     this.phases.set(id, 'finding');
     if (this.finding.size === 1 || this.wanted.includes(id)) this.tell();
-    const urgent = this.wanted.includes(id);
+    const urgent = () => this.wanted.includes(id);
+    const asked = { ...song.asked, raw: song.asked.text };
     try {
-      const answer = await resolver.resolve({ ...song.asked, raw: song.asked.text }, { urgent, deep });
-      if (answer.problem === 'not-found' && !deep) {
+      let answer: Resolution;
+      try {
+        const quick = how === 'quick' ? await resolver.quick!(asked, { urgent }) : null;
+        if (how === 'quick' && !quick) {
+          this.hard.add(id);
+          return;
+        }
+        answer = quick ?? (await resolver.resolve(asked, { urgent, deep: how === 'deep' }));
+      } catch (error) {
+        // Not foreseen, so it may well happen again at once: leave it for a while.
+        console.error(error);
+        answer = { title: '', artist: '', match: null, confidence: 0, check: false, others: [], problem: 'offline' };
+      }
+      if (!store.get().songs[id]) return;
+      if (answer.problem === 'not-found' && how !== 'deep') {
         this.later.add(id);
         // Its name may have come with the link, so the row can show that meanwhile.
         store.learn((ws) => patchSong(ws, id, { title: ws.songs[id].title || answer.title, artist: ws.songs[id].artist || answer.artist }));
         return;
       }
       this.later.delete(id);
-      this.answered++;
+      if (how !== 'quick') this.answered++;
+      if (answer.match) this.vain = 0;
       // Removed, or given a file, while the search was running.
       const now = store.get().songs[id];
       if (!now || now.audio) return;
@@ -431,13 +499,14 @@ export class Finder {
         this.wanted = this.wanted.map((w) => (w === id ? settled.id : w));
       } else if (answer.problem) {
         this.phases.set(id, 'stuck');
-        if (answer.problem === 'busy' || answer.problem === 'offline') this.retryLater();
+        if (PASSING.has(answer.problem)) this.retryLater();
       } else {
         this.phases.delete(id);
       }
       this.fillFromTable(settled.id);
     } finally {
       this.finding.delete(id);
+      this.searching.delete(id);
       if (this.phases.get(id) === 'finding') this.phases.delete(id);
       this.tell();
       this.pump();
@@ -458,6 +527,8 @@ export class Finder {
       // Another recording was chosen meanwhile: this answer is about the old one.
       if (!now?.audio || refKeyOf(now.audio) !== key) return;
       this.measured.set(key, ready);
+      this.vain = 0;
+      if (now.audio.kind === 'apple') this.clipsCome = true;
       const { analysis } = ready.side;
       const heard = decideKey(now, analysis.key);
       const count = now.fix?.count ?? 1;
@@ -473,14 +544,20 @@ export class Finder {
           problem: undefined,
         }),
       );
-    } catch {
+    } catch (error) {
       const now = store.get().songs[id];
-      if (now?.audio && refKeyOf(now.audio) === key) {
-        this.phases.set(id, 'stuck');
-        store.learn((ws) => patchSong(ws, id, { problem: song.audio!.kind === 'apple' ? 'offline' : 'file-gone' }));
-        if (song.audio.kind === 'apple') {
-          // The address may have gone stale, so ask for a new one next time.
-          this.forget(song);
+      if (now?.audio?.kind === 'file' && refKeyOf(now.audio) === key) {
+        const file = now.audio.id;
+        this.miss(id);
+        if (this.deps.library?.().some((t) => t.id === file)) this.unopened.add(file);
+      } else if (now?.audio && refKeyOf(now.audio) === key) {
+        const times = error instanceof NoSound ? (this.soundless.get(key) ?? 0) + 1 : 0;
+        this.soundless.set(key, times);
+        // The address may have gone stale, so ask for a new one next time.
+        this.forget(song);
+        if (times > 1 && this.clipsCome) this.stick(id, 'no-clip');
+        else {
+          this.stick(id, 'offline');
           this.retryLater();
         }
       }
@@ -547,20 +624,28 @@ export class Finder {
   }
 
   /** Being offline or over the limit passes by itself, so try those songs again without being asked. */
-  retryLater(delay = RETRY_AFTER_MS): void {
-    if (this.retryTimer) return;
-    this.retryTimer = setTimeout(() => {
-      this.retryTimer = null;
-      this.retryPassing();
-    }, delay);
+  private retryLater(): void {
+    this.retryTimer ??= setTimeout(
+      () => {
+        this.retryTimer = null;
+        this.vain++;
+        this.tryPassing();
+      },
+      Math.min(LONGEST_WAIT_MS, RETRY_AFTER_MS * 2 ** this.vain),
+    );
   }
 
-  /** Try again what failed for a passing reason, for example because the connection is back. */
+  /** Try again what failed for a passing reason, because the connection is back or somebody asks for it. */
   retryPassing(): void {
+    this.vain = 0;
+    this.tryPassing();
+  }
+
+  private tryPassing(): void {
     const { store } = this.deps;
     for (const id of this.queue()) {
       const song = store.get().songs[id];
-      if (this.phases.get(id) !== 'stuck' || (song?.problem !== 'busy' && song?.problem !== 'offline')) continue;
+      if (this.phases.get(id) !== 'stuck' || !PASSING.has(song?.problem)) continue;
       this.phases.delete(id);
       store.learn((ws) => patchSong(ws, id, { problem: undefined }));
     }
@@ -572,13 +657,18 @@ export class Finder {
 
   /** The person's own file of this song, if the library has it. */
   private ownFile(song: SetSong): LibraryTrack | null {
+    const tracks = this.deps.library?.().filter((t) => t.kind === 'audio' && t.hasAudio && !this.unopened.has(t.id)) ?? [];
+    const own = song.file !== undefined && tracks.find((t) => t.id === song.file);
+    if (own) return own;
     if (song.byHand) return null;
-    const tracks = this.deps.library?.().filter((t) => t.kind === 'audio' && t.hasAudio) ?? [];
     const title = song.title || song.asked.title;
     if (!tracks.length || !title) return null;
     const artist = song.artist || song.asked.artist;
-    const candidates = tracks.map((t) => ({ title: t.title, artist: t.artist, seconds: t.duration || undefined, playable: true, track: t }));
-    const best = rankMatches({ title, artist, text: `${artist} ${title}`.trim(), seconds: song.seconds ?? song.asked.seconds }, candidates)[0];
+    const want = { title, artist, text: `${artist} ${title}`.trim(), seconds: song.seconds ?? song.asked.seconds };
+    // One at a time, because their order in the library says nothing about them.
+    const [best] = tracks
+      .flatMap((track) => rankMatches(want, [{ title: track.title, artist: track.artist, seconds: track.duration || undefined, playable: true, track }]))
+      .sort((a, b) => b.confidence - a.confidence);
     return best && best.confidence >= SURE ? best.candidate.track : null;
   }
 

@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AudioRef, ReadySong } from '../src/audio/shelf';
-import { readIntake } from '../src/lib/intake';
+import { readIntake, type IntakeSong } from '../src/lib/intake';
 import type { LibraryTrack } from '../src/lib/library';
 import type { Resolution } from '../src/lib/resolve';
 import type { FoundSong } from '../src/lib/sources/apple';
 import { Finder, type FinderDeps } from '../src/set/finder';
-import { addSongs, currentSet, fromIntake, notePair, pairKey, removeSong } from '../src/set/model';
+import { addSongs, currentSet, fromIntake, notePair, pairKey, patchSong, removeSong } from '../src/set/model';
 import { SetStore } from '../src/set/store';
 
 const measuredAs = (bpm: number) => ({ side: { analysis: { bpm, key: { pc: 9, mode: 'minor' }, energy: 6 }, phrase: 0, clip: true }, gain: 0 }) as unknown as ReadySong;
@@ -15,28 +15,31 @@ function recording(id: string, title: string, artist: string, more: Partial<Foun
 }
 
 /** A stand-in for the outside world whose answers are released by hand. */
-function world(text: string, more: Partial<FinderDeps> = {}) {
+function world(text: string, { quick = false, ...more }: Partial<FinderDeps> & { quick?: boolean } = {}) {
   const store = new SetStore(null);
   store.act('Added', (ws) => addSongs(ws, readIntake(text).songs.map(fromIntake)).ws);
   const lookups: { title: string; urgent: boolean; deep: boolean; answer: (r: Partial<Resolution>) => void }[] = [];
+  const quickly: { title: string; urgent: boolean; answer: (r: Partial<Resolution> | null) => void }[] = [];
   const measures: { url: string; done: (bpm?: number) => void; fail: () => void }[] = [];
   const dropped: string[] = [];
   const byIds = vi.fn(async (ids: string[]) => new Map(ids.map((id) => [id, recording(id, `Song ${id}`, 'Someone')])));
   let next = 100;
+  const resolution = (song: IntakeSong, r: Partial<Resolution>): Resolution => ({ title: song.title, artist: song.artist, match: recording(String(next++), song.title, song.artist), confidence: 1, check: false, others: [], problem: null, ...r });
   const finder = new Finder({
     store,
     resolver: {
-      resolve: (song, { urgent = false, deep = false } = {}) =>
+      resolve: (song, { urgent = () => false, deep = false } = {}) =>
         new Promise((resolve) => {
-          const { title, artist } = song;
-          lookups.push({
-            title: title || song.link?.id || '',
-            urgent,
-            deep,
-            answer: (r) => resolve({ title, artist, match: recording(String(next++), title, artist), confidence: 1, check: false, others: [], problem: null, ...r }),
-          });
+          lookups.push({ title: song.title || song.link?.id || '', urgent: urgent(), deep, answer: (r) => resolve(resolution(song, r)) });
         }),
       search: vi.fn(async () => []),
+      asked: 0,
+      ...(quick && {
+        quick: (song, { urgent = () => false } = {}) =>
+          new Promise((resolve) => {
+            quickly.push({ title: song.title || song.link?.id || '', urgent: urgent(), answer: (r) => resolve(r && resolution(song, r)) });
+          }),
+      }),
     },
     shelf: {
       measure: (ref: AudioRef) =>
@@ -48,7 +51,7 @@ function world(text: string, more: Partial<FinderDeps> = {}) {
   });
   const order = () => currentSet(store.get()).order;
   const id = (title: string) => order().find((x) => store.get().songs[x].asked.title === title)!;
-  return { store, finder, lookups, measures, dropped, byIds, order, id };
+  return { store, finder, lookups, quickly, measures, dropped, byIds, order, id };
 }
 const settle = () => vi.advanceTimersByTimeAsync(0);
 const list = (n: number) => Array.from({ length: n }, (_, i) => `Artist ${String.fromCharCode(65 + i)} - Title ${String.fromCharCode(65 + i)}`).join('\n');
@@ -56,15 +59,19 @@ const list = (n: number) => Array.from({ length: n }, (_, i) => `Artist ${String
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
+/** A song in the library. */
+const track = (title: string, artist: string): LibraryTrack =>
+  ({ id: `a-${title}`, kind: 'audio', title, artist, hasAudio: true, bpm: 125, key: { pc: 0, mode: 'minor' }, energy: 7, duration: 300, bars: 100, options: {}, addedAt: 0, v: 1 }) as LibraryTrack;
+
 describe('finding a whole pasted list', () => {
   it('works through it in order, a few at a time, and measures each clip as it is found', async () => {
     const w = world(list(10));
     w.finder.start();
-    expect(w.lookups.map((l) => l.title)).toEqual(['Title A', 'Title B', 'Title C', 'Title D', 'Title E', 'Title F']);
+    expect(w.lookups.map((l) => l.title)).toEqual(['Title A', 'Title B', 'Title C', 'Title D']);
     expect(w.finder.progress()).toMatchObject({ total: 10, ready: 0, busy: 10 });
     w.lookups[1].answer({});
     await settle();
-    expect(w.lookups).toHaveLength(7);
+    expect(w.lookups).toHaveLength(5);
     expect(w.measures).toHaveLength(1);
     expect(w.finder.phase(w.id('Title B'))).toBe('loading');
     w.measures[0].done(126.04);
@@ -77,14 +84,15 @@ describe('finding a whole pasted list', () => {
   it('does what is about to be played first', async () => {
     const w = world(list(12));
     w.finder.start();
+    // They do not wait until one of the others is done.
     w.finder.prefer([w.id('Title K'), w.id('Title L')]);
-    w.lookups[0].answer({});
-    w.lookups[1].answer({});
-    await settle();
-    expect(w.lookups.slice(6).map((l) => [l.title, l.urgent])).toEqual([
+    expect(w.lookups.slice(4).map((l) => [l.title, l.urgent])).toEqual([
       ['Title K', true],
       ['Title L', true],
     ]);
+    w.lookups[0].answer({});
+    await settle();
+    expect(w.lookups).toHaveLength(6);
   });
 
   it('says why a song cannot be played, and does not hold up the others', async () => {
@@ -129,8 +137,8 @@ describe('finding a whole pasted list', () => {
     w.finder.start();
     w.lookups[0].answer({ match: null, problem: 'not-found' });
     await settle();
-    expect(w.lookups.at(-1)).toMatchObject({ title: 'Title G', deep: false });
-    expect(w.finder.phase(w.id('Title A'))).toBe('waiting');
+    expect(w.lookups.at(-1)).toMatchObject({ title: 'Title E', deep: false });
+    expect(w.finder.phase(w.id('Title A'))).toBe('again');
     for (let i = 1; i < 9; i++) {
       w.lookups[i].answer({});
       await settle();
@@ -187,12 +195,125 @@ describe('finding a whole pasted list', () => {
     const w = world('Bicep - Glue\nBicep - Glue (Hammer Remix)\nBicep - Glue (Extended Mix)');
     w.finder.start();
     const glue = recording('9', 'Glue', 'Bicep');
-    w.lookups[0].answer({ match: glue });
-    w.lookups[1].answer({ match: glue, check: true, standsInFor: 'Hammer Remix' });
-    w.lookups[2].answer({ match: glue, standsInFor: 'Extended Mix' });
-    await settle();
+    // One at a time, because with the first it may turn out what else this artist has made.
+    for (const answer of [{ match: glue }, { match: glue, check: true, standsInFor: 'Hammer Remix' }, { match: glue, standsInFor: 'Extended Mix' }]) {
+      expect(w.lookups.filter((l) => !l.deep)).toHaveLength(w.lookups.length);
+      w.lookups.at(-1)!.answer(answer);
+      await settle();
+    }
+    expect(w.lookups).toHaveLength(3);
     expect(w.order()).toHaveLength(3);
     expect(w.order().map((x) => w.store.get().songs[x].standsInFor)).toEqual([undefined, 'Hammer Remix', 'Extended Mix']);
+  });
+});
+
+describe('the quick way', () => {
+  it('is tried for every song at once, and only what it does not find is searched for', async () => {
+    const w = world(list(12), { quick: true });
+    w.finder.prefer([w.id('Title A'), w.id('Title B')]);
+    expect(w.quickly).toHaveLength(12);
+    expect(w.quickly.filter((l) => l.urgent).map((l) => l.title)).toEqual(['Title A', 'Title B']);
+    expect(w.lookups).toHaveLength(0);
+    expect(w.finder.progress()).toMatchObject({ busy: 12, secondsLeft: 5 });
+    for (const l of w.quickly.slice(0, 5)) l.answer({});
+    await settle();
+    expect(w.measures).toHaveLength(4);
+    expect(w.lookups).toHaveLength(0);
+    for (const l of w.quickly.slice(5)) l.answer(null);
+    await settle();
+    expect(w.lookups.map((l) => l.title)).toEqual(['Title F', 'Title G', 'Title H', 'Title I']);
+    // Seven searches at one every few seconds: the estimate is about these alone.
+    expect(w.finder.progress().secondsLeft).toBeGreaterThan(15);
+    w.lookups[0].answer({});
+    await settle();
+    expect(w.lookups).toHaveLength(5);
+    expect(w.quickly).toHaveLength(12);
+  });
+
+  it('does not search for something that has an answer already, such as a link that leads nowhere', async () => {
+    const w = world('https://music.apple.com/us/song/1\nArtist B - Title B', { quick: true });
+    w.finder.start();
+    w.quickly[0].answer({ match: null, problem: 'bad-link' });
+    w.quickly[1].answer({ match: null, problem: 'offline' });
+    await settle();
+    expect(w.order().map((x) => w.store.get().songs[x].problem)).toEqual(['bad-link', 'offline']);
+    expect(w.lookups).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(46_000);
+    expect(w.quickly.slice(2).map((l) => l.title)).toEqual(['Title B']);
+  });
+
+  it('looks further for what a search did not find only when nothing else is under way', async () => {
+    const w = world(list(3), { quick: true });
+    w.finder.start();
+    w.quickly[0].answer(null);
+    await settle();
+    w.lookups[0].answer({ match: null, problem: 'not-found' });
+    await settle();
+    expect(w.lookups).toHaveLength(1);
+    w.quickly[1].answer({});
+    w.quickly[2].answer({});
+    await settle();
+    expect(w.lookups.at(-1)).toMatchObject({ title: 'Title A', deep: true });
+  });
+});
+
+describe('a song that is hard to find', () => {
+  it('says that it has not been found yet, while the longer search is still to come', async () => {
+    const w = world(list(2));
+    w.finder.start();
+    w.lookups[0].answer({ match: null, problem: 'not-found' });
+    await settle();
+    expect(w.finder.phase(w.id('Title A'))).toBe('again');
+    // It is still being worked on, and still counts as that.
+    expect(w.finder.progress()).toMatchObject({ busy: 2, stuck: 0 });
+    w.lookups[1].answer({});
+    await settle();
+    expect(w.lookups.at(-1)).toMatchObject({ title: 'Title A', deep: true });
+    expect(w.finder.phase(w.id('Title A'))).toBe('again');
+    w.lookups.at(-1)!.answer({ match: null, problem: 'not-found' });
+    await settle();
+    expect(w.finder.phase(w.id('Title A'))).toBe('stuck');
+  });
+
+  it('is looked for once more on another day, and then left in peace', async () => {
+    const w = world(list(2));
+    w.store.learn((ws) => patchSong(ws, w.id('Title A'), { problem: 'not-found', askedOn: Math.floor(Date.now() / 86_400_000) - 1 }));
+    w.finder.start();
+    for (let i = 0; i < 6; i++) {
+      for (const l of w.lookups.splice(0)) l.answer(l.title === 'Title A' ? { match: null, problem: 'not-found' } : {});
+      await settle();
+      if (i < 1) expect(w.finder.phase(w.id('Title A'))).toBe('again');
+    }
+    expect(w.lookups).toHaveLength(0);
+    expect(w.finder.phase(w.id('Title A'))).toBe('stuck');
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(w.lookups).toHaveLength(0);
+  });
+});
+
+describe('a list of songs that are all in the library', () => {
+  it('asks nobody about them', async () => {
+    const library = [...'ABCDEFGHIJKL'].map((l) => track(`Title ${l}`, `Artist ${l}`));
+    for (const quick of [true, false]) {
+      const w = world(list(12), { quick, library: () => library });
+      w.finder.start();
+      await settle();
+      expect(w.lookups).toHaveLength(0);
+      expect(w.quickly).toHaveLength(0);
+      expect(w.order().map((x) => w.store.get().songs[x].audio?.kind)).toEqual(Array(12).fill('file'));
+    }
+  });
+});
+
+describe('two tabs', () => {
+  it('leaves the songs of another tab to that one, until somebody looks here', async () => {
+    let asleep = true;
+    const w = world(list(3), { asleep: () => asleep });
+    w.finder.start();
+    expect(w.lookups).toHaveLength(0);
+    asleep = false;
+    w.finder.start();
+    expect(w.lookups).toHaveLength(3);
   });
 });
 
@@ -259,8 +380,6 @@ describe('coming back another day', () => {
 });
 
 describe('songs the person owns', () => {
-  const track = (title: string, artist: string): LibraryTrack =>
-    ({ id: `a-${title}`, kind: 'audio', title, artist, hasAudio: true, bpm: 125, key: { pc: 0, mode: 'minor' }, energy: 7, duration: 300, bars: 100, options: {}, addedAt: 0, v: 1 }) as LibraryTrack;
 
   it('plays them from the file without asking anyone', async () => {
     const w = world('Artist A - Title A\nArtist B - Title B', { library: () => [track('Title A', 'Artist A')] });
@@ -340,19 +459,25 @@ describe('songs the person owns', () => {
 
 describe('being asked to slow down', () => {
   it('is said while it lasts, and only when something is still being looked for', async () => {
-    const apple: FinderDeps['apple'] & { heldFor: number } = { byIds: vi.fn(), waiting: 0, heldFor: 0, onWait: null };
+    const apple: FinderDeps['apple'] & { heldFor: number; held: boolean } = { byIds: vi.fn(), waiting: 0, heldFor: 0, held: false, onWait: null };
     const w = world(list(8), { apple });
     let told = 0;
     w.finder.subscribe(() => told++);
     w.finder.start();
     expect(w.finder.progress().held).toBeUndefined();
     const before = w.finder.progress().secondsLeft;
+    // A short pause only makes it take a little longer.
+    apple.heldFor = 3000;
+    expect(w.finder.progress()).toMatchObject({ secondsLeft: before + 3 });
+    expect(w.finder.progress().held).toBeUndefined();
     told = 0;
     apple.heldFor = 20_000;
+    apple.held = true;
     apple.onWait!(20_000);
     expect(told).toBe(1);
     expect(w.finder.progress()).toMatchObject({ held: true, secondsLeft: before + 20 });
     apple.heldFor = 0;
+    apple.held = false;
     await vi.advanceTimersByTimeAsync(20_100);
     expect(told).toBe(2);
     expect(w.finder.progress().held).toBeUndefined();
@@ -362,6 +487,7 @@ describe('being asked to slow down', () => {
       await settle();
     }
     apple.heldFor = 8000;
+    apple.held = true;
     expect(w.finder.progress().held).toBeUndefined();
   });
 });

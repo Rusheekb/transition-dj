@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { plural } from '../../lib/format';
 import { ARC_NAME, type ArcId } from '../../lib/order';
 import { likelyCountry } from '../../lib/sources/apple';
@@ -7,11 +7,12 @@ import { testClips, testText, type TestStep } from '../../set/clipTest';
 import { setCsv, shareHash, stillToGet } from '../../set/exports';
 import { useDesk, useHistory, usePlayerState, useWorkspace } from '../../set/hooks';
 import { copySet, createSet, currentSet, deleteSet, openSet, planMinutes, renameSet, setOrder, splitPair, type DjSet } from '../../set/model';
+import { pressedTwice } from '../../set/press';
 import type { Settings } from '../../set/settings';
 import { listeningTime, minutesWords, setLength, songName, whenWords } from '../../set/words';
 import { TOUCH } from './AddBox';
+import { focusSoon } from './focus';
 import { Icon } from './icons';
-import { Credits } from './PlayerBar';
 import { Sheet } from './Sheet';
 import { copySetList, copyText, saveFile } from './takeAway';
 import { useNumbers, useUi } from './ui';
@@ -110,6 +111,26 @@ export function SetSheet() {
         />
       </label>
 
+      {songs > 2 && (
+        <div className="sheet-actions">
+          <button
+            type="button"
+            className="button button-primary"
+            onClick={() => {
+              rename();
+              close();
+              run.hearAll();
+              focusSoon('#play');
+            }}
+          >
+            <Icon name="play" size={14} /> Hear it all from the top
+          </button>
+          <p className="fine">
+            All {songs - 1} transitions, one after the other. It takes {listeningTime(songs - 1)}.
+          </p>
+        </div>
+      )}
+
       <section>
         <h3>Take it with you</h3>
         <div className="sheet-actions">
@@ -176,10 +197,11 @@ export function SetSheet() {
             Use the order I pasted
           </button>
         </div>
-        <p id="shape-words">{SHAPE_OF[set.arc]}</p>
-        <p className="fine">
-          Transitions that you said work stay together.{songs > 1 && ` Hearing ${songs === 2 ? 'the one there is' : `all ${plural(songs - 1, 'transition')}`} takes ${listeningTime(songs - 1)}.`}
+        <p id="shape-words">
+          {SHAPE_OF[set.arc]}
+          {!set.auto && songs > 2 && ' Press “Arrange them for me” to use it.'}
         </p>
+        <p className="fine">Transitions that you said work stay together.</p>
       </section>
 
       <Working />
@@ -196,7 +218,7 @@ export function SetSheet() {
               close();
               run.say('This is a new set. Add songs to it.');
               // The page is another one now. On a phone the keyboard would cover it, so there it begins at the top.
-              requestAnimationFrame(() => document.querySelector<HTMLElement>(TOUCH ? '.welcome h1' : '#add textarea')?.focus({ preventScroll: true }));
+              focusSoon(TOUCH ? '.welcome h1' : '#add textarea');
               window.scrollTo(0, 0);
             }}
           >
@@ -354,13 +376,11 @@ function Working() {
   usePlayerState();
   const [all, setAll] = useState(false);
   const mine = useRef<[string, string] | null>(null);
+  const stop = useCallback(() => {
+    if (mine.current && session.player.isOn(...mine.current)) session.player.stop();
+  }, [session]);
   // What was started here goes with it.
-  useEffect(
-    () => () => {
-      if (mine.current && session.player.isOn(...mine.current)) session.player.stop();
-    },
-    [session],
-  );
+  useEffect(() => stop, [stop]);
   const { order } = currentSet(ws);
   const pairs = Object.entries(ws.pairs)
     .filter(([, note]) => note.verdict === 'works')
@@ -369,7 +389,7 @@ function Working() {
   if (!pairs.length) return null;
   const playing = pairs.find(([a, b]) => session.player.isOn(a, b));
   return (
-    <details>
+    <details onToggle={(e) => !e.currentTarget.open && stop()}>
       <summary>
         <Icon name="open" size={14} /> Transitions that work ({pairs.length})
       </summary>
@@ -387,6 +407,7 @@ function Working() {
                 aria-pressed={on}
                 aria-label={on ? 'Stop' : `Hear “${names[0]}” go into “${names[1]}”`}
                 onClick={() => {
+                  if (pressedTwice(`${a}>${b}`)) return;
                   if (on) return session.player.stop();
                   run.stop();
                   mine.current = [a, b];
@@ -402,7 +423,7 @@ function Working() {
               {i >= 0 && j >= 0 ? (
                 <span className="fine">{j === i + 1 ? `Numbers ${i + 1} and ${j + 1}` : 'In this set'}</span>
               ) : (
-                <button type="button" className="button" onClick={() => run.addPair(a, b)} aria-label={`Add “${names[0]}” and “${names[1]}” to this set, one after the other`}>
+                <button type="button" className="button" onClick={() => run.addPair(a, b)} aria-label={`Add both: “${names[0]}” and “${names[1]}”, one after the other`}>
                   Add both
                 </button>
               )}
@@ -415,7 +436,6 @@ function Working() {
           Show all {pairs.length}
         </button>
       )}
-      {playing && <Credits songs={playing.map((id) => ws.songs[id])} />}
     </details>
   );
 }

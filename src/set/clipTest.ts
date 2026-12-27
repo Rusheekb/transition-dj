@@ -1,5 +1,5 @@
-import { decodeFile } from '../audio/engine';
-import { fetchPreview, type AppleSource } from '../lib/sources/apple';
+import { decodeBytes } from '../audio/engine';
+import { KNOWN_SONGS, fetchPreview, type AppleSource } from '../lib/sources/apple';
 
 /**
  * Finds out why no clips are heard on somebody's device: one search, one clip,
@@ -28,7 +28,7 @@ function wordsOf(error: unknown): string {
 const patience = (): AbortSignal | undefined => (typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(PATIENCE_MS) : undefined);
 
 /** `tell` is called after every step with all there are so far. The clip is thrown away again. */
-export async function testClips(apple: Pick<AppleSource, 'search'>, country: string, tell: (steps: TestStep[]) => void): Promise<TestStep[]> {
+export async function testClips(apple: Pick<AppleSource, 'search' | 'byIds'>, country: string, tell: (steps: TestStep[]) => void): Promise<TestStep[]> {
   const steps: TestStep[] = [];
   const attempt = async <T>(what: TestStep['what'], work: () => Promise<{ value: T; detail: string }>): Promise<T | null> => {
     const began = performance.now();
@@ -44,20 +44,23 @@ export async function testClips(apple: Pick<AppleSource, 'search'>, country: str
     }
   };
 
-  const address = await attempt('Search', async () => {
-    const found = await apple.search(KNOWN, country, { urgent: true, limit: 5, signal: patience() });
+  const searched = await attempt('Search', async () => {
+    const found = await apple.search(KNOWN, country, { urgent: () => true, limit: 5, signal: patience() });
     const preview = found.find((s) => s.preview)?.preview;
     if (!found.length) throw new Error(`Apple’s store in ${country.toUpperCase()} answered, but with no songs.`);
     if (!preview) throw new Error(`Songs were found, but none with a clip (${found.length}).`);
     return { value: preview, detail: `${found.length} songs from the store in ${country.toUpperCase()}` };
   });
+  // Apple turns searches away much sooner than anything else, and most songs play without one.
+  const known = searched ? null : await apple.byIds(KNOWN_SONGS, country, patience()).then((songs) => [...songs.values()].find((s) => s.preview)?.preview ?? null, () => null);
+  const address = searched ?? known;
   const bytes = address && (await attempt('Clip', async () => {
     const value = await fetchPreview(address, patience());
     return { value, detail: `${(value.byteLength / 1e6).toFixed(1)} MB` };
   }));
   if (bytes) {
     await attempt('Sound', async () => {
-      const { duration, numberOfChannels, sampleRate } = await decodeFile(new Blob([bytes]));
+      const { duration, numberOfChannels, sampleRate } = await decodeBytes(bytes.buffer);
       return { value: true, detail: `${duration.toFixed(1)} seconds, ${numberOfChannels === 1 ? 'mono' : 'stereo'}, ${sampleRate} Hz, read` };
     });
   }

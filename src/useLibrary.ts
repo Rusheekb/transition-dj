@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { analysisClient } from './audio/analysisClient';
 import { decodeFile, monoMix } from './audio/engine';
 import type { MusicalKey } from './lib/camelot';
+import { MAX_TRACK_MINUTES, MIN_TRACK_SECONDS, isTooLong, smallDevice } from './lib/device';
 import {
   FEATURE_VERSION,
   MemoryLibrary,
@@ -18,9 +19,6 @@ import {
 } from './lib/library';
 import { NoDecoder, readTags, type FileTags } from './lib/tags';
 import type { FrameFeatures, TrackAnalysis, WaveformData } from './lib/types';
-
-export const MAX_TRACK_MINUTES = 20;
-export const MIN_TRACK_SECONDS = 20;
 
 /** The worker the library import uses; decks use 0 and 1. */
 const LIBRARY_WORKER = 2;
@@ -127,6 +125,7 @@ export function useLibrary(): LibraryState {
   const queue = useRef<{ file: File; onFile?: (done: ImportedFile) => void }[]>([]);
   const running = useRef(false);
   const cancelled = useRef(false);
+  const asked = useRef(false);
 
   const refresh = useCallback(async () => {
     const s = await store();
@@ -165,8 +164,9 @@ export function useLibrary(): LibraryState {
         const analysis = measureTrack(features, tags, existing?.v === FEATURE_VERSION ? existing.options : {});
         const record = describe(file, tags, analysis);
         if (existing) record.addedAt = existing.addedAt;
-        // Ask the browser not to evict the library under storage pressure. Best effort.
-        navigator.storage?.persist?.().catch(() => undefined);
+        // Ask the browser not to evict the library under storage pressure. Best effort, and once: Firefox puts the question to the person.
+        if (!asked.current) navigator.storage?.persist?.().catch(() => undefined);
+        asked.current = true;
         return await s.put(record, { features, waveform }, file);
       } catch {
         return null;
@@ -196,13 +196,15 @@ export function useLibrary(): LibraryState {
           already++;
           track = existing.tags ? existing : await retell(s, existing, file);
         } else {
+          const tooLong = `is longer than ${MAX_TRACK_MINUTES} minutes${smallDevice ? ', which is more than a phone or tablet has memory for' : ' (a full mix, not a single track)'}`;
+          if (await isTooLong(file)) throw new Error(tooLong);
           let buffer: AudioBuffer;
           try {
             buffer = await decodeFile(file);
           } catch (error) {
             throw new Error(error instanceof NoDecoder ? error.problem : 'could not be read as audio');
           }
-          if (buffer.duration > MAX_TRACK_MINUTES * 60) throw new Error(`is longer than ${MAX_TRACK_MINUTES} minutes (a full mix, not a single track)`);
+          if (buffer.duration > MAX_TRACK_MINUTES * 60) throw new Error(tooLong);
           if (buffer.duration < MIN_TRACK_SECONDS) throw new Error('is too short to find phrases in');
           const result = await analysisClient.file(LIBRARY_WORKER, monoMix(buffer), buffer.sampleRate, (_stage, fraction) =>
             setImporting({ done, total, name: file.name, fraction }),
@@ -211,7 +213,7 @@ export function useLibrary(): LibraryState {
           if (!saved) throw new Error('could not be saved');
           track = saved;
           added++;
-          if (!saved.hasAudio && s.persistent) failed.push(`“${file.name}” was analysed, but the file itself did not fit in browser storage.`);
+          if (saved.onlyNow && s.persistent) failed.push(`“${file.name}” is here only until you close this page. This browser has no room left to keep it.`);
         }
       } catch (err) {
         problem = err instanceof Error ? err.message : 'failed';

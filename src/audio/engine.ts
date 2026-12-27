@@ -201,6 +201,14 @@ export class MixEngine {
     this.running = null;
   }
 
+  /** Stop, and give back what the browser keeps ready for sound. Playing again asks for it anew. */
+  close(): void {
+    this.stop();
+    const { ctx } = this;
+    this.ctx = null;
+    void ctx?.close().catch(() => undefined);
+  }
+
   /**
    * Get the browser's permission for sound now, inside a click, for something
    * that will only be ready to play a moment later.
@@ -249,7 +257,8 @@ export class MixEngine {
     return { input: trim, low, highpass, gain };
   }
 
-  private master(ctx: AudioContext): { input: GainNode; out: GainNode } {
+  /** Where both decks go. `out` is for the fades of what is played; `close` ends it at any moment without touching those. */
+  private master(ctx: AudioContext): { input: GainNode; out: GainNode; close: () => void } {
     const input = ctx.createGain();
     const limiter = ctx.createDynamicsCompressor();
     limiter.threshold.value = -6;
@@ -259,8 +268,17 @@ export class MixEngine {
     limiter.release.value = 0.2;
     const out = ctx.createGain();
     out.gain.value = 0.9;
-    input.connect(limiter).connect(out).connect(ctx.destination);
-    return { input, out };
+    const end = ctx.createGain();
+    input.connect(limiter).connect(out).connect(end).connect(ctx.destination);
+    return {
+      input,
+      out,
+      close: () => {
+        // On a clock that stands still a fade would only be heard once the sound comes back.
+        if (ctx.state === 'running') end.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
+        else end.disconnect();
+      },
+    };
   }
 
   /** Play one deck from a position, for auditioning a cue point. */
@@ -270,7 +288,7 @@ export class MixEngine {
     const ctx = await this.unlock();
     // Stopped, or something else started, while the browser was making up its mind.
     if (this.token !== token) return;
-    const { input, out } = this.master(ctx);
+    const { input, out, close } = this.master(ctx);
     const src = ctx.createBufferSource();
     src.buffer = buffer;
     const trim = ctx.createGain();
@@ -293,8 +311,7 @@ export class MixEngine {
     this.running = {
       stop: () => {
         src.onended = null;
-        out.gain.cancelScheduledValues(ctx.currentTime);
-        out.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
+        close();
         src.stop(ctx.currentTime + 0.12);
       },
       position: () => {
@@ -317,7 +334,7 @@ export class MixEngine {
     const { buffer: bufferB, at: bAt } = await this.prepare(req);
     if (this.token !== token) return;
 
-    const { input: bus, out } = this.master(ctx);
+    const { input: bus, out, close } = this.master(ctx);
     const deckA = this.deck(ctx, bus, req.gainA);
     const deckB = this.deck(ctx, bus, req.gainB);
     const srcA = ctx.createBufferSource();
@@ -430,8 +447,7 @@ export class MixEngine {
       stop: () => {
         srcB.onended = null;
         const now = ctx.currentTime;
-        out.gain.cancelScheduledValues(now);
-        out.gain.setTargetAtTime(0, now, 0.02);
+        close();
         try {
           srcA.stop(now + 0.12);
           srcB.stop(now + 0.12);
@@ -451,7 +467,12 @@ export class MixEngine {
   }
 }
 
-/** Decode an audio file. Uses an offline context so no user gesture is needed. */
+/** Decode sound that is in memory already. Uses an offline context so no user gesture is needed. The bytes are used up by it. */
+export async function decodeBytes(bytes: ArrayBuffer): Promise<AudioBuffer> {
+  return new OfflineAudioContext(2, 1, SAMPLE_RATE).decodeAudioData(bytes);
+}
+
+/** Decode an audio file. */
 export async function decodeFile(file: Blob): Promise<AudioBuffer> {
   const ctx = new OfflineAudioContext(2, 1, SAMPLE_RATE);
   try {

@@ -10,6 +10,11 @@
   --player-height: 0px;
 }
 
+/* Whatever gets the focus comes into view above the player, not behind it. */
+html {
+  scroll-padding: 12px 0 calc(var(--player-height) + 12px);
+}
+
 .icon {
   flex: none;
 }
@@ -38,6 +43,7 @@
 }
 
 .masthead .wordmark {
+  font-size: min(1.9rem, 10vw);
   text-decoration: none;
 }
 
@@ -68,6 +74,9 @@
 }
 
 .page-loading {
+  display: grid;
+  justify-items: start;
+  gap: 14px;
   padding: 60px 0;
   color: var(--muted);
 }
@@ -94,7 +103,9 @@
 
 .set-page .button:disabled,
 .sheet .button:disabled,
-.square-button:disabled {
+.square-button:disabled,
+.set-page [aria-disabled='true'],
+.sheet [aria-disabled='true'] {
   opacity: 0.45;
   cursor: default;
 }
@@ -133,7 +144,7 @@
   cursor: pointer;
 }
 
-.square-button:hover:not(:disabled) {
+.square-button:hover:not(:disabled, [aria-disabled]) {
   background: var(--panel-raised);
 }
 
@@ -580,7 +591,7 @@ button.join-play:disabled {
 /* ── The running order ──────────────────────────────────────────────────── */
 .songs > li {
   position: relative;
-  scroll-margin: 90px 0 calc(var(--player-height) + 90px);
+  scroll-margin: 78px 0;
   content-visibility: auto;
   contain-intrinsic-size: auto 104px;
 }
@@ -699,14 +710,21 @@ button.join-play:disabled {
   justify-content: center;
 }
 
-.song-numbers-told {
-  opacity: 0.7;
+/* From a list or a file, and not yet heard. */
+.song-numbers-told .mono {
+  color: var(--muted);
 }
 
 .key-doubt {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+}
+
+.join-more {
+  color: var(--muted);
+  font-size: var(--small);
+  white-space: nowrap;
 }
 
 .song-tag {
@@ -734,7 +752,9 @@ button.join-play:disabled {
 
 .join {
   display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: auto;
   align-items: center;
   gap: 12px;
   width: calc(100% - 9px);
@@ -922,13 +942,19 @@ button.join-play:disabled {
 
 .follow-fit {
   display: grid;
+  grid-template-columns: minmax(0, auto);
   justify-items: end;
+  max-width: 8.5rem;
   font-size: var(--small);
   line-height: 1.35;
 }
 
 .follow-fit > span:last-child {
+  overflow: hidden;
+  max-width: 100%;
   color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .follow-works .follow-fit > span:last-child {
@@ -946,6 +972,11 @@ button.join-play:disabled {
   right: 0;
   bottom: 0;
   left: 0;
+  /* In the lowest windows, such as at 400% zoom, it scrolls, and leaves something of the page in view. */
+  overflow-y: auto;
+  max-height: calc(100vh - 56px);
+  max-height: calc(100dvh - 56px);
+  overscroll-behavior: contain;
   border-top: 1px solid var(--edge);
   background: var(--panel);
   box-shadow: 0 -12px 30px rgb(0 0 0 / 0.45);
@@ -980,13 +1011,8 @@ button.join-play:disabled {
   cursor: pointer;
 }
 
-.small-button:hover:not(:disabled) {
+.small-button:hover:not([aria-disabled]) {
   border-color: var(--text);
-}
-
-.small-button:disabled {
-  opacity: 0.45;
-  cursor: default;
 }
 
 .small-button[aria-pressed='true'] {
@@ -1019,6 +1045,11 @@ button.join-play:disabled {
   width: 100%;
   padding-block: 8px;
   overflow-wrap: anywhere;
+}
+
+.before-play .fine {
+  color: inherit;
+  font-weight: 500;
 }
 
 /* The three answers. */
@@ -1065,19 +1096,20 @@ button.join-play:disabled {
   box-shadow: inset 0 0 0 1px var(--good);
 }
 
-/* While listening in a narrow window. Every row has one height in every state, so no button moves. */
+/* While listening in a narrow window. Every row has one height in every state, so no button moves. It grows with the letters only. */
 .narrow-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  height: 40px;
+  min-height: 40px;
 }
 
 .narrow-words {
-  flex: 1;
+  flex: 1 1 7rem;
   min-width: 0;
   font-size: var(--small);
-  line-height: 20px;
+  line-height: 1.42;
 }
 
 .narrow-words p {
@@ -1088,7 +1120,6 @@ button.join-play:disabled {
 
 .narrow-words .narrow-long {
   display: -webkit-box;
-  max-height: 40px;
   white-space: normal;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -1100,6 +1131,7 @@ button.join-play:disabled {
 
 .narrow-side {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -1124,19 +1156,19 @@ button.join-play:disabled {
   position: relative;
   display: grid;
   gap: 2px;
-  height: 36px;
+  min-height: 36px;
 }
 
 .block {
   overflow: hidden;
-  padding: 0 8px;
+  padding: 8px;
   border: 0;
   border-radius: 4px;
   background: var(--panel-raised);
   color: var(--muted);
   font-weight: 600;
   font-size: var(--small);
-  line-height: 36px;
+  line-height: 1.42;
   text-align: center;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1249,15 +1281,16 @@ button.block {
   white-space: nowrap;
 }
 
+/* A short name leaves its room to a long one. */
 .player-pair {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto minmax(0, max-content);
   align-items: center;
+  justify-content: start;
   gap: 8px;
-  min-width: 0;
 }
 
 .player-song {
-  flex: 0 1 auto;
   overflow: hidden;
   min-width: 0;
   min-height: 32px;
@@ -1329,7 +1362,7 @@ button.block {
   margin-top: 2px;
   color: var(--muted);
   font-size: var(--small);
-  line-height: 20px;
+  line-height: 1.42;
   text-align: center;
 }
 
@@ -1454,10 +1487,9 @@ button.block {
   }
 }
 
-/* A phone held sideways: only what is needed to listen and to answer. */
+/* A phone held sideways, or a page that is made larger: without the picture of the transition, but with everything to press. */
 @media (max-height: 480px) {
-  .player-narrow .blocks,
-  .player-narrow .narrow-side {
+  .player-narrow .blocks {
     display: none;
   }
 
@@ -1469,9 +1501,22 @@ button.block {
     min-height: 48px;
   }
 
-  /* At 400% zoom the buttons alone take two thirds of the window. */
+  /* The player scrolls as a whole here. */
   .player-more {
-    max-height: min(46vh, calc(100vh - 180px));
+    max-height: none;
+  }
+}
+
+@media (max-height: 480px) and (min-width: 640px) {
+  .player-narrow .player-inner:has(.narrow-side) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    max-width: 900px;
+  }
+
+  .player-narrow .answers,
+  .player-narrow .credit-place,
+  .player-narrow .player-more {
+    grid-column: 1 / -1;
   }
 }
 
@@ -1525,6 +1570,13 @@ button.block {
 .sheet-body h3 {
   margin-bottom: 8px;
   font-size: 1rem;
+}
+
+/* Stays in view for as long as something sounds. */
+.sheet-inner > .credits {
+  flex: none;
+  padding: 8px 20px max(8px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
 }
 
 .sheet-foot {
@@ -1860,7 +1912,7 @@ button.block {
   }
 
   .join {
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr);
     width: calc(100% - 5px);
     margin-left: 5px;
   }
@@ -1883,12 +1935,21 @@ button.block {
   }
 
   .sheet-body,
-  .sheet-foot {
+  .sheet-foot,
+  .sheet-inner > .credits {
     padding-inline: 16px;
   }
 }
 
 @media (forced-colors: active) {
+  /* What is switched on shows by its frame and its shade, and both are gone here. */
+  [aria-pressed='true'],
+  .segmented .on {
+    forced-color-adjust: none;
+    background: Highlight !important;
+    color: HighlightText !important;
+  }
+
   .masthead nav a[aria-current] {
     text-decoration: underline 2px;
     text-underline-offset: 8px;
@@ -1906,5 +1967,65 @@ button.block {
   .follow-here {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+}
+
+/* ── On paper: the running order, and nothing to press ──────────────────── */
+@media print {
+  :root {
+    --text: #000;
+    --muted: #333;
+    --line: #999;
+    --edge: #999;
+    --good: #000;
+    --bad: #000;
+    --warn: #000;
+    color-scheme: light;
+  }
+
+  body {
+    background: #fff;
+    color: #000;
+  }
+
+  .masthead,
+  .colophon,
+  .skip-link,
+  .player,
+  .set-follow,
+  .set-page .add,
+  .set-page .notices,
+  .set-page .doubts,
+  .set-page button:not(.set-name, .song-open, .join),
+  .set-lines p:not(:first-child),
+  .set-name .icon,
+  .song-open > .icon,
+  .song-grip .icon,
+  .join-play,
+  .welcome {
+    display: none !important;
+  }
+
+  .set-page:not(.set-page-empty, .set-page-first) {
+    display: block;
+  }
+
+  .songs > li {
+    break-inside: avoid;
+    /* Otherwise only what was in the window would be printed. */
+    content-visibility: visible;
+  }
+
+  .song,
+  .song-open,
+  .join {
+    background: none !important;
+    box-shadow: none !important;
+  }
+
+  .key-chip {
+    border: 1px solid #999;
+    background: none;
+    color: #000;
   }
 }

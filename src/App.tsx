@@ -1,12 +1,13 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Component, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { DecksPart, DecksState } from './components/DecksPage';
+import { focusSoon } from './components/set/focus';
 import { SetPage } from './components/set/SetPage';
 import type { Notice } from './components/set/ui';
 import { putIn } from './set/bring';
 import { withExamples } from './set/examples';
 import { applyShared, readShareHash } from './set/exports';
 import { DeskContext, type Desk } from './set/hooks';
-import { addSongs, createSet, currentSet, renameSet, type NewSong } from './set/model';
+import { addSongs, createSet, currentSet, openSet, renameSet, type DjSet, type NewSong } from './set/model';
 import { Run } from './set/run';
 import { Session } from './set/session';
 import { reportLines } from './set/words';
@@ -46,16 +47,43 @@ function openShared({ session }: Desk): Notice | null {
     // Not allowed inside some frames, where the address is not the person's to reload either.
   }
   if (!shared) return { lines: ['That link is damaged, or a part of it is missing, so the set in it could not be opened. Ask for the link once more.'], tone: 'bad' };
+  let known: DjSet | undefined;
   session.store.act(`Opened “${shared.name}”`, (ws) => {
     const set = currentSet(ws);
     let next = set.order.length + set.crate.length ? createSet(ws, shared.name) : renameSet(ws, shared.name);
     // In the order it was sent in, which somebody has thought about.
     next = addSongs(next, shared.order, 'order').ws;
     next = addSongs(next, shared.crate, 'crate').ws;
+    // Songs that are known keep their numbers, so a link that is opened once more makes a set that is here already.
+    const songs = (s: DjSet) => [...s.order, '|', ...[...s.crate].sort()].join(' ');
+    known = ws.sets.find((s) => songs(s) === songs(currentSet(next)));
+    if (known) return openSet(ws, known.id);
     next = { ...next, sets: next.sets.map((s) => (s.id === next.current ? { ...s, auto: false } : s)) };
     return applyShared(next, shared);
   });
+  if (known) return { lines: [`The set in that link is here already. This is “${known.name}”.`] };
   return { lines: [`This is “${shared.name}”, a set somebody sent you as a link. It is kept beside your own sets.`] };
+}
+
+/** A part of the page that comes in a file of its own, which can be gone after a new version, or out of reach. */
+class Loads extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="page-loading" role="alert">
+        <p>This part of the page did not load. Check your connection, then load the page again. Your sets are safe.</p>
+        <button type="button" className="button" onClick={() => window.location.reload()}>
+          Load the page again
+        </button>
+      </div>
+    );
+  }
 }
 
 export function App({ saved = {} }: { saved?: SavedState }) {
@@ -85,13 +113,27 @@ export function App({ saved = {} }: { saved?: SavedState }) {
         session.finder.start();
         setGreeting(opened);
       }
-      setPart(partOf(window.location.hash));
+      const to = partOf(window.location.hash);
+      // It has been said by the time somebody goes to another page.
+      if (to) setGreeting(null);
+      setPart(to);
       setVisit((n) => n + 1);
       setMenu(false);
     };
     window.addEventListener('hashchange', follow);
     return () => window.removeEventListener('hashchange', follow);
   }, [desk, session]);
+
+  // Somebody who cannot see the page has to be told that it is another one now, and starts where that one begins.
+  const seen = useRef(visit);
+  useEffect(() => {
+    const name = part && PARTS.find((p) => p.part === part)?.label;
+    document.title = name ? `${name} – Transition DJ` : 'Transition DJ';
+    const moved = seen.current !== visit;
+    seen.current = visit;
+    // The other pages come later, and do it themselves. A set that is playing already begins at the player.
+    if (moved && !part) focusSoon(...(desk.run.get().listening ? ['#play'] : []), '.set-page h1', '.set-name');
+  }, [part, visit, desk]);
 
   const remember = useCallback(() => window.claude?.hot?.snapshot?.(() => ({ ...decks.current, part })), [part]);
   useEffect(remember, [remember]);
@@ -120,7 +162,7 @@ export function App({ saved = {} }: { saved?: SavedState }) {
   const bringToSet = useCallback(
     (text: string) => {
       const report = session.bringText(text);
-      const lines = reportLines(report);
+      const lines = reportLines(report, session.store.get());
       setGreeting({ lines: lines.length ? lines : ['Added to your set.'], undo: report.added.length > 0 });
       window.location.hash = '#set';
     },
@@ -151,11 +193,13 @@ export function App({ saved = {} }: { saved?: SavedState }) {
       {part === null ? (
         <SetPage desk={desk} greeting={greeting} onDecks={onDecks} />
       ) : (
-        <Suspense fallback={<p className="page-loading">Loading…</p>}>
-          <DeskContext.Provider value={desk}>
-            <DecksPage library={library} saved={decks.current} goTo={goTo} onState={onState} onAddToSet={addToSet} onBring={bringToSet} />
-          </DeskContext.Provider>
-        </Suspense>
+        <Loads>
+          <Suspense fallback={<p className="page-loading">Loading…</p>}>
+            <DeskContext.Provider value={desk}>
+              <DecksPage library={library} saved={decks.current} goTo={goTo} onState={onState} onAddToSet={addToSet} onBring={bringToSet} />
+            </DeskContext.Provider>
+          </Suspense>
+        </Loads>
       )}
 
       <footer className="colophon">

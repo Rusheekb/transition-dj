@@ -3,7 +3,7 @@ import { SourceError, type FoundSong } from '../src/lib/sources/apple';
 import { testClips, testText, type TestStep } from '../src/set/clipTest';
 
 const song = (more: Partial<FoundSong> = {}): FoundSong => ({ id: '1', title: 'One More Time', artist: 'Daft Punk', album: '', artwork: null, preview: 'https://audio-ssl.itunes.apple.com/1.m4a', page: 'https://music.apple.com/us/song/1', explicit: false, country: 'us', playable: true, ...more });
-const searching = (answer: () => Promise<FoundSong[]>) => ({ search: vi.fn(answer) });
+const searching = (answer: () => Promise<FoundSong[]>, known: FoundSong[] = []) => ({ search: vi.fn(answer), byIds: vi.fn(async () => new Map(known.map((s) => [s.id, s]))) });
 const asked = () => vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(1_040_000))));
 const decoding = (work: () => Promise<Partial<AudioBuffer>>) => vi.stubGlobal('OfflineAudioContext', class { decodeAudioData = work; });
 
@@ -39,6 +39,15 @@ describe('the test of the clip search', () => {
     const unread = await testClips(searching(async () => [song()]), 'us', () => undefined);
     expect(unread.map((s) => s.ok)).toEqual([true, true, false]);
     expect(unread[2].detail).toBe('EncodingError: Unable to decode audio data');
+  });
+
+  it('goes on to the sound when only the search is turned away', async () => {
+    asked();
+    decoding(async () => ({ duration: 30, numberOfChannels: 2, sampleRate: 44100 }));
+    const apple = searching(async () => Promise.reject(new SourceError('busy', 'Apple is limiting searches from this connection right now')), [song()]);
+    const steps = await testClips(apple, 'us', () => undefined);
+    expect(steps.map((s) => [s.what, s.ok])).toEqual([['Search', false], ['Clip', true], ['Sound', true]]);
+    expect(steps[0].detail).toBe('Apple is limiting searches from this connection right now');
   });
 
   it('can be sent on as text', () => {
