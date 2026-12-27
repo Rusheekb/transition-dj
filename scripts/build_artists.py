@@ -6,7 +6,8 @@ answers "the best-known songs of these artists" for many artists in one request.
 For that their numbers have to be known. They come from two places:
 
   * Wikidata (https://www.wikidata.org), where property P2850 is an artist's
-    number at Apple. Its data is free to use (CC0).
+    number at Apple. Its data is free to use (CC0). Some have none there, but an
+    album with a number (P2281), and Apple says who made that.
   * Apple's own service, for the many DJs and producers Wikidata has no number
     for: the sets that DJs have published name everybody who is played in them,
     and so do the compilations of dance labels. The best known who are still
@@ -39,8 +40,9 @@ AT_ONCE = 10
 SONGS = 100
 PAUSE = 3
 DANCE = re.compile(r"dance|house|electro|techno|trance|garage|dubstep|jungle|drum|bass|breakbeat|disco|afro|amapiano|ambient|downtempo|club", re.I)
-# Who is kept, so that a phone does not have to load more than a third of a clip: people with an article in this
-# many Wikipedias, their other names if there are this many, and people who came up this often at Apple.
+# Who is kept, so that a phone does not have to load more than half a clip: people with an article in this many
+# Wikipedias, their other names if there are this many, and people who came up this often at Apple. Whoever makes
+# dance music is kept when they came up at all.
 ARTICLES = 5
 ARTICLES_OTHER_NAME = 12
 OFTEN = 2
@@ -107,6 +109,9 @@ Nicola Cruz|Satori|Be Svendsen|Oliver Koletzki|Stimming|Christian Loffler|Recond
 Roman Flugel|Tiga|Erol Alkan|2manydjs|Soulwax|Miss Kittin|The Hacker|Felix da Housecat|Dave Clarke|Slam|Funk D'Void|Christian Smith|Umek|Chris Liebing
 Speedy J|Luke Slater|Planetary Assault Systems|James Ruskin|Oscar Mulero|Reeko|DVS1|Function|Donato Dozzy|Anthony Parasole|Truncate|Developer
 Setaoc Mass|Chlar|Quelza|Rene Wise|Ignez|Stef Mendesidis|Hector Oaks|Hadone|Anetha|VTSS|Schacke|Nene H|Dj Gigola|KUKO
+Stardust|Modjo|Robin S|Crystal Waters|Corona|Room 5|Adeva|Ten City|Larry Heard|Eliza Rose|Interplanetary Criminal|Chris Stussy|Joshwa|Max Dean
+Luke Dean|Azzecca|Ahmed Spins|Mita Gami|Rivo|Omnya|Korolova|Brina Knauss|Andromedik|SOTA|Goddard.|Venbee|Mozey|Skepsis|Mersiv|Tape B|Daily Bread
+CloZee|Detroit Swindle|Soichi Terada|Park Hye Jin|Pomo|Jafunk|Dabeull|The Reflex|Klangkarussell|Synapson|Redlight|Folamour|Bou|Ely Oaks
 """
 
 
@@ -123,7 +128,7 @@ def plain(text):
     return " ".join("".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in text).split())
 
 
-def fetch(url, tries=4):
+def fetch(url, tries=4, pause=10):
     for n in range(tries):
         try:
             request = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept": "application/json"})
@@ -131,7 +136,7 @@ def fetch(url, tries=4):
                 return json.loads(answer.read().decode("utf-8"))
         except (OSError, ValueError, urllib.error.HTTPError) as err:
             print("  again after", type(err).__name__, str(err)[:80], file=sys.stderr, flush=True)
-            time.sleep(10 * (n + 1))
+            time.sleep(pause * (n + 1))
     return None
 
 
@@ -155,6 +160,32 @@ def from_wikidata(work):
             found[name] += [{k: v["value"] for k, v in row.items()} for row in answer["results"]["bindings"]]
             time.sleep(1)
         print("Wikidata, part", digit, len(found["ids"]), "numbers", flush=True)
+    path.write_text(json.dumps(found), encoding="utf-8")
+    return found
+
+
+def from_albums(work):
+    """People without a number who made an album that has one: who made it is asked at Apple. One album each will do."""
+    path = work / "albums.json"
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    query = (
+        "SELECT ?p (SAMPLE(?id) AS ?album) (SAMPLE(?links) AS ?n) WHERE { ?a wdt:P2281 ?id ; wdt:P175 ?p . "
+        "?p wikibase:sitelinks ?links . FILTER NOT EXISTS { ?p wdt:P2850 ?x } } GROUP BY ?p"
+    )
+    answer = fetch("https://query.wikidata.org/sparql?" + urllib.parse.urlencode({"query": query, "format": "json"}), pause=65)
+    if answer is None:
+        sys.exit("Wikidata did not answer")
+    rows = answer["results"]["bindings"]
+    # A few entries hold a whole address. Apple turns down a request with one of those in it.
+    articles = {r["album"]["value"]: int(r["n"]["value"]) for r in rows if re.fullmatch(r"\d{5,11}", r["album"]["value"])}
+    found, albums = {}, list(articles)
+    for i in range(0, len(albums), 150):
+        for row in lookup(id=",".join(albums[i : i + 150])):
+            if row.get("artistId") and row.get("artistName"):
+                links = articles.get(str(row.get("collectionId")), 0)
+                found[str(row["artistId"])] = [row["artistName"], row.get("primaryGenreName", ""), links]
+    print(len(albums), "albums by people without a number,", len(found), "of them found at Apple", flush=True)
     path.write_text(json.dumps(found), encoding="utf-8")
     return found
 
@@ -194,11 +225,11 @@ def find_names(state, nameless, seen, end, save):
         print(f"{name}: {'found' if plain(name) in {plain(r.get('artistName', '')) for r in found} else 'not there'}, {len(waiting)} to go", flush=True)
 
 
-def from_apple(work, seeds, djs, number_of, nameless, minutes):
+def from_apple(work, seeds, djs, number_of, wanted, minutes):
     """
-    First come the sets of `djs`, a list of names. Then `nameless`, names without a number, are searched for. Then come
-    the compilations, and the people who made records with the seeds and with those on the compilations, the most
-    connected first.
+    First come the sets of `djs`, a list of names. Then those of `wanted`, names too, are searched for that have no
+    number, or somebody else's. Then come the compilations, and the people who made records with the seeds and with
+    those on the compilations, the most connected first.
     """
     path = work / "apple.json"
     state = {"listed": [], "seen": {}, "genres": {}, "artists": {}, "terms": [], "albums": [], "searched": [], "played": []}
@@ -226,9 +257,9 @@ def from_apple(work, seeds, djs, number_of, nameless, minutes):
                 seen[number] += 1
         albums.update(numbers)
 
-    def ask_names():
+    def ask_names(numbers):
         """What they are called when they are not in company."""
-        unnamed = [n for n in seen if n not in state["artists"]]
+        unnamed = [n for n in dict.fromkeys(numbers) if n not in state["artists"]]
         for i in range(0, len(unnamed), 150):
             for row in lookup(id=",".join(unnamed[i : i + 150])):
                 if row.get("wrapperType") == "artist":
@@ -252,10 +283,13 @@ def from_apple(work, seeds, djs, number_of, nameless, minutes):
             save()
             print(f"{len(state['played'])} DJs, {len(albums)} albums, {len(seen)} people named in all", flush=True)
             if len(some) < AT_ONCE or len(state["played"]) % 100 == 0:
-                ask_names()
+                ask_names(seen)
 
     # A quarter of the time each for the sets and the names, and half of it for everything else.
     read_sets(time.time() + minutes * 60 / 4)
+    # Wikidata has the number of "Modjo Band" for Modjo.
+    ask_names(n for name in wanted if (n := number_of(name)))
+    nameless = [n for n in wanted if plain(state["artists"].get(number_of(n), [""])[0]) != plain(n)]
     find_names(state, nameless, seen, time.time() + minutes * 60 / 4, save)
     end = time.time() + minutes * 60 / 2
     for term in [t.strip() for t in re.split(r"[|\n]", COMPILATIONS) if t.strip()]:
@@ -302,8 +336,9 @@ def from_apple(work, seeds, djs, number_of, nameless, minutes):
         save()
         print(f"{len(listed)} lists read, {len(seen)} people named in them, {len(newcomers)} worth a look", flush=True)
 
-    ask_names()
-    return {n: (*state["artists"][n], seen[n]) for n in state["artists"]}
+    ask_names(seen)
+    dances = lambda n: any(DANCE.search(g) for g in (state["artists"][n][1], *genres[n]))
+    return {n: (state["artists"][n][0], seen[n], dances(n)) for n in state["artists"]}
 
 
 def main():
@@ -336,23 +371,28 @@ def main():
     dance = catalog["genres"].index("edm")
     seeds = list(dict.fromkeys(n for s in sorted(catalog["songs"], key=lambda s: s[7] != dance) if (n := number_of(s[1]))))
     print(len(seeds), "artists to begin with, those of dance music first", flush=True)
-    # Those who have no number yet: the ones people play, then whoever is named first in the song table, the best known first.
+    # The ones people play, then whoever is named first in the song table, the best known first.
     first = [re.split(r", | & | feat\.? | x | with ", s[1])[0] for s in sorted(songs, key=lambda s: -s[6])]
     djs = [n.strip() for n in re.split(r"[|\n]", DJS) if n.strip()]
-    nameless = list(dict.fromkeys(n for n in djs + first[:4000] if not number_of(n)))
-    apple = from_apple(work, seeds, djs, number_of, nameless, minutes)
+    apple = from_apple(work, seeds, djs, number_of, list(dict.fromkeys(djs + first[:4000])), minutes)
 
     wanted = {plain(s[1]) for s in songs}
     table = defaultdict(list)
     by_name = defaultdict(list)
-    for number, (name, genre, times) in apple.items():
-        if name and plain(name) != "various artists" and (times >= OFTEN or plain(name) in wanted):
+    for number, (name, times, dances) in apple.items():
+        if name and plain(name) != "various artists" and (times >= (1 if dances else OFTEN) or plain(name) in wanted):
             by_name[plain(name)].append((times, number))
+    for number, (name, genre, articles) in from_albums(work).items():
+        if plain(name) != "various artists" and (articles >= ARTICLES or DANCE.search(genre) or plain(name) in wanted):
+            by_name[plain(name)].append((1, number))
     for name in set(known) | set(by_name):
         if not name or len(name) > 60:
             continue
         who = known.get(name, {})
         best = max(who, key=who.get) if who else None
+        # Mau P used to be Maurice West, but at Apple they are two.
+        if best and by_name.get(name) and plain(apple.get(numbers[best][0], [name])[0]) != name:
+            best = None
         # Whom few encyclopedias know is hardly in anybody's set, unless the song table has them.
         if best and (who[best][1] >= (ARTICLES if who[best][0] else ARTICLES_OTHER_NAME) or name in wanted):
             table[name].append((numbers[best][0], who[best]))

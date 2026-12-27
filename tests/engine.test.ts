@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MixEngine, SoundBlocked, type PreviewRequest } from '../src/audio/engine';
+import { MixEngine, SoundBlocked, monoMix, type PreviewRequest } from '../src/audio/engine';
 import type { TransitionPlan } from '../src/lib/planner';
 import type { TrackAnalysis } from '../src/lib/types';
 
@@ -274,6 +274,14 @@ describe('playing a transition', () => {
     finish?.();
     await play;
     expect(contexts[0].sources).toHaveLength(0);
+  });
+});
+
+describe('all channels as one', () => {
+  const sound = (...channels: number[][]) => ({ numberOfChannels: channels.length, getChannelData: (c: number) => Float32Array.from(channels[c]) }) as unknown as AudioBuffer;
+  it('is their mean, however many there are', () => {
+    const mixes = [sound([1, 0.5]), sound([1, 0.5], [0, 0.5]), sound([1, 0], [0.5, 0], [0, 0], [0.5, -1])].map((s) => [...monoMix(s)]);
+    expect(mixes).toEqual([[1, 0.5], [0.5, 0.5], [0.5, -0.25]]);
   });
 });
 

@@ -663,6 +663,9 @@ export class Finder {
   /** Try again what failed for a passing reason, because the connection is back or somebody asks for it. */
   retryPassing(): void {
     this.vain = 0;
+    // The long wait that was under way was meant for a connection that did not come back.
+    clearTimeout(this.retryTimer ?? undefined);
+    this.retryTimer = null;
     this.tryPassing();
   }
 

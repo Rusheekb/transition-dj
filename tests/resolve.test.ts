@@ -154,6 +154,28 @@ describe('from pasted text to a song that plays', () => {
     expect(apple.asked).toHaveLength(1);
   });
 
+  it('asks once what a link is called that comes twice, and leaves a service in peace that wants a rest', async () => {
+    vi.useFakeTimers();
+    try {
+      const nameOf = vi.fn().mockResolvedValue({ title: 'Glue', artist: 'Bicep', raw: 'Bicep - Glue', by: 'Bicep' });
+      const r = new Resolver({ apple: shop(), country: 'us', nameOf, sleep: async () => undefined });
+      await Promise.all([1, 2].map(() => r.resolve(one('https://youtu.be/5NV6Rdv1a3I'))));
+      expect(nameOf).toHaveBeenCalledTimes(1);
+      nameOf.mockRejectedValueOnce(new LinkError('busy', ''));
+      const problem = async (link: string) => (await r.resolve(one(link))).problem;
+      expect(await problem('https://youtu.be/aaaaaaaaaaa')).toBe('unnamed');
+      // Nobody asks it for another one now, while other services go on.
+      expect(await problem('https://youtu.be/bbbbbbbbbbb')).toBe('unnamed');
+      expect(nameOf).toHaveBeenCalledTimes(2);
+      expect(await problem('https://soundcloud.com/bicepmusic/glue')).toBeNull();
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(await problem('https://youtu.be/bbbbbbbbbbb')).toBeNull();
+      expect(nameOf).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('stops when it is no longer wanted', async () => {
     const stop = new AbortController();
     const apple = { ...shop(), search: () => new Promise<FoundSong[]>((_, no) => stop.signal.addEventListener('abort', () => no(new Error('aborted')))) };

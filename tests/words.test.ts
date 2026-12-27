@@ -4,7 +4,7 @@ import { pairFit } from '../src/lib/pair';
 import { addSongs, changeOvers, currentSet, emptyWorkspace, fromCatalog, fromTrack, notePair, patchSong, planMinutes, readWorkspace, verdictOn, type NewSong, type SetSong } from '../src/set/model';
 import { DEFAULTS } from '../src/set/settings';
 import type { FileReport } from '../src/set/session';
-import { NOTHING_READ, backWords, endWords, fileNews, lengthLine, listeningTime, minutesWords, problemWords, reasons, reportLines, setLength, silenceWords, songTag, statusLine, strength, verdictWords, whenWords } from '../src/set/words';
+import { NOTHING_READ, backWords, endWords, fileNews, keySure, lengthLine, listeningTime, minutesWords, numberWords, problemWords, reasons, reportLines, setLength, silenceWords, songTag, speedSure, statusLine, strength, verdictWords, whenWords } from '../src/set/words';
 
 const key = (c: string) => fromCamelot({ n: Number(c.slice(0, -1)), letter: c.at(-1) as 'A' | 'B' });
 const song = (more: Partial<SetSong> = {}): SetSong => ({ id: 's', title: 'Glue', artist: 'Bicep', audio: { kind: 'apple', id: '1', country: 'us' }, asked: { text: '', title: 'Glue', artist: 'Bicep' }, ...more });
@@ -76,6 +76,27 @@ describe('what a song is called on the list', () => {
     expect(songTag(song({ audio: null, problem: 'no-clip' }), 'stuck').text).toBe('No clip');
     expect(songTag(song({ audio: null, problem: 'busy' }), 'stuck')).toEqual({ text: 'Waiting for Apple', tone: 'busy' });
     expect(songTag(song({ audio: null }), 'again')).toEqual({ text: 'Not found yet', tone: 'busy' });
+  });
+});
+
+describe('the numbers of a song', () => {
+  const cola = { bpm: 122, key: key('3A') };
+
+  it('are sure when a table or a person says so, and as sure as the sound is clear when they were heard', () => {
+    const heard = (keyTrust: number, beatTrust: number) => song({ ...cola, numbers: 'measured', keyTrust, beatTrust });
+    expect([song({ ...cola, numbers: 'published' }), heard(0.9, 0.9), heard(0.5, 0.9), heard(0.9, 0.1)].map((s) => [keySure(s), speedSure(s)])).toEqual([
+      [true, true],
+      [true, true],
+      [false, true],
+      [true, false],
+    ]);
+  });
+
+  it('are read out with what is uncertain about them, or not at all', () => {
+    expect(numberWords(song({ ...cola, numbers: 'published' }))).toBe('122 BPM, key 3A. ');
+    expect(numberWords(song({ ...cola, numbers: 'measured', keyTrust: 0.5, beatTrust: 0.1 }))).toBe('122 BPM, uncertain, key 3A, uncertain. ');
+    expect(numberWords(song({ bpm: 122.5 }))).toBe('122.5 BPM. ');
+    expect(numberWords(song())).toBe('');
   });
 });
 

@@ -2,7 +2,7 @@
 
 Paste the songs you are thinking of playing and hear each one go into the next. The app finds every song, puts them in an order that mixes well and plays you the change from one to the next, so that you can go through dozens of songs and combinations in one sitting and keep the ones that work.
 
-It runs at <https://rusheekb.github.io/transition-dj/>. There is no account and nothing to install. Your own music files never leave your device.
+It runs at <https://rusheekb.github.io/transition-dj/>, on a phone or a computer, in Chrome or Edge 93, Firefox 98, Safari 15.4 or anything later. There is no account and nothing to install. Your own music files never leave your device.
 
 ## What it does
 
@@ -21,16 +21,16 @@ With nothing pasted, the set starts with five built-in example songs, so there i
 | What you have | What to do |
 | --- | --- |
 | Names or a tracklist, one song per line | Paste it. Numbers, times and labels around the names do no harm |
-| Links to songs on Apple Music, Spotify, YouTube, SoundCloud, Deezer, TIDAL, Beatport, Bandcamp, Traxsource, Audius or Shazam | Paste them. Apple Music albums work too. Playlist links do not, because services do not let a page open them |
+| Links to songs on Apple Music, Spotify, YouTube, SoundCloud, Deezer, TIDAL, Beatport, Bandcamp, Traxsource, Audius or Shazam | Paste them. What an app writes around a link when you share a song does no harm. Apple Music albums work too. Playlist links do not, because services do not let a page open them |
 | A Spotify playlist | Export it at [exportify.app](https://exportify.app/) and choose the file, or copy the songs in the desktop app and paste them |
-| A playlist from rekordbox, Traktor or Serato | Choose the exported text, CSV, M3U or XML file |
+| A playlist from rekordbox, Traktor or Serato, or your library from Shazam | Choose the exported text, CSV, M3U or XML file |
 | Your own music | Drop MP3, WAV, FLAC, AIFF, M4A or OGG files anywhere on the page |
 
 Up to 200 songs are added at once. A few links give no name (TIDAL and Deezer, for example), and the page asks for it.
 
 **Listening.** A transition takes about 12 seconds: a few seconds of the first song, both together, then the second alone. *Works* keeps the two together and goes on. *Try another song* plays the next best song in the same place; that is not a no, and the first can still come back. After *Doesn't work* the page does not put those two next to each other again. *Longer* plays a longer version of the same change. With a keyboard, the arrow keys and the space bar do all of it.
 
-**Looking for something better.** Beside the player is a list of every song in the set that could follow the one that is playing, best first, and below it ideas from outside the set. Each has a play button, and nothing in the set changes until you say so.
+**Looking for something better.** Beside the player is a list of every song in the set that could follow the one that is playing, best first, and below it ideas from outside the set, ten at a time and in one style if you like. Each has a play button, keeps showing what you said about it, and changes nothing in the set until you say so.
 
 **Order.** The page arranges the songs by itself while they come in. Move one, and from then on the order is yours; *Arrange them for me* brings the automatic one back, with the energy rising, peaking or falling through the set as you choose. Everything can be undone.
 
@@ -45,7 +45,7 @@ The clips are the 30-second previews of [Apple's public song search](https://dev
 What to know about them:
 
 - **A clip is 30 seconds from somewhere in the song.** It tells you whether two songs go together. It cannot tell you where in the song to mix; for that, add your own file.
-- **Apple answers about 20 searches a minute.** The first songs are there within seconds, and a list of 30 names takes about two minutes. You can listen meanwhile. Apple Music links are looked up together and take no time.
+- **Most songs are found within seconds.** Apple turns a page away after about 20 searches a minute, so the app looks songs up by their artist instead, many artists in one request ([how](#the-artist-table)). With 40 real songs, the first two could be played after about 3 seconds and 32 after 9. A song by somebody the app has no number for needs a search of its own, and with many of those the last ones can take a minute or two. You can listen meanwhile. Links from Apple Music and Shazam carry the song's number and need no search.
 - **Not every song has a clip**, and sometimes the wrong version is found. The page says when it is unsure and shows the other versions.
 - **Clips are never saved.** They are held in memory while they are needed and fetched again on the next visit. There is no recording or downloading of anything made from them.
 
@@ -57,13 +57,12 @@ There is no server behind this page, and it sets no cookies and counts no visits
 
 | To | What | When |
 | --- | --- | --- |
-| Apple (`itunes.apple.com`) | The names of the songs, or their Apple numbers, and a country | When songs are added to a set |
-| Apple (`*.itunes.apple.com`, `*.mzstatic.com`) | Requests for clips and cover pictures | When a song has been found |
-| Spotify, YouTube or SoundCloud | The link you pasted, to ask what the song is called | When you paste a link to one of them |
+| Apple (`itunes.apple.com`) | The names of the songs, or Apple's numbers for them and their artists, and a country | When songs are added to a set, and each time the page is opened with a set in it |
+| Apple (`*.itunes.apple.com`, `*.mzstatic.com`) | Requests for clips and cover pictures | When a song has been found or is about to be played |
+| Spotify, YouTube or SoundCloud | The link you pasted, to ask what the song is called | When you paste a link to one of them, or open a set with one that has not told its name yet |
 | Apple Music's own player | Which song | Only if you press "Hear the whole song in Apple's own player" |
-| Google Fonts | Requests for the typefaces | When the page opens |
 
-Your files, your sets and your answers stay in the browser. A link to a set carries the set in the part of the address after the `#`, which browsers do not send to servers.
+The typefaces come with the page (SIL Open Font License; the licences are in `font-licenses.txt` of the build). Your files, your sets and your answers stay in the browser. A link to a set carries the set in the part of the address after the `#`, which browsers do not send to servers.
 
 ## Your library
 
@@ -75,7 +74,7 @@ Your files, your sets and your answers stay in the browser. A link to a set carr
 
 It is stored in IndexedDB, in this browser on this device only. Nothing is uploaded, and nothing syncs between devices. If the browser runs out of room for a file, the analysis is still kept and the track can be used for suggestions; add the file again to play it. Grid corrections (half or double tempo, downbeat) are remembered per track, and the two tracks last on the decks come back on the next visit. In a browser that gives the page no storage, the library works for the visit and is then forgotten.
 
-Files may be 20 seconds to 20 minutes long. AIFF is read by the app itself, since most browsers cannot. Apple Lossless plays in Safari only.
+Files may be 20 seconds to 20 minutes long, or 10 minutes on a phone or tablet, which has no memory for more. AIFF is read by the app itself, since most browsers cannot. Apple Lossless plays in Safari only.
 
 ## Run it
 
@@ -138,9 +137,9 @@ When the keys clash or the tempos are too far apart to beat-match, long blends s
 All of it is in `src/lib/dsp/` and runs in a Web Worker.
 
 1. **Features** (`features.ts`): the audio is mixed to mono and decimated to about 22 kHz. A short-time Fourier transform gives spectral flux (onsets), low, mid and high band levels, a tonal mid-range measure used as a stand-in for vocals and leads, and a tuning-corrected chromagram.
-2. **Tempo and beats** (`rhythm.ts`): autocorrelation of the onset envelope with a prior centred on 125 BPM picks the tempo; a rigid grid is fitted to the attacks. Tracks whose tempo drifts fall back to a dynamic-programming beat tracker.
-3. **Downbeats and sections** (`structure.ts`): the bar phase is chosen from 4- and 16-beat novelty and kick strength. Per-bar features are compared across neighbouring bars to find section boundaries, which are snapped to a 4-bar grid and labelled by energy, bass and drums.
-4. **Key** (`key.ts`): the chromagram is matched against key profiles measured on electronic dance music by Ángel Faraldo ("bgate"). On short clips of the built-in songs they named the right key more often than the KeyFinder profiles used before.
+2. **Tempo and beats** (`rhythm.ts`): the tempo is the one at which the attacks repeat after one, two, four and eight beats and pulse with the beat itself. Every eight beats are then laid over the average beat of the whole, which tells exactly how long a beat lasts and whether one length fits them all. Where it does not, the beats follow the music. Whether a beat starts on the drum or halfway between two is decided by how suddenly the low end gets loud and how soon it is gone again.
+3. **Bar lines and sections** (`structure.ts`): the "one" is chosen by where chords change, where the clap or snare falls and where the kick is strongest, each counting for as much as it is clear in the song. Neighbouring bars are compared to find where a section ends, on a 4-bar grid, and sections are labelled by energy, bass and drums.
+4. **Key** (`key.ts`): how much of each note is heard is compared with the tone profiles that Ibrahim Sha'ath measured for KeyFinder, with the overtones of each note added. On real clips they named the key more often than the other profiles tried.
 5. **Time-stretch** (`stretch.ts`): WSOLA, used to change a song's speed without its pitch. Drum hits stay exactly where they belong, and only the sound between them is moved, so that the beats of both songs stay together.
 
 ## The research behind it
@@ -165,14 +164,24 @@ To rebuild both from the dataset's `spotify_songs.csv`:
 python3 scripts/build_catalog.py path/to/spotify_songs.csv
 ```
 
+## The artist table
+
+`src/data/artists.json` holds Apple's numbers for about 48,000 artists. With an artist's number, one request brings the best-known songs of many artists together, where a search brings one song. It is downloaded when the first songs are added to a set. The numbers come from [Wikidata](https://www.wikidata.org/) (property P2850, free to use under CC0) and, for the many DJs and producers who are not there, from Apple's own lookup service: whoever is named on published DJ sets and dance compilations. To build it anew, with pauses between requests as Apple asks:
+
+```bash
+python3 scripts/build_artists.py path/to/work-folder
+```
+
 ## Limits
 
-- **Tested on synthesised audio only.** The automated tests use the five built-in demo tracks and clips cut from invented ones, where tempo, key, bar lines and sections are known exactly. In the browser, transitions between such clips were recorded and measured. The analysis has not been checked against commercial recordings.
-- **Tempo can be read at half or double speed**, and the first beat of the bar can be off. In your set, *Beats clash?* and the page of each song correct both; on the decks, "Fix the grid" does.
-- **The key of a clip is a guess.** Half a minute is little to go by, so a key marked with "?" is treated as uncertain. Over a whole song, a key is mostly confused with its relative major or minor (8B read as 8A), which share a Camelot number and mix alike.
+- **What it hears is right most of the time, not always.** Checked with 100 clips of real songs that had not been used to build it: with a tempo from the song table to go by, the tempo was right for 91 of 92 songs, and without one for 97 of 100. Two beat-matched songs are typically 4 milliseconds apart, and one time in ten more than 12, where you begin to hear two drums. About one song in ten could be counted from its off-beat just as well, fast drum and bass above all. The first and second half of a clip agree on where the bar begins in 74 of 100 clips.
+- **When the beats clash**, *Beats clash?* and the page of each song put it right in your set, and the page remembers; on the decks, "Fix the grid" does.
+- **The key of a clip is a guess.** Half a minute is little to go by: on the same clips the key was the one that established programs agree on in 68 of 97. A key marked with "?" is treated as uncertain. Over a whole song, a key is mostly confused with its relative major or minor (8B read as 8A), which share a Camelot number and mix alike.
+- **Not tried everywhere.** All of this was tested in Chromium, with Apple's real service and with a stand-in for it, at the sizes of a phone and a computer. It was written with Safari and Firefox in mind, and nobody has run it there yet.
 - **4/4 only.** Other time signatures and songs with large tempo changes will give a poor grid.
 - **Vocals are estimated**, not detected: the planner uses tonal mid-range energy as a proxy.
 - **Section labels are heuristics** based on energy, bass and drums.
 - **It depends on services it has no say in.** The clips need Apple's search, and the names of links need the public oEmbed pages of Spotify, YouTube and SoundCloud. Any of them can change or end. Spotify gives a title without an artist, so songs from Spotify links are more often in need of a second look.
+- **Memory on phones.** Your own song of five minutes takes about 350 MB while it is being read. If a phone closes the page over that, the set is there again when you come back.
 - **The song table stops at early 2020** and its tempos are Spotify's own estimates, which are sometimes double or half what a DJ would count.
 - **Sets and library belong to one browser.** They do not sync between devices, clearing site data removes them, and a browser under storage pressure may evict them. Save a copy of your sets now and then.

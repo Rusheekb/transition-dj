@@ -448,6 +448,22 @@ describe('going through a set', () => {
     expect(d.at()).toBe('DE');
   });
 
+  it('asks only about what has been heard here, or is being heard', () => {
+    const d = desk(FIVE);
+    const asks = [d.run.asking()];
+    d.run.start();
+    asks.push(d.run.asking());
+    d.run.toggle();
+    asks.push(d.run.asking());
+    d.wait(5000);
+    d.run.toggle();
+    asks.push(d.run.asking());
+    for (let i = 0; i < 4; i++) d.press('keep');
+    asks.push(d.run.asking());
+    // Before anything, at the start, while it plays, once it was stopped, and at the end of the set.
+    expect(asks).toEqual([false, false, true, true, false]);
+  });
+
   it('takes no answer from a finger that was still pressing play', () => {
     const d = desk(FIVE);
     d.run.start();

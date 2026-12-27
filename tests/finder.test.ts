@@ -3,7 +3,7 @@ import type { AudioRef, ReadySong } from '../src/audio/shelf';
 import { readIntake, type IntakeSong } from '../src/lib/intake';
 import type { LibraryTrack } from '../src/lib/library';
 import type { Resolution } from '../src/lib/resolve';
-import { Unreadable, type FoundSong } from '../src/lib/sources/apple';
+import { NoSound, Unreadable, type FoundSong } from '../src/lib/sources/apple';
 import { Finder, type FinderDeps } from '../src/set/finder';
 import { addSongs, currentSet, fromIntake, notePair, pairKey, patchSong, removeSong } from '../src/set/model';
 import { SetStore } from '../src/set/store';
@@ -164,6 +164,56 @@ describe('finding a whole pasted list', () => {
     w.measures[1].done();
     await settle();
     expect(w.finder.phase(w.order()[0])).toBe('ready');
+  });
+
+  it('believes that a clip is gone when it is gone at a fresh address too, and others can be heard', async () => {
+    const w = world(list(2));
+    w.finder.start();
+    for (const l of w.lookups) l.answer({});
+    await settle();
+    w.measures[1].done();
+    w.measures[0].fail(new NoSound('404'));
+    await settle();
+    const [a] = w.order();
+    const says = () => [w.finder.phase(a), w.store.get().songs[a].problem];
+    expect(says()).toEqual(['stuck', 'offline']);
+    await vi.advanceTimersByTimeAsync(46_000);
+    expect(w.byIds).toHaveBeenCalledTimes(1);
+    w.measures[2].fail(new NoSound('404'));
+    await settle();
+    expect(says()).toEqual(['stuck', 'no-clip']);
+    // Nobody asks about it any more.
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect([w.measures.length, w.byIds.mock.calls.length]).toEqual([3, 1]);
+  });
+
+  it('waits longer each time that nothing has come of it, and starts afresh when the connection is back', async () => {
+    const w = world(list(1));
+    w.finder.start();
+    const gaps: number[] = [];
+    let last = Date.now();
+    /** Turned away again and again, and how long it was until the next attempt. */
+    const until = async (tries: number) => {
+      while (w.lookups.length < tries) await vi.advanceTimersByTimeAsync(1000);
+      gaps.push(Math.round((Date.now() - last) / 1000));
+      last = Date.now();
+    };
+    for (let i = 0; i < 6; i++) {
+      w.lookups[i].answer({ match: null, problem: 'offline' });
+      await settle();
+      last = Date.now();
+      await until(i + 2);
+    }
+    expect(gaps).toEqual([45, 90, 180, 360, 360, 360]);
+    w.lookups[6].answer({ match: null, problem: 'offline' });
+    await settle();
+    w.finder.retryPassing();
+    expect(w.lookups).toHaveLength(8);
+    w.lookups[7].answer({ match: null, problem: 'offline' });
+    await settle();
+    last = Date.now();
+    await until(9);
+    expect(gaps.at(-1)).toBeLessThanOrEqual(45);
   });
 
   it('knows a browser that cannot play clips at all from a bad connection, and leaves it in peace', async () => {
