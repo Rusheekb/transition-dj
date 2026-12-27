@@ -51,8 +51,8 @@ export interface LibraryTrack {
   tags?: Pick<FileTags, 'bpm' | 'key'>;
   /** False for links, and for files saved without their sound by an earlier version of this page. */
   hasAudio: boolean;
-  /** The file is there until the page is closed: the browser has no room for it, or keeps nothing. */
-  onlyNow?: boolean;
+  /** The file is there until the page is closed: the browser has no room for it, or does not keep files, as in some private windows. */
+  onlyNow?: 'no-room' | 'refused';
   fileName?: string;
   size?: number;
   url?: string;
@@ -235,7 +235,7 @@ export class MemoryLibrary implements LibraryStore {
   }
   async put(track: LibraryTrack, payload?: TrackPayload, audio?: Blob): Promise<LibraryTrack> {
     const here = audio !== undefined || (track.hasAudio && this.files.has(track.id));
-    const saved = { ...track, hasAudio: here, onlyNow: here || undefined };
+    const saved: LibraryTrack = { ...track, hasAudio: here, onlyNow: here ? (track.onlyNow ?? 'refused') : undefined };
     this.tracks.set(track.id, saved);
     if (payload) this.payloads.set(track.id, payload);
     if (audio) this.files.set(track.id, audio);
@@ -276,7 +276,8 @@ function done<T>(request: IDBRequest<T>): Promise<T> {
 function finished(tx: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error ?? new Error('Storage transaction failed'));
+    // What a request could not do is known to the transaction only once that has ended. When all was given up, the request knows only that.
+    tx.onerror = (e) => reject(tx.error ?? (e.target as IDBRequest | null)?.error ?? new Error('Storage transaction failed'));
     tx.onabort = () => reject(tx.error ?? new Error('Storage transaction was aborted'));
   });
 }
@@ -377,7 +378,7 @@ class IndexedLibrary implements LibraryStore {
       return saved;
     } catch (error) {
       if (!audio) throw error;
-      return this.visit.put(plain, payload, audio);
+      return this.visit.put({ ...plain, onlyNow: (error as Error | null)?.name === 'QuotaExceededError' ? 'no-room' : 'refused' }, payload, audio);
     }
   }
 

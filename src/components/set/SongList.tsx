@@ -173,8 +173,8 @@ function useKeepInView(joinKey: string | null, sounding: boolean, listRef: React
   useEffect(() => {
     const before = last.current;
     last.current = { joinKey, sounding };
-    // Only when something was started or gone to. Whatever is on the player when the page opens can wait.
-    if (!joinKey || (before.joinKey === joinKey && (before.sounding || !sounding))) return;
+    // Only when something was started or gone to. What the page has put on the player by itself, when it opens or when songs come in, can wait.
+    if (!joinKey || (!sounding && !before.joinKey) || (before.joinKey === joinKey && (before.sounding || !sounding))) return;
     if (performance.now() - scrolledAt.current < READING_MS) return;
     const join = listRef.current?.querySelector<HTMLElement>(`[data-join="${CSS.escape(joinKey)}"]`);
     if (!join) return;

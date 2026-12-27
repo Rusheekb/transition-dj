@@ -95,11 +95,11 @@ async function visit(pasted = LIST, saved: LibraryTrack[] = [], { libraryLate = 
     /** Where the sound of each song comes from. */
     sources: () => songs().map((s) => `${s.title}: ${s.audio?.kind ?? 'nothing'}`),
     /** These files have been read and saved, or read and found to be too large to keep for another visit. */
-    arrive: async (files: File[], { heardFirst = true, kept = true } = {}) => {
+    arrive: async (files: File[], { heardFirst = true, onlyNow = undefined as LibraryTrack['onlyNow'] } = {}) => {
       for (const file of files) {
         const { bpm, key, ...name } = await readTags(file);
         const id = fileId(file);
-        stored.set(id, stored.get(id) ?? track(id, { ...trackName(file.name, name), key: key ?? em, tags: { bpm, key }, ...(kept ? {} : { onlyNow: true }) }));
+        stored.set(id, stored.get(id) ?? track(id, { ...trackName(file.name, name), key: key ?? em, tags: { bpm, key }, onlyNow }));
         if (heardFirst) hear();
         waiting.get(file.name)!({ file, track: stored.get(id)!, problem: null });
         if (!heardFirst) hear();
@@ -267,14 +267,17 @@ describe('a file dropped on the set', () => {
     ]);
   });
 
-  it('plays as well when this browser has no room for it, which is said once', async () => {
+  it.each([
+    ['no-room', 'This browser has no room left to keep all of your files. Those it could not keep play until you close the page. Add them again next time.'],
+    ['refused', 'This browser does not let this page keep your files. They play until you close the page. Add them again next time.'],
+  ] as const)('plays as well when this browser does not keep it (%s), which is said once', async (onlyNow, words) => {
     const v = await visit('Bicep - Glue');
     const files = [mp3('Bicep - Glue.wav'), mp3('FISHER - Losing It.wav')];
     await v.session.bringFiles(files);
-    await v.arrive(files, { kept: false });
+    await v.arrive(files, { onlyNow });
     expect(v.sources()).toEqual(['Glue: file', 'Losing It: file']);
     expect(v.songs().map((s) => v.session.finder.phase(s.id))).toEqual(['ready', 'ready']);
-    expect(v.session.fileTroubles()).toEqual(['This browser has no room left to keep all of your files. Those it could not keep play until you close the page. Add them again next time.']);
+    expect(v.session.fileTroubles()).toEqual([words]);
   });
 
   it('leaves nothing behind when it cannot be read, although another set has been opened meanwhile', async () => {

@@ -238,6 +238,11 @@ function Listening(props: Props) {
     // It opens above the button, where nobody would look for it who goes through the page step by step.
     if (on) focusSoon('#player-more');
   };
+  /** The list takes the place of the set. What lies open above the buttons would hide most of it on a small screen. */
+  const showOthers = () => {
+    if (!following) setMore(false);
+    onFollow();
+  };
   if (!run.asking()) return <Before s={s} wide={wide} more={more} setMore={openMore} />;
 
   const caption = ((): Caption => {
@@ -319,7 +324,7 @@ function Listening(props: Props) {
         <div className="narrow-side">
           {previous}
           {no}
-          <button type="button" className="small-button" id="show-follow" aria-expanded={following} onClick={onFollow} aria-label={following ? 'Back to set' : others > 1 ? `Show all ${others} songs that could follow “${names[0]}”` : `Find others: songs that could follow “${names[0]}”`}>
+          <button type="button" className="small-button" id="show-follow" aria-expanded={following} onClick={showOthers} aria-label={following ? 'Back to set' : others > 1 ? `Show all ${others} songs that could follow “${names[0]}”` : `Find others: songs that could follow “${names[0]}”`}>
             {following ? (
               'Back to set'
             ) : others < 2 ? (

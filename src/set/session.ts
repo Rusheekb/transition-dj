@@ -377,7 +377,7 @@ export class Session {
     const ws = this.store.get();
     const its = Object.values(ws.songs).filter((s) => s.id === song || isItsFile(s, id));
     if (track) {
-      if (track.onlyNow) this.trouble(filesOnlyNow(this.library?.persistent ?? false));
+      if (track.onlyNow) this.trouble(filesOnlyNow(track.onlyNow === 'no-room'));
       this.arrived.add(id);
       for (const s of its) {
         const before = this.tagsOn(s);

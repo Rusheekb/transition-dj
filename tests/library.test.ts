@@ -227,13 +227,18 @@ describe('library storage', () => {
     const db = opened[0];
     const start = db.transaction.bind(db);
     let full = true;
+    let why = 'QuotaExceededError';
     db.transaction = ((...args: Parameters<IDBDatabase['transaction']>) => {
       const tx = start(...args);
       const store = tx.objectStore.bind(tx);
       tx.objectStore = (name) => {
         const real = store(name);
         const put = real.put.bind(real);
-        if (name === 'audio') real.put = (value, key) => (full && (value as Blob).size > 9 && queueMicrotask(() => tx.abort()), put(value, key));
+        const no = () => {
+          Object.defineProperty(tx, 'error', { value: new DOMException('', why) });
+          tx.abort();
+        };
+        if (name === 'audio') real.put = (value, key) => (full && (value as Blob).size > 9 && queueMicrotask(no), put(value, key));
         return real;
       };
       return tx;
@@ -241,10 +246,10 @@ describe('library storage', () => {
 
     const payload = { features: demoFeatures('slow-lantern'), waveform: buildWaveform(demoFeatures('slow-lantern'), 100) };
     const saved = await s.put(track('large', { addedAt: 2 }), payload, new Blob(['0123456789']));
-    expect([saved.hasAudio, saved.onlyNow]).toEqual([true, true]);
+    expect([saved.hasAudio, saved.onlyNow]).toEqual([true, 'no-room']);
     expect((await s.audio('large'))?.size).toBe(10);
     expect((await s.payload('large'))?.waveform.n).toBe(100);
-    expect((await s.list()).map((t) => [t.id, t.onlyNow])).toEqual([['large', true], ['old', undefined]]);
+    expect((await s.list()).map((t) => [t.id, t.onlyNow])).toEqual([['large', 'no-room'], ['old', undefined]]);
     expect((await s.patch('large', { bpm: 99 }))?.bpm).toBe(99);
     expect((await s.get('large'))?.bpm).toBe(99);
 
@@ -252,6 +257,10 @@ describe('library storage', () => {
     const next = await openLibrary(factory);
     expect((await next.get('large'))?.hasAudio).toBe(false);
     expect(await next.audio('large')).toBeNull();
+
+    // Safari keeps no files in a private window, however much room there is.
+    why = 'UnknownError';
+    expect((await s.put(track('private', { addedAt: 3 }), undefined, new Blob(['0123456789']))).onlyNow).toBe('refused');
 
     // Room has been made meanwhile.
     full = false;

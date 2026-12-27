@@ -210,7 +210,8 @@ export function useLibrary(): LibraryState {
           if (!saved) throw new Error('could not be saved');
           track = saved;
           added++;
-          if (saved.onlyNow && s.persistent) failed.push(`“${file.name}” is here only until you close this page. This browser has no room left to keep it.`);
+          if (saved.onlyNow && s.persistent)
+            failed.push(`“${file.name}” is here only until you close this page. ${saved.onlyNow === 'no-room' ? 'This browser has no room left to keep it.' : 'This browser does not let this page keep files.'}`);
         }
       } catch (err) {
         problem = err instanceof Error ? err.message : 'failed';
