@@ -21,7 +21,7 @@ import { copySetList } from './takeAway';
 import { Cover, Numbers, SongList } from './SongList';
 import { SongSheet } from './SongSheet';
 import { useKeys } from './useKeys';
-import { UiContext, useNumbers, useUi, type Notice, type Panel, type Told, type Ui } from './ui';
+import { UiContext, covered, useNumbers, useUi, type Notice, type Panel, type Told, type Ui } from './ui';
 
 /**
  * The set: a list of songs to be put in order by listening. Paste, press Play,
@@ -382,7 +382,8 @@ function Page() {
 /** Whether something is not to be seen just now: not on the page, scrolled away, or behind the player. */
 function outOfView(selector: string): boolean {
   const box = document.querySelector(selector)?.getBoundingClientRect();
-  return !box || box.bottom < 40 || box.top > window.innerHeight - (document.getElementById('player')?.offsetHeight ?? 0) - 40;
+  const edges = covered();
+  return !box || box.bottom < edges.top + 40 || box.top > window.innerHeight - edges.bottom - 40;
 }
 
 /** Brings a song of the set into view, and the focus to it. */

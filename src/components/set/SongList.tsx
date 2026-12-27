@@ -9,7 +9,7 @@ import { KeyChip } from '../bits';
 import { glide } from '../glide';
 import { FitMark } from './FitMark';
 import { Icon } from './icons';
-import { useNumbers, useUi } from './ui';
+import { covered, useNumbers, useUi } from './ui';
 
 /** The running order: every song, and between every two a button that plays one into the other. */
 
@@ -179,8 +179,8 @@ function useKeepInView(joinKey: string | null, sounding: boolean, listRef: React
     const join = listRef.current?.querySelector<HTMLElement>(`[data-join="${CSS.escape(joinKey)}"]`);
     if (!join) return;
     const { top, bottom } = join.getBoundingClientRect();
-    const player = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--player-height')) || 0;
-    if (top > 90 && bottom < window.innerHeight - player - 90) return;
+    const edges = covered();
+    if (top > edges.top + 90 && bottom < window.innerHeight - edges.bottom - 90) return;
     join.scrollIntoView({ block: 'center', behavior: glide() });
   }, [joinKey, sounding, listRef]);
 }
@@ -218,6 +218,7 @@ export function SongList() {
       let to = from;
       let y = e.clientY;
       let frame = 0;
+      const edges = covered();
       const place = () => {
         const rows = [...(listRef.current?.querySelectorAll<HTMLElement>('li[data-row]') ?? [])];
         const before = rows.filter((row) => {
@@ -230,8 +231,8 @@ export function SongList() {
       const scroll = () => {
         // Near an edge the page moves along, faster the closer it gets.
         const edge = 80;
-        const low = window.innerHeight - edge - (document.querySelector('.player')?.clientHeight ?? 0);
-        const by = y < edge ? (y - edge) / 6 : y > low ? (y - low) / 6 : 0;
+        const [high, low] = [edges.top + edge, window.innerHeight - edges.bottom - edge];
+        const by = y < high ? (y - high) / 6 : y > low ? (y - low) / 6 : 0;
         if (by) {
           window.scrollBy(0, by);
           place();

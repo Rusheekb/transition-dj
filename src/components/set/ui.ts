@@ -46,6 +46,12 @@ export interface Ui {
   onDecks: (from: string, to: string) => void;
 }
 
+/** How much of the window something lies over: at the top the bar of an app that shows the page, at the bottom the player. */
+export const covered = (): { top: number; bottom: number } => ({
+  top: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--bar')) || 0,
+  bottom: document.getElementById('player')?.offsetHeight ?? 0,
+});
+
 /** Whether every song shows its speed and key: as chosen, or where there is room, and on paper. The examples are for people who have never seen such numbers. */
 export function useNumbers(): boolean {
   const { numbers } = useUi().settings;

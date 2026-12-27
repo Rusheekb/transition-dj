@@ -8,11 +8,21 @@
   --edge: #6f739a;
   --small: 0.875rem;
   --player-height: 0px;
+  /* What covers the top of the page: the bar of an app that shows it, such as Claude on an iPhone. */
+  --bar: env(safe-area-inset-top, 0px);
+  --window: 100vh;
+}
+
+/* Without the bars of a phone's browser. A rule with a variable in it would be dropped as a whole where the unit is not known. */
+@supports (height: 100dvh) {
+  :root {
+    --window: 100dvh;
+  }
 }
 
 /* Whatever gets the focus comes into view above the player, not behind it. */
 html {
-  scroll-padding: 12px 0 calc(var(--player-height) + 12px);
+  scroll-padding: calc(var(--bar) + 12px) 0 calc(var(--player-height) + 12px);
 }
 
 .icon {
@@ -34,7 +44,7 @@ html {
 
 .skip-link:focus,
 .skip-link:focus-within {
-  top: 12px;
+  top: calc(var(--bar) + 12px);
   bottom: auto;
 }
 
@@ -1030,8 +1040,7 @@ button.join-play:disabled {
   flex-direction: column;
   /* In the lowest windows, such as at 400% zoom, it scrolls, and leaves something of the page in view. */
   overflow-y: auto;
-  max-height: calc(100vh - 56px);
-  max-height: calc(100dvh - 56px);
+  max-height: calc(var(--window) - var(--bar) - 56px);
   overscroll-behavior: contain;
   border-top: 1px solid var(--edge);
   background: var(--panel);
@@ -1610,10 +1619,10 @@ button.block {
 
 /* ── Sheets ─────────────────────────────────────────────────────────────── */
 .sheet {
+  top: var(--bar);
   width: min(620px, calc(100vw - 24px));
   max-width: none;
-  max-height: min(86vh, 900px);
-  max-height: min(86dvh, 900px);
+  max-height: min(var(--window) * 0.86, 900px, var(--window) - var(--bar) - 24px);
   padding: 0;
   overflow: hidden;
   border: 1px solid var(--edge);
@@ -1915,10 +1924,10 @@ button.block {
 
   .set-follow {
     position: sticky;
-    top: 12px;
+    top: calc(var(--bar) + 12px);
     display: grid;
     gap: 6px;
-    max-height: calc(100vh - var(--player-height) - 28px);
+    max-height: calc(100vh - var(--bar) - var(--player-height) - 28px);
     overflow-y: auto;
     padding: 4px 4px 16px;
   }
@@ -2034,8 +2043,7 @@ button.block {
 
   .sheet {
     width: 100vw;
-    max-height: 90vh;
-    max-height: 90dvh;
+    max-height: min(var(--window) * 0.9, var(--window) - var(--bar) - 12px);
     margin: auto 0 0;
     border-width: 1px 0 0;
     border-radius: 16px 16px 0 0;
