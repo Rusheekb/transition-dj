@@ -257,11 +257,18 @@ export class SetStore {
     this.timer = null;
     this.lastSaved = raw;
     this.borrowed = true;
+    const were = this.ws;
     // Keep looking at the same set as before, if it still exists.
-    const current = currentSet(this.ws).id;
+    const current = currentSet(were).id;
     this.ws = ws.sets.some((s) => s.id === current) ? { ...ws, current } : ws;
-    this.past = [];
-    this.future = [];
+    const mine = readSaved(JSON.stringify(tidy(were)));
+    if (mine && mine !== 'later' && JSON.stringify([ws.sets, ws.pairs]) === JSON.stringify([mine.sets, mine.pairs])) {
+      // Only found out about songs. What was done here can still be undone, and that may need songs which are in no set any more.
+      this.ws = { ...this.ws, songs: { ...were.songs, ...ws.songs } };
+    } else {
+      this.past = [];
+      this.future = [];
+    }
     this.tell();
     this.onSwitched?.();
   }

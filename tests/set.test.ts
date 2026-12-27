@@ -499,7 +499,8 @@ describe('the store', () => {
       one.act('Added', (ws) => addSongs(ws, paste('Bicep - Glue\nEric Prydz - Opus\nFisher - Losing It')).ws);
       vi.advanceTimersByTime(1000);
       const two = open();
-      const [x, y, z] = currentSet(two.get()).order;
+      const { id: first, order } = currentSet(two.get());
+      const [x, y, z] = order;
       // The first tab still looks for songs, while somebody works in the second.
       for (const [wait, own] of [[200, false], [0, false], [299, false], [200, true]] as const) {
         const label = two.undoLabel;
@@ -516,6 +517,20 @@ describe('the store', () => {
         // Neither of them has anything left to tell the other.
         expect(vi.getTimerCount()).toBe(0);
       }
+      // What one tab finds out does not take away the way back in the other either.
+      two.act('Opened', (ws) => openSet(ws, first));
+      two.act('Removed', (ws) => removeSong(ws, z));
+      vi.advanceTimersByTime(1000);
+      one.learn((ws) => patchSong(ws, x, { bpm: 128 }));
+      vi.advanceTimersByTime(1000);
+      expect([two.get().songs[x].bpm, two.undoLabel]).toEqual([128, 'Removed']);
+      two.undo();
+      expect([currentSet(two.get()).order.includes(z), two.get().songs[z]?.title, two.get().songs[x].bpm]).toEqual([true, 'Losing It', 128]);
+      // Something that somebody did there does.
+      vi.advanceTimersByTime(1000);
+      one.act('Added', (ws) => addSongs(ws, paste('Robyn - Honey')).ws);
+      vi.advanceTimersByTime(1000);
+      expect([names(two.get()).at(-1), two.undoLabel, two.redoLabel]).toEqual(['Honey', null, null]);
     } finally {
       vi.useRealTimers();
     }
