@@ -45,7 +45,7 @@ The clips are the 30-second previews of [Apple's public song search](https://dev
 What to know about them:
 
 - **A clip is 30 seconds from somewhere in the song.** It tells you whether two songs go together. It cannot tell you where in the song to mix; for that, add your own file.
-- **Most songs are found within seconds.** Apple turns a page away after about 20 searches a minute, so the app looks songs up by their artist instead, many artists in one request ([how](#the-artist-table)). With 40 real songs, the first two could be played after about 3 seconds and 32 after 9. A song by somebody the app has no number for needs a search of its own, and with many of those the last ones can take a minute or two. You can listen meanwhile. Links from Apple Music and Shazam carry the song's number and need no search.
+- **Most songs are found within seconds.** Apple turns a page away after about 20 searches a minute, so the app looks songs up by their artist instead, many artists in one request ([how](#the-artist-table)). With 40 real songs, the first two could be played after about 3 seconds and 37 after 9. A song by somebody the app has no number for needs a search of its own, and with many of those the last ones can take a minute or two. You can listen meanwhile. Links from Apple Music and Shazam carry the song's number and need no search.
 - **Not every song has a clip**, and sometimes the wrong version is found. The page says when it is unsure and shows the other versions.
 - **Clips are never saved.** They are held in memory while they are needed and fetched again on the next visit. There is no recording or downloading of anything made from them.
 
@@ -166,7 +166,7 @@ python3 scripts/build_catalog.py path/to/spotify_songs.csv
 
 ## The artist table
 
-`src/data/artists.json` holds Apple's numbers for about 48,000 artists. With an artist's number, one request brings the best-known songs of many artists together, where a search brings one song. It is downloaded when the first songs are added to a set. The numbers come from [Wikidata](https://www.wikidata.org/) (property P2850, free to use under CC0) and, for the many DJs and producers who are not there, from Apple's own lookup service: whoever is named on published DJ sets and dance compilations. To build it anew, with pauses between requests as Apple asks:
+`src/data/artists.json` holds Apple's numbers for about 51,000 artists. With an artist's number, one request brings the best-known songs of many artists together, where a search brings one song. It is downloaded when the first songs are added to a set. The numbers come from [Wikidata](https://www.wikidata.org/) (property P2850, free to use under CC0) and, for the many DJs and producers who are not there, from Apple's own lookup service: whoever is named on published DJ sets and dance compilations. To build it anew, with pauses between requests as Apple asks:
 
 ```bash
 python3 scripts/build_artists.py path/to/work-folder
