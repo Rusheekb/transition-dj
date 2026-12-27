@@ -62,8 +62,8 @@ export interface RunState {
   quiet: boolean;
   /** The end of the set was reached. */
   over: boolean;
-  /** Every song that could come next has been tried here. */
-  exhausted: boolean;
+  /** Every song that could come next has been tried here, or every one that is not kept after another. */
+  exhausted: false | 'all' | 'but-kept';
   /** The song that was last moved by hand, while the order below it may still be sorted. */
   moved: string | null;
   /** For screen readers: what just happened. The number changes with every message. */
@@ -160,6 +160,8 @@ export class Run {
   /** So many remarks have been made, by which one is told from the next. */
   private remarks = 0;
   private stops: (() => void)[] = [];
+  /** The order that the words for somebody who comes back are about. */
+  private greeted: string[];
   /** The song whose bar lines are being moved, and where, so that pressing again goes on with the same one. */
   private shifting: { from: string; to: string; id: string; places: number[]; beat: number; start: number; tries: number } | null = null;
 
@@ -173,6 +175,7 @@ export class Run {
     this.firstOrder = this.fullOrder || this.decided(ws);
     // Somebody comes back to a set they were working on.
     if (this.decided(ws) && !onlyExamples(ws)) this.state = { ...START, news: { kind: 'back', lines: backWords(ws) } };
+    this.greeted = set.order;
   }
 
   /** Follow the set and the search. Returns a function that stops. */
@@ -303,6 +306,8 @@ export class Run {
       this.set({ ...START, rolling: this.state.rolling, quiet: this.state.quiet, said: this.state.said, at: this.top() });
       return;
     }
+    // "20 of 37 transitions have an answer" is no longer true once there are other songs.
+    if (this.state.news?.kind === 'back' && set.order !== this.greeted) this.set({ news: null });
     if (set.order.length > this.size && !this.returning) {
       this.fullOrder = false;
       if (this.state.fresh && !this.decided(ws)) this.firstOrder = false;
@@ -858,8 +863,9 @@ export class Run {
       return this.playOn();
     }
     this.stop();
-    this.set({ fresh: false, news: null, exhausted: true });
-    this.say(`${what} No other song is left to try after ${this.name(at.from)}.`.trim());
+    const kept = this.untried().length > 0;
+    this.set({ fresh: false, news: null, exhausted: kept ? 'but-kept' : 'all' });
+    this.say([what, kept ? `No free song is left to try after ${this.name(at.from)}. The others are kept with another song.` : `No other song is left to try after ${this.name(at.from)}.`].filter(Boolean).join(' '));
   }
 
   private tryLook(id: string, what = '', from = this.state.at?.from, picked = false): void {
@@ -917,15 +923,20 @@ export class Run {
     return leader !== undefined && leader !== from && ws.pairs[pairKey(leader, id)]?.verdict === 'works' ? leader : null;
   }
 
-  private nextToTry(): string | null {
+  /** Everything with a sound that has not been heard here, best first. */
+  private untried(): FollowUp[] {
     const { at, tried } = this.state;
+    return at ? this.followers(at.from).filter((f) => !tried.includes(f.id) && f.id !== at.to && f.rank > -1 && this.deps.finder.phase(f.id) !== 'stuck') : [];
+  }
+
+  private nextToTry(): string | null {
+    const { at } = this.state;
     if (!at) return null;
     const ws = this.deps.store.get();
     const tied = (id: string) => this.keptAfter(id, at.from) !== null || chainFrom(ws, id).includes(at.from);
-    const free = this.followers(at.from).filter((f) => !tried.includes(f.id) && f.id !== at.to && f.rank > -1 && !tied(f.id));
+    const free = this.untried().filter((f) => !tied(f.id));
     // One that can play now beats a slightly better one that cannot yet.
-    const soon = free.find((f) => ['ready', 'resting'].includes(this.deps.finder.phase(f.id)));
-    return (soon ?? free.find((f) => this.deps.finder.phase(f.id) !== 'stuck'))?.id ?? null;
+    return (free.find((f) => ['ready', 'resting'].includes(this.deps.finder.phase(f.id))) ?? free[0])?.id ?? null;
   }
 
   /** Take back that two songs belong together, or that they do not. */
@@ -1181,8 +1192,8 @@ export class Run {
 
   usePastedOrder(): void {
     this.stop();
-    this.deps.store.act('Went back to the order you pasted', orderAsPasted, this.mark());
-    this.restart({ kind: 'arranged', lines: ['The songs are in the order you pasted.'] });
+    this.deps.store.act('Went back to the order they came in', orderAsPasted, this.mark());
+    this.restart({ kind: 'arranged', lines: ['The songs are in the order they came in.'] });
   }
 
   private restart(news: News | null = null): void {

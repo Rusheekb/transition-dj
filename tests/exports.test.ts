@@ -103,8 +103,8 @@ describe('a set list as text', () => {
       return from === a ? { out: 252.4, in: 30 } : { out: 61, in: 0 };
     };
     const lines = setListText(ws, { times }).split('\n');
-    expect(lines[1]).toBe('    ↓ works, at 4:12 into the next at 0:30: loud');
-    expect(lines[3]).toBe('    ↓ at 1:01 into the next at 0:00');
+    expect(lines[1]).toBe('    ↓ works, full mix at 4:12 into the next at 0:30: loud');
+    expect(lines[3]).toBe('    ↓ full mix at 1:01 into the next at 0:00');
     expect(lines[5]).toBe('04. Burial - Archangel');
     expect(asked).toEqual([pairKey(a, b), pairKey(b, currentSet(ws).order[2])]);
     expect(setListText(ws, { times: () => null }).split('\n')[1]).toBe('    ↓ works: loud');

@@ -505,7 +505,8 @@ describe('trying other songs in a place', () => {
     expect(d.at()).toBe('AD');
     d.press('another');
     d.press('another');
-    expect(d.run.get().exhausted).toBe(true);
+    expect(d.run.get().exhausted).toBe('all');
+    expect(d.run.get().said.text).toBe('No other song is left to try after A.');
     expect(d.played.at(-1)).toBe('stop');
   });
 
@@ -628,7 +629,9 @@ describe('trying other songs in a place', () => {
     d.press('another');
     expect(d.at()).toBe('DA');
     d.press('another');
-    expect(d.run.get().exhausted).toBe(true);
+    // It would not be true that none is left, and the list still shows them.
+    expect(d.run.get().exhausted).toBe('but-kept');
+    expect(d.run.get().said.text).toBe('No free song is left to try after D. The others are kept with another song.');
   });
 
   it('prefers a song that can be heard now, and passes over one that never will be', () => {
@@ -642,7 +645,7 @@ describe('trying other songs in a place', () => {
     d.press('another');
     expect(d.at()).toBe('AC');
     d.press('another');
-    expect(d.run.get().exhausted).toBe(true);
+    expect(d.run.get().exhausted).toBe('all');
   });
 
   it('goes on through the songs that were tried before it leaves their place', () => {
@@ -1326,6 +1329,19 @@ describe('going on by itself', () => {
     vi.advanceTimersByTime(500);
     expect(d.played).toEqual(['AB', 'BC']);
     expect(back.allSaid()).toBe(false);
+  });
+
+  it('greets nobody with numbers about a set that has changed since', () => {
+    const d = desk(FIVE.slice(0, 3));
+    d.store.learn((ws) => notePair(ws, d.id('A'), d.id('B'), { verdict: 'works' }));
+    const back = new Run({ store: d.store, player: d.player, finder: { phase: () => 'ready', progress: () => ({ total: 3, ready: 3, check: 0, stuck: 0, busy: 0, secondsLeft: 0, aside: 0 }), subscribe: () => () => undefined, ready: () => null, fix: () => undefined } });
+    back.start();
+    expect(back.get().news?.lines.at(-1)).toBe('1 of 2 transitions has an answer.');
+    // A new tempo or name changes nothing about that.
+    d.store.learn((ws) => patchSong(ws, d.id('C'), { bpm: 126 }));
+    expect(back.get().news?.kind).toBe('back');
+    d.store.act('Added', (ws) => addSongs(ws, [{ title: 'Z', artist: 'z', audio: null, asked: { text: 'Z', title: 'Z', artist: 'z' } }]).ws);
+    expect([back.get().news, back.get().fresh]).toEqual([null, true]);
   });
 
   it('plays all of it from the top, answered or not', () => {

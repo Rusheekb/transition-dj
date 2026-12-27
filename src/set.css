@@ -22,7 +22,8 @@ html {
 .skip-link {
   position: absolute;
   left: 12px;
-  top: -60px;
+  /* Above the page, however large its words are. */
+  bottom: 100%;
   z-index: 30;
   padding: 10px 16px;
   border-radius: 8px;
@@ -34,6 +35,7 @@ html {
 .skip-link:focus,
 .skip-link:focus-within {
   top: 12px;
+  bottom: auto;
 }
 
 /* ── Header ─────────────────────────────────────────────────────────────── */
@@ -407,7 +409,7 @@ button.join-play:disabled {
   resize: none;
 }
 
-.add textarea::placeholder {
+:is(.page, .player, .sheet) ::placeholder {
   color: var(--muted);
   opacity: 1;
 }
@@ -476,6 +478,7 @@ button.join-play:disabled {
 
 .set-title {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px 16px;
 }
@@ -500,7 +503,7 @@ button.join-play:disabled {
   line-height: 1.05;
   text-align: left;
   cursor: pointer;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .set-name .icon {
@@ -914,7 +917,7 @@ button.join-play:disabled {
 
 .follow-song {
   display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  grid-template-columns: auto auto minmax(0, 1fr);
   align-items: center;
   gap: 10px;
   width: 100%;
@@ -928,7 +931,20 @@ button.join-play:disabled {
 }
 
 .ideas .follow-song {
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+/* The songs are chosen by name, so the fit only stands beside it where that leaves the name enough room. */
+.follow-words {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 1px 10px;
+  min-width: 0;
+}
+
+.follow-words .song-name {
+  flex: 1 1 6rem;
 }
 
 .ideas-style {
@@ -955,27 +971,44 @@ button.join-play:disabled {
 
 .follow-fit {
   display: grid;
-  grid-template-columns: minmax(0, auto);
   justify-items: end;
-  max-width: 8.5rem;
   font-size: var(--small);
   line-height: 1.35;
+  white-space: nowrap;
 }
 
-.follow-fit > span:last-child {
-  overflow: hidden;
-  max-width: 100%;
+.follow-fit > span + span,
+.follow-note {
   color: var(--muted);
+}
+
+.follow-note {
+  flex: 1 0 100%;
+  overflow: hidden;
+  font-size: var(--small);
+  line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.follow-works .follow-fit > span:last-child {
+.follow-works .follow-fit > span + span {
   color: var(--good);
 }
 
-.follow-no .follow-fit > span:last-child {
+.follow-no .follow-fit > span + span {
   color: var(--bad);
+}
+
+/* The smallest phones: the name has a line of its own. */
+@media (max-width: 359px) {
+  .follow-words .song-name {
+    flex-basis: 100%;
+  }
+
+  .follow-fit {
+    grid-auto-flow: column;
+    gap: 10px;
+  }
 }
 
 /* ── The player ─────────────────────────────────────────────────────────── */
@@ -1576,6 +1609,7 @@ button.block {
 .sheet-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
   gap: 18px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1651,6 +1685,7 @@ button.block {
 .question {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
   gap: 18px;
 }
 
@@ -1674,6 +1709,7 @@ button.block {
 
 .place {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 
@@ -1681,8 +1717,26 @@ button.block {
   margin: 0;
 }
 
+.sheet .place-number {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .sheet .place-number select {
   max-width: min(100%, 20em);
+}
+
+/* Both words lie in the same place, and the longer ones make the button as wide as it is. */
+.steady {
+  display: inline-grid;
+}
+
+.steady > span {
+  grid-area: 1 / 1;
+}
+
+.steady > span:not(:last-child) {
+  visibility: hidden;
 }
 
 .versions-search {
@@ -1961,6 +2015,27 @@ button.block {
 @media (pointer: coarse) {
   :is(.page, .player, .sheet) :is(input, select, textarea) {
     font-size: max(1rem, 16px) !important;
+  }
+
+  .sheet .segmented button {
+    min-height: 44px;
+  }
+
+  /* As easy to hit as the bigger buttons, and no more room taken from what is around them. */
+  .small-button,
+  .link-button {
+    position: relative;
+  }
+
+  .small-button::after,
+  .link-button::after {
+    content: '';
+    position: absolute;
+    inset: -2px 0;
+  }
+
+  .link-button::after {
+    inset: -6px -4px;
   }
 }
 

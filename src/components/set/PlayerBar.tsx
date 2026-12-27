@@ -13,6 +13,7 @@ import { focusSoon, giveFocus, idleWhen } from './focus';
 import { Blocks, Timeline, timesOf } from './Timeline';
 import { copySetList } from './takeAway';
 import { Icon } from './icons';
+import { Steady } from './Steady';
 import { useUi } from './ui';
 
 /**
@@ -256,6 +257,7 @@ function Listening(props: Props) {
     // It starts within a moment, so what will be true then is said already.
     if (playing || waiting) return { text: nowWords(part ?? 'first', names[0], names[1], { short, overlap: s.overlap }) };
     if (alone) return { text: `Playing only “${alone.kind === 'song' ? songName(ws.songs[alone.id]) : alone.recording.title}”.` };
+    if (state.exhausted === 'but-kept') return { text: `No free song is left to try after “${names[0]}”. ${short ? (following ? 'The list above' : `“Show all ${others}”`) : 'The list beside it'} also has those that are kept with another.`, long: true };
     if (state.exhausted) return { text: `No other song is left to try after “${names[0]}”.`, long: true };
     if (firstEnding) return { text: FIRST_ENDING, long: true, first: true };
     const said = verdictWords(note, ownFiles(ws, from, to));
@@ -629,7 +631,7 @@ function More({ s, wide }: { s: Stage; wide: boolean }) {
       </div>
       {files[0] && files[1] && long ? (
         <p>
-          Start “{names[1]}” at {formatTime(long.pair.plan.bStart)} when “{names[0]}” is at {formatTime(long.pair.plan.aStart)}. {long.pair.plan.headline}. Both songs are your own files, so this is the best place in the whole songs.
+          In the full mix, “{names[1]}” starts at {formatTime(long.pair.plan.bStart)} when “{names[0]}” is at {formatTime(long.pair.plan.aStart)}. {long.pair.plan.headline}. Both are your own files, so this is the best place in the whole songs. Play is shorter, and only tells whether the two go together.
         </p>
       ) : files[0] ? (
         <p className="fine">
@@ -676,12 +678,13 @@ function TheEnd({ example, onOwn }: Props) {
 
   const top = { key: 'top', words: 'Hear it all from the top', play: true, go: () => run.hearAll() };
   /** The first of them that applies is the one to go for. */
-  const buttons: ({ key: string; words: string; go: () => void; play?: boolean } | false)[] = example
+  const buttons: ({ key: string; words: string; now?: string | null; go: () => void; play?: boolean } | false)[] = example
     ? [{ key: 'own', words: 'Paste your own songs', go: onOwn }, top]
     : (() => {
         const copy = {
           key: 'copy',
-          words: copied === 'yes' ? 'Copied' : copied ? 'The browser did not allow it' : 'Copy the set list',
+          words: 'Copy the set list',
+          now: copied === 'yes' ? 'Copied' : copied ? 'The browser did not allow it' : null,
           go: () =>
             void copySetList(session).then((ok) => {
               setCopied(ok ? 'yes' : 'refused');
@@ -716,7 +719,7 @@ function TheEnd({ example, onOwn }: Props) {
           .filter((b) => b !== false)
           .map((b, i) => (
             <button key={b.key} type="button" className={`button ${i === 0 ? 'button-primary' : ''}`} onClick={b.go}>
-              {b.play && <Icon name="play" size={13} />} {b.words}
+              {b.play && <Icon name="play" size={13} />} {b.now === undefined ? b.words : <Steady usual={b.words} now={b.now} />}
             </button>
           ))}
       </div>

@@ -67,7 +67,7 @@ const IN_A_SET: [string, string][] = [
   ],
   [
     'How one song goes into the next',
-    'Both are counted in bars. The second song is brought to the speed of the first with its pitch kept, comes in on a bar line, and takes over the bass halfway. Where the keys clash or the speeds are far apart, the change is shorter, an echo or a cut.',
+    'Both are counted in bars. The second song is brought to the speed of the first with its pitch kept, comes in on a bar line, and takes over the bass halfway. Where the speeds are too far apart for that, it is an echo or a cut. Where the keys clash, the longer version keeps the two together for less time.',
   ],
   [
     'What a clip can tell you',

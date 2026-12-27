@@ -34,6 +34,7 @@ function usePlaces(from: string | null) {
       here: at?.to === id,
       stuck,
       verdict: note?.verdict,
+      kept: !stuck && !note?.verdict && leader !== null,
       where: stuck ? 'No sound' : note?.verdict ? VERDICT_WORDS[note.verdict] : leader ? `Kept after “${songName(ws.songs[leader])}”` : note?.heard ? 'Heard' : otherwise,
     };
   };
@@ -44,6 +45,8 @@ interface Place {
   here: boolean;
   stuck: boolean;
   verdict?: Verdict;
+  /** `where` names the song it is kept after, which can be as long as any name. */
+  kept?: boolean;
   where: string;
 }
 
@@ -65,13 +68,16 @@ function Row({ from, title, artist, cover, fit, place, onPress }: { from: string
         <Icon name={place.on ? 'stop' : 'play'} size={14} />
       </span>
       {cover}
-      <span className="song-name">
-        <strong translate="no">{title}</strong>
-        {artist && <span translate="no">{artist}</span>}
-      </span>
-      <span className="follow-fit">
-        <FitMark fit={fit} />
-        <span>{place.where}</span>
+      <span className="follow-words">
+        <span className="song-name">
+          <strong translate="no">{title}</strong>
+          {artist && <span translate="no">{artist}</span>}
+        </span>
+        <span className="follow-fit">
+          <FitMark fit={fit} />
+          {!place.kept && <span>{place.where}</span>}
+        </span>
+        {place.kept && <span className="follow-note">{place.where}</span>}
       </span>
     </button>
   );

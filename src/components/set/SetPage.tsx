@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { filesFromDrop } from '../../lib/dropFiles';
 import { plural } from '../../lib/format';
 import { isSealed } from '../../lib/sealed';
@@ -546,13 +546,13 @@ function SetHead() {
                 {progress.busy ? 'Arranging by speed, key and energy while songs come in.' : 'Arranged by speed, key and energy. Your ear decides.'}{' '}
                 {!asPasted && (
                   <button type="button" className="link-button" onClick={() => run.usePastedOrder()}>
-                    Use the order I pasted
+                    Use the order they came in
                   </button>
                 )}
               </>
             ) : (
               <>
-                {asPasted ? 'In the order you pasted.' : 'In your own order.'}{' '}
+                {asPasted ? 'In the order they came in.' : 'In your own order.'}{' '}
                 {moved && set.order.includes(moved) ? (
                   <button type="button" className="link-button" onClick={() => run.arrangeBelow(moved)}>
                     Arrange the songs below “{songName(ws.songs[moved])}” for me
@@ -784,12 +784,23 @@ function Aside() {
   );
 }
 
+/** What could follow another song is another list. Its best songs are at the top, wherever the old one was left. */
+function useFromTheTop(from: string | undefined, toTop: () => void) {
+  const last = useRef(from);
+  useLayoutEffect(() => {
+    if (last.current !== from) toTop();
+    last.current = from;
+  });
+}
+
 function FollowColumn() {
   const { at } = useRunState();
   const ws = useWorkspace();
+  const ref = useRef<HTMLElement>(null);
+  useFromTheTop(at?.from, () => ref.current?.scrollTo(0, 0));
   if (!at) return null;
   return (
-    <aside className="set-follow" aria-labelledby="follow-title">
+    <aside className="set-follow" aria-labelledby="follow-title" ref={ref}>
       <h2 id="follow-title" tabIndex={-1}>
         What could follow “{songName(ws.songs[at.from])}”?
       </h2>
@@ -802,6 +813,7 @@ function FollowColumn() {
 function FollowInPlace({ onBack }: { onBack: () => void }) {
   const { at } = useRunState();
   const ws = useWorkspace();
+  useFromTheTop(at?.from, () => window.scrollTo(0, 0));
   if (!at) return null;
   return (
     <section className="follow-in-place" aria-labelledby="follow-title">

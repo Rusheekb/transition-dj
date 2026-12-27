@@ -153,7 +153,7 @@ export function HowToBring() {
         <dt>Shazam</dt>
         <dd>Share a song from the app and paste it here. Your library as a CSV file works too.</dd>
         <dt>Your own music files</dt>
-        <dd>Drop them anywhere on this page. They play from start to end, and they stay on this device.</dd>
+        <dd>Drop them anywhere on this page, or choose them with the button for files. They are mixed near their real beginning and end, and they stay on this device.</dd>
       </dl>
     </details>
   );

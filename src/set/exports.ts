@@ -45,7 +45,7 @@ function between(ws: Workspace, from: string, to: string, times?: MixTimes): str
   const files = ownFiles(ws, from, to);
   // A clip begins somewhere in its song, and nobody knows where. A time in it would be a wrong one.
   const at = files ? times?.(from, to) : null;
-  const facts = [answer?.verdict === 'works' && verdictWords(answer, files)?.toLowerCase(), at && `at ${formatTime(at.out)} into the next at ${formatTime(at.in)}`];
+  const facts = [answer?.verdict === 'works' && verdictWords(answer, files)?.toLowerCase(), at && `full mix at ${formatTime(at.out)} into the next at ${formatTime(at.in)}`];
   return [facts.filter(Boolean).join(', '), oneLine(answer?.note ?? '')].filter(Boolean).join(': ');
 }
 

@@ -28,15 +28,15 @@ With nothing pasted, the set starts with five built-in example songs, so there i
 
 Up to 200 songs are added at once. A few links give no name (TIDAL and Deezer, for example), and the page asks for it.
 
-**Listening.** A transition takes about 12 seconds: a few seconds of the first song, both together, then the second alone. *Works* keeps the two together and goes on. *Try another song* plays the next best song in the same place; that is not a no, and the first can still come back. After *Doesn't work* the page does not put those two next to each other again. *Longer* plays a longer version of the same change. With a keyboard, the arrow keys and the space bar do all of it.
+**Listening.** A transition takes about 12 seconds: a few seconds of the first song, both together, then the second alone. *Works* keeps the two together and goes on. *Try another song* plays the next best song in the same place; that is not a no, and the first can still come back. After *Doesn't work* the page does not put those two next to each other again. *Longer* gives both songs more time; with two whole songs of your own it is the full mix, at the best place in them. With a keyboard, the arrow keys and the space bar do all of it.
 
 **Looking for something better.** Beside the player is a list of every song in the set that could follow the one that is playing, best first, and below it ideas from outside the set, ten at a time and in one style if you like. Each has a play button, keeps showing what you said about it, and changes nothing in the set until you say so.
 
 **Order.** The page arranges the songs by itself while they come in. Move one, and from then on the order is yours; *Arrange them for me* brings the automatic one back, with the energy rising, peaking or falling through the set as you choose. Everything can be undone.
 
-**Your own files.** A dropped file takes the place of a song of the same name, and is then played whole: the change-over is planned from its real outro and intro. Name, tempo and key written in the file by a DJ program are used.
+**Your own files.** A dropped file takes the place of a song of the same name. The change is then planned from its real outro and intro, not from half a minute somewhere in it. Name, tempo and key written in the file by a DJ program are used.
 
-**Taking it with you.** Copy the set list as text, with the times to mix at where both songs are your own files. Save it as a spreadsheet, copy a link that opens the same set elsewhere, or copy the list of songs you still have to get. *Save a copy of everything* writes all your sets into one file, which is worth doing: browsers may clear what a page has saved, and [Safari does so after seven days without a visit](https://webkit.org/tracking-prevention/).
+**Taking it with you.** Copy the set list as text, with the times of the full mix where both songs are your own files. Save it as a spreadsheet, copy a link that opens the same set elsewhere, or copy the list of songs you still have to get. *Save a copy of everything* writes all your sets into one file, which is worth doing: browsers may clear what a page has saved, and [Safari does so after seven days without a visit](https://webkit.org/tracking-prevention/).
 
 ## Where the sound comes from
 
@@ -112,7 +112,7 @@ The result is shown as "Great fit", "Good fit", "Tricky" or "Hard to mix". It on
 
 **The order** (`src/lib/order.ts`, `src/set/arrange.ts`) starts with the best pair and grows from there while songs are still being found. Once all are there, it is improved by trying thousands of small changes: good fits next to each other, one weak transition counting for more than several good ones, the energy following the chosen shape, and songs by one artist kept apart. Transitions that work stay together, and those that don't are not made again.
 
-**The change from one clip to the next** is planned bar by bar. The app finds the beat and the bar lines in both clips, works out which bars begin a group of four, and looks for a stretch where the first song is still full, the second is on its way up, and their melodies and basslines get in each other's way least. The second song is matched in speed with its pitch kept, and the bass is swapped halfway. Where keys clash or tempos are too far apart, it plays a shorter blend, an echo or a straight cut. If the beats clash because a bar line was found in the wrong place, *Beats clash?* moves it by a beat, and the page remembers.
+**The change from one clip to the next** is planned bar by bar. The app finds the beat and the bar lines in both clips, works out which bars begin a group of four, and looks for a stretch where the first song is still full, the second is on its way up, and their melodies and basslines get in each other's way least. The second song is matched in speed with its pitch kept, and the bass is swapped halfway. Where the tempos are too far apart to line up the beats, it plays an echo or a straight cut instead; where the keys clash, *Longer* keeps the overlap short. If the beats clash because a bar line was found in the wrong place, *Beats clash?* moves it by a beat, and the page remembers.
 
 **Finding the right song** (`src/lib/resolve.ts`, `src/lib/match.ts`) compares title, artist, version and length with what was pasted, and prefers the version that was asked for: an extended mix is not answered with a radio edit without saying so.
 

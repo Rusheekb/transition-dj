@@ -15,6 +15,7 @@ import { focusSoon } from './focus';
 import { Icon } from './icons';
 import { Sheet } from './Sheet';
 import { copySetList, copyText, saveFile } from './takeAway';
+import { Steady } from './Steady';
 import { useNumbers, useUi } from './ui';
 
 /** All about the set as a whole: its name, its order, taking it elsewhere, and how the page behaves. */
@@ -55,7 +56,7 @@ function Doing({ label, done, disabled, go }: { label: string; done: string; dis
         })
       }
     >
-      {state === 'done' ? done : state === 'failed' ? refused : label}
+      <Steady usual={label} now={state === 'done' ? done : state === 'failed' ? refused : null} />
     </button>
   );
 }
@@ -194,7 +195,7 @@ export function SetSheet() {
             Arrange them for me
           </button>
           <button type="button" className="button" disabled={songs < 2} onClick={() => run.usePastedOrder()}>
-            Use the order I pasted
+            Use the order they came in
           </button>
         </div>
         <p id="shape-words">
