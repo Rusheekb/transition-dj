@@ -27,6 +27,7 @@ import {
   setAside,
   setOrder,
   settleSong,
+  splitPair,
   tidy,
   type Workspace,
 } from '../src/set/model';
@@ -382,6 +383,32 @@ describe('the store', () => {
     store.redo();
     expect(currentSet(store.get()).order).toEqual([a, b]);
     for (const id of currentSet(store.get()).order) expect(store.get().songs[id]).toBeDefined();
+  });
+
+  it('forgets what was said about the two that became one, also in what Undo and Redo bring back', () => {
+    const store = new SetStore(memory());
+    store.act('Added songs', (ws) => addSongs(ws, paste('Fisher - Losing It\nhttps://open.spotify.com/track/6ho0GyrWZN3mhi9zVRW7xi\nBicep - Glue')).ws);
+    const [a, link, b] = currentSet(store.get()).order;
+    store.learn((ws) => settleSong(ws, a, found(apple('1', 'Losing It', 'FISHER'))).ws);
+    store.act('First', (ws) => notePair(ws, a, link, { verdict: 'works' }));
+    store.act('Second', (ws) => notePair(ws, a, b, { verdict: 'works' }));
+    store.act('Third', (ws) => notePair(ws, link, b, { verdict: 'no' }));
+    store.undo();
+    const joined = settleSong(store.get(), link, found(apple('1', 'Losing It', 'FISHER')));
+    store.learn(() => joined.ws);
+    store.renamed(link, joined.id);
+    const works = () => Object.entries(store.get().pairs).map(([key, note]) => [...splitPair(key), note.verdict]);
+    expect(works()).toEqual([[a, b, 'works']]);
+    store.undo();
+    expect(works()).toEqual([]);
+    store.redo();
+    // The older of two answers about the same two songs stays.
+    store.redo();
+    expect(works()).toEqual([[a, b, 'works']]);
+    // One that an earlier version of the page has saved goes when it is read.
+    const saved = JSON.parse(JSON.stringify(store.get()));
+    saved.pairs[`${a}>${a}`] = { verdict: 'works' };
+    expect(Object.keys(readWorkspace(saved)!.pairs)).toEqual([`${a}>${b}`]);
   });
 
   it('comes back after a reload, without songs nobody uses', () => {

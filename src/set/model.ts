@@ -487,29 +487,28 @@ function fromFound(found: FoundSong): Partial<SetSong> {
   };
 }
 
-/** Two entries turned out to be the same song: keep the older one everywhere, with everything known about either. */
-function mergeSongs(ws: Workspace, keep: string, drop: string): Workspace {
+/** Two entries turned out to be the same song: the sets and answers with the older one in place of the other, now or as they were earlier. */
+export function asOne(were: Pick<Workspace, 'sets' | 'pairs'>, keep: string, drop: string): Pick<Workspace, 'sets' | 'pairs'> {
   const swap = (list: string[]): string[] => {
     if (!list.includes(drop)) return list;
     return list.includes(keep) ? list.filter((id) => id !== drop) : list.map((id) => (id === drop ? keep : id));
   };
-  const sets = ws.sets.map((s) => {
-    if (!s.order.includes(drop) && !s.crate.includes(drop)) return s;
+  const sets = were.sets.map((s) => {
+    if (![s.order, s.crate, s.pasted].some((list) => list.includes(drop))) return s;
     const pasted = swap(s.pasted);
     const order = s.crate.includes(keep) && s.order.includes(drop) ? s.order.map((id) => (id === drop ? keep : id)) : swap(s.order);
     const crate = swap(s.crate).filter((id) => !order.includes(id));
     return { ...s, order, crate, pasted, opener: s.opener === drop ? keep : s.opener, closer: s.closer === drop ? keep : s.closer };
   });
   const pairs: Record<string, PairNote> = {};
-  for (const [key, note] of Object.entries(ws.pairs)) {
+  for (const [key, note] of Object.entries(were.pairs)) {
     const [a, b] = splitPair(key).map((id) => (id === drop ? keep : id));
+    // What was said about the two of them says nothing any more.
     if (a === b) continue;
     const at = pairKey(a, b);
     pairs[at] = { ...note, ...pairs[at] };
   }
-  const songs = { ...ws.songs };
-  delete songs[drop];
-  return { ...ws, songs, sets, pairs };
+  return { sets, pairs };
 }
 
 /** Record what a search came back with. Returns the id the song goes by from now on, which changes when it was here already. */
@@ -529,7 +528,10 @@ export function settleSong(ws: Workspace, id: string, found: Resolution): { ws: 
   const certain = (s: SetSong) => !s.check && !s.standsInFor && !s.byHand;
   const twin = base.audio && certain(base) ? Object.values(ws.songs).find((s) => s.id !== id && certain(s) && audioKey(s.audio) === audioKey(base.audio)) : undefined;
   const next = { ...ws, songs: { ...ws.songs, [id]: base } };
-  return twin ? { ws: mergeSongs(next, twin.id, id), id: twin.id } : { ws: next, id };
+  if (!twin) return { ws: next, id };
+  const songs = { ...ws.songs };
+  delete songs[id];
+  return { ws: { ...ws, songs, ...asOne(ws, twin.id, id) }, id: twin.id };
 }
 
 /**
@@ -745,7 +747,8 @@ export function readWorkspace(data: unknown): Workspace | null {
   if (!sets.length) sets.push(emptySet('My set'));
   const pairs: Record<string, PairNote> = {};
   for (const [key, raw] of Object.entries((w.pairs ?? {}) as Record<string, PairNote>)) {
-    if (!raw || typeof raw !== 'object' || !splitPair(key).every(isSong)) continue;
+    const [from, to] = splitPair(key);
+    if (!raw || typeof raw !== 'object' || !isSong(from) || !isSong(to) || from === to) continue;
     const note: PairNote = {};
     if (isText(raw.verdict) && VERDICTS.has(raw.verdict)) note.verdict = raw.verdict;
     if (raw.clips === true && note.verdict) note.clips = true;

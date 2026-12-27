@@ -1,4 +1,4 @@
-import { currentSet, emptyWorkspace, newId, readWorkspace, tidy, touchSet, type DjSet, type PairNote, type SetSong, type Workspace } from './model';
+import { asOne, currentSet, emptyWorkspace, newId, readWorkspace, tidy, touchSet, type DjSet, type PairNote, type SetSong, type Workspace } from './model';
 
 /**
  * Holds the workspace: tells the page when it changes, undoes and redoes what
@@ -181,13 +181,8 @@ export class SetStore {
   /** A song goes by another id from now on. Earlier steps have to know, or undoing would bring back one that no longer exists. */
   renamed(from: string, to: string): void {
     if (from === to) return;
-    const swap = (list: string[]) => [...new Set(list.map((id) => (id === from ? to : id)))];
     for (const step of [...this.past, ...this.future]) {
-      step.sets = step.sets.map((s) => {
-        const order = swap(s.order);
-        return { ...s, order, crate: swap(s.crate).filter((id) => !order.includes(id)), pasted: swap(s.pasted), opener: s.opener === from ? to : s.opener, closer: s.closer === from ? to : s.closer };
-      });
-      step.pairs = Object.fromEntries(Object.entries(step.pairs).map(([key, note]) => [key.split('>').map((id) => (id === from ? to : id)).join('>'), note]));
+      Object.assign(step, asOne(step, to, from));
       delete step.songs[from];
     }
   }
