@@ -123,31 +123,29 @@ export function SetPage({ desk, greeting, onDecks }: { desk: Desk; greeting: Not
       } else if (lines.length) run.say(lines.join(' '));
       const files = 'replacing' in report ? report : null;
       const [known, ...others] = added.length ? [] : new Set(report.there);
-      const offer: Notice['offer'] = report.closed.length
-        ? { label: 'Choose the file', go: () => document.querySelector<HTMLInputElement>('#add input[type="file"]')?.click() }
-        : known && !others.length
-          ? {
-              label: 'Show it',
-              go: () => {
-                setNotice(null);
-                setFollowing(false);
-                requestAnimationFrame(() => showSong(known));
-              },
-            }
-          : // Files of which some belong to songs that are here were meant for this set.
-          added.length > 1 && before > 1 && !files?.replacing.length
-          ? {
-              label: `Start a new set with these ${added.length} instead`,
-              go: () => {
-                const songs = added.map((id) => session.store.get().songs[id]).filter(Boolean);
-                session.player.stop();
-                session.store.undo();
-                session.store.act('Started a new set', (ws) => createSet(ws));
-                putIn(session, songs, 'order', { ordered: report.ordered });
-                setNotice(null);
-              },
-            }
-          : undefined;
+      /** What somebody may want to do about it next. */
+      const offer = ((): Notice['offer'] => {
+        if (report.closed.length) return { label: 'Choose the file', go: () => document.querySelector<HTMLInputElement>('#add input[type="file"]')?.click() };
+        if (known && !others.length) {
+          const go = () => {
+            setNotice(null);
+            setFollowing(false);
+            requestAnimationFrame(() => showSong(known));
+          };
+          return { label: 'Show it', go };
+        }
+        // Files of which some belong to songs that are here were meant for this set.
+        if (added.length < 2 || before < 2 || files?.replacing.length) return undefined;
+        const go = () => {
+          const songs = added.map((id) => session.store.get().songs[id]).filter(Boolean);
+          session.player.stop();
+          session.store.undo();
+          session.store.act('Started a new set', (ws) => createSet(ws));
+          putIn(session, songs, 'order', { ordered: report.ordered });
+          setNotice(null);
+        };
+        return { label: `Start a new set with these ${added.length} instead`, go };
+      })();
       if (offer && added.length && !lines.length) lines.push(`${plural(added.length, 'song')} added to “${currentSet(session.store.get()).name}”.`);
       const read = added.length > 0 || report.repeats > 0 || report.closed.length > 0 || report.playlists.length > 0 || report.opening !== null || !!files?.replacing.length || !!files?.opened;
       tell(lines.length ? { lines, undo: added.length > 0 || !!files?.opened?.sets, tone: read ? 'plain' : 'bad', offer } : null, read ? undefined : 'Nothing was added.');

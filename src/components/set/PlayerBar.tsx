@@ -112,7 +112,8 @@ function useRemark(remark: RunState['remark'], place: string): RunState['remark'
   // It is about the transition it was made on. The order of these two matters.
   useEffect(() => setShown(null), [place]);
   useEffect(() => {
-    if (!remark || remark.n === seen.current) return;
+    if (!remark) return setShown(null);
+    if (remark.n === seen.current) return;
     seen.current = remark.n;
     setShown(remark);
     const timer = setTimeout(() => setShown(null), READ_MS);

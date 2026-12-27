@@ -156,6 +156,8 @@ describe('songs that are easily taken for another', () => {
     ['another act that shares a word of its name', 'The Weeknd', 'The Hills', ['The Kiffness – The Hills', 'Our Last Night – The Hills'], null],
     ['another act with the same first name', 'Adam Port', 'Move', ['Adam Lambert – Move', 'Little Mix – Move'], null],
     ['another DJ', 'DJ Koze', 'Pick Up', ['DJ Pierre – Pick Up', 'Average White Band – Pick Up the Pieces'], null],
+    ['another singer whose name begins the same', 'Robin Schulz', 'Show Me Love', ['Robin S. – Show Me Love'], null],
+    ['a short form of the name', 'Chemical Bros', 'Galvanize', ['The Chemical Brothers – Galvanize'], 0],
     ['part of the name', 'Rufus', 'Innerbloom', ['RÜFÜS DU SOL – Innerbloom'], 0],
     ['the name without its article', 'Prodigy', 'Breathe', ['The Corrs – Breathe', 'The Prodigy – Breathe'], 1],
     ['a new recording of an old hit', 'Corona', 'The Rhythm Of The Night', ['Corona – The Rhythm of the Night (Rerecorded)', 'Corona – The Rhythm of the Night'], 1],

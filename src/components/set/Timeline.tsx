@@ -20,7 +20,7 @@ const seconds = (s: number): string => `${Math.round(s)} second${Math.round(s) =
 
 /** The whole of it in a sentence, for those who cannot see it. */
 export function inWords(times: Times | null, names: [string, string]): string {
-  if (!times) return 'Getting ready';
+  if (!times) return 'Not ready yet.';
   return times.overlap > 0
     ? `“${names[0]}” alone for ${seconds(times.lead)}, both together for ${seconds(times.overlap)}, then “${names[1]}” alone for ${seconds(times.tail)}.`
     : `“${names[0]}” for ${seconds(times.lead)}, then straight into “${names[1]}” for ${seconds(times.tail)}.`;
@@ -162,20 +162,23 @@ export function Blocks({ take, names, player, playing, part, onPart, onOpen }: P
     return `calc(${side} + ${between}px + ${side} * ${(p.elapsed - p.outAt) / Math.max(0.01, p.total - p.outAt)})`;
   });
   return (
-    <div className="blocks" style={{ gridTemplateColumns: overlap ? `minmax(0, 1fr) ${MIDDLE}px minmax(0, 1fr)` : 'minmax(0, 1fr) minmax(0, 1fr)' }}>
+    <>
+      {/* Beside the blocks and not in them, because they are left out of a low window. */}
       <p className="visually-hidden">{inWords(times, names)}</p>
-      <button type="button" className={`block block-a ${part === 'first' || part === 'both' ? 'on' : ''}`} onClick={() => onOpen(0)} aria-label={`${names[0]}. Look at this song`}>
-        {names[0]}
-      </button>
-      {overlap && (
-        <span className={`block block-both ${part === 'both' ? 'on' : ''}`} aria-hidden="true">
-          Both
-        </span>
-      )}
-      <button type="button" className={`block block-b ${part === 'second' || part === 'both' ? 'on' : ''}`} onClick={() => onOpen(1)} aria-label={`${names[1]}. Look at this song`}>
-        {names[1]}
-      </button>
-      <div className="timeline-head" ref={headRef} />
-    </div>
+      <div className="blocks" style={{ gridTemplateColumns: overlap ? `minmax(0, 1fr) ${MIDDLE}px minmax(0, 1fr)` : 'minmax(0, 1fr) minmax(0, 1fr)' }}>
+        <button type="button" className={`block block-a ${part === 'first' || part === 'both' ? 'on' : ''}`} onClick={() => onOpen(0)} aria-label={`${names[0]}. Look at this song`}>
+          {names[0]}
+        </button>
+        {overlap && (
+          <span className={`block block-both ${part === 'both' ? 'on' : ''}`} aria-hidden="true">
+            Both
+          </span>
+        )}
+        <button type="button" className={`block block-b ${part === 'second' || part === 'both' ? 'on' : ''}`} onClick={() => onOpen(1)} aria-label={`${names[1]}. Look at this song`}>
+          {names[1]}
+        </button>
+        <div className="timeline-head" ref={headRef} />
+      </div>
+    </>
   );
 }

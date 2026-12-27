@@ -195,6 +195,14 @@ describe('a file dropped on the set', () => {
     expect(await v.session.bringFiles(files)).toMatchObject({ added: [], replacing: [v.named('Losing It').id, v.named('Glue').id, v.named('Freed From Desire').id] });
   });
 
+  it('is not taken for the song of somebody who is called nearly the same', async () => {
+    const v = await visit();
+    // Robin S and Robin Schulz both have a "Show Me Love". Here it is one letter more, or a name that goes on differently.
+    const files = [mp3('Gal Costa - Freed From Desire.mp3'), mp3('Galantis - Freed From Desire.mp3')];
+    expect(await v.session.bringFiles(files)).toMatchObject({ replacing: [] });
+    expect(v.songs()).toHaveLength(5);
+  });
+
   it('is known by its title where only one song is called that, but not by a single word', async () => {
     const v = await visit();
     const files = [mp3('Freed From Desire.mp3'), mp3('02 Losing It.mp3'), mp3('Glue.mp3')];

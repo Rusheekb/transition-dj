@@ -296,8 +296,41 @@ describe('when Apple does not answer', () => {
       },
     );
     await expect(apple.search('a', 'us')).rejects.toMatchObject({ name: 'SourceError', reason: 'offline' });
-    await expect(fetchPreview('https://audio-ssl.itunes.apple.com/x.m4a', undefined, async () => new Response('', { status: 503 }))).rejects.toMatchObject({ reason: 'offline' });
-    // This clip is gone for good, and no waiting brings it back.
-    await expect(fetchPreview('https://audio-ssl.itunes.apple.com/x.m4a', undefined, async () => new Response('', { status: 404 }))).rejects.toMatchObject({ name: 'NoSound' });
+  });
+
+  it('fetches a clip a second time when the connection broke off, and no more often than that', async () => {
+    const clip = 'https://audio-ssl.itunes.apple.com/x.m4a';
+    /** Gives these answers one after the other. */
+    const giving = (...answers: (number | 'broken')[]) => {
+      const get = async () => {
+        const answer = answers[Math.min(get.asked++, answers.length - 1)];
+        if (answer === 'broken') throw new TypeError('Failed to fetch');
+        return new Response('sound', { status: answer });
+      };
+      get.asked = 0;
+      return get;
+    };
+    for (const first of ['broken', 503] as const) {
+      const once = giving(first, 200);
+      const sound = fetchPreview(clip, undefined, once);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(once.asked).toBe(1);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(new TextDecoder().decode(await sound)).toBe('sound');
+      const always = giving(first);
+      const none = expect(fetchPreview(clip, undefined, always)).rejects.toMatchObject({ name: 'SourceError', reason: 'offline' });
+      await vi.advanceTimersByTimeAsync(5000);
+      await none;
+      expect([once.asked, always.asked]).toEqual([2, 2]);
+    }
+    // This one is gone for good, and no waiting brings it back.
+    const gone = giving(404);
+    await expect(fetchPreview(clip, undefined, gone)).rejects.toMatchObject({ name: 'NoSound' });
+    // Nobody is waiting for this one any more.
+    const stop = new AbortController();
+    const left = giving('broken');
+    stop.abort();
+    await expect(fetchPreview(clip, stop.signal, left)).rejects.not.toMatchObject({ name: 'SourceError' });
+    expect([gone.asked, left.asked]).toEqual([1, 1]);
   });
 });

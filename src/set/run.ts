@@ -157,6 +157,8 @@ export class Run {
   /** Playing the whole set from the top, which goes on until Stop or the end. */
   private throughout = false;
   private presses = new Presses(() => this.now());
+  /** So many remarks have been made, by which one is told from the next. */
+  private remarks = 0;
   private stops: (() => void)[] = [];
   /** The song whose bar lines are being moved, and where, so that pressing again goes on with the same one. */
   private shifting: { from: string; to: string; id: string; places: number[]; beat: number; start: number; tries: number } | null = null;
@@ -213,7 +215,7 @@ export class Run {
 
   /** For the eyes, on the player for a moment. `short` is for a phone. */
   remark(text: string, short = text): void {
-    this.set({ remark: { text, short, n: (this.state.remark?.n ?? 0) + 1 } });
+    this.set({ remark: { text, short, n: ++this.remarks } });
   }
 
   private now(): number {
@@ -531,6 +533,8 @@ export class Run {
 
   toggle(): void {
     if (this.presses.twice('play')) return;
+    // Whatever was being said there makes room for what is heard.
+    if (this.state.remark) this.set({ remark: null });
     if (this.sounding() || this.nextTimer || this.state.starting) this.stop();
     else if (this.state.news && this.state.joins.length) this.playJoins();
     else if (this.allSaid()) this.hearAll();

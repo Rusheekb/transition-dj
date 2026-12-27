@@ -6,11 +6,12 @@ import { SetPage } from './components/set/SetPage';
 import type { Notice } from './components/set/ui';
 import { putIn } from './set/bring';
 import { withExamples } from './set/examples';
-import { applyShared, readShareHash } from './set/exports';
+import { readShareHash } from './set/exports';
 import { DeskContext, type Desk } from './set/hooks';
-import { addSongs, createSet, currentSet, openSet, renameSet, type DjSet, type NewSong } from './set/model';
+import type { NewSong } from './set/model';
 import { Run } from './set/run';
 import { Session } from './set/session';
+import { openShared, sharedWords } from './set/shared';
 import { reportLines } from './set/words';
 import { LIBRARY_PREFIX } from './useDeck';
 import { useLibrary } from './useLibrary';
@@ -36,8 +37,8 @@ function openDesk(): Desk {
   return { session, run: new Run({ store: session.store, finder: session.finder, player: session.player }) };
 }
 
-/** A set that came in a link opens beside the sets that are here already. */
-function openShared({ session }: Desk): Notice | null {
+/** Opens the set that came in a link, if the address is one. */
+function followLink({ session }: Desk): Notice | null {
   const { hash } = window.location;
   if (!hash.startsWith('#set=')) return null;
   const shared = readShareHash(hash);
@@ -48,22 +49,13 @@ function openShared({ session }: Desk): Notice | null {
     // Not allowed inside some frames, where the address is not the person's to reload either.
   }
   if (!shared) return { lines: ['That link is damaged, or a part of it is missing, so the set in it could not be opened. Ask for the link once more.'], tone: 'bad' };
-  let known: DjSet | undefined;
+  let known = false;
   session.store.act(`Opened “${shared.name}”`, (ws) => {
-    const set = currentSet(ws);
-    let next = set.order.length + set.crate.length ? createSet(ws, shared.name) : renameSet(ws, shared.name);
-    // In the order it was sent in, which somebody has thought about.
-    next = addSongs(next, shared.order, 'order').ws;
-    next = addSongs(next, shared.crate, 'crate').ws;
-    // Songs that are known keep their numbers, so a link that is opened once more makes a set that is here already.
-    const songs = (s: DjSet) => [...s.order, '|', ...[...s.crate].sort()].join(' ');
-    known = ws.sets.find((s) => songs(s) === songs(currentSet(next)));
-    if (known) return openSet(ws, known.id);
-    next = { ...next, sets: next.sets.map((s) => (s.id === next.current ? { ...s, auto: false } : s)) };
-    return applyShared(next, shared);
+    const done = openShared(ws, shared);
+    ({ known } = done);
+    return done.ws;
   });
-  if (known) return { lines: [`The set in that link is here already. This is “${known.name}”.`] };
-  return { lines: [`This is “${shared.name}”, a set somebody sent you as a link. It is kept beside your own sets.`] };
+  return { lines: [sharedWords(session.store.get(), known)] };
 }
 
 export function App({ saved = {} }: { saved?: SavedState }) {
@@ -78,7 +70,7 @@ export function App({ saved = {} }: { saved?: SavedState }) {
   const { session } = desk;
 
   useEffect(() => {
-    const opened = openShared(desk);
+    const opened = followLink(desk);
     if (opened) setGreeting(opened);
     return desk.session.start(window);
   }, [desk]);
@@ -88,7 +80,7 @@ export function App({ saved = {} }: { saved?: SavedState }) {
   // The browser's back button goes back to the page before.
   useEffect(() => {
     const follow = () => {
-      const opened = openShared(desk);
+      const opened = followLink(desk);
       if (opened) {
         session.finder.start();
         setGreeting(opened);

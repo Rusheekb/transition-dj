@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { parseDelimited, parseLink, readIntake } from '../src/lib/intake';
-import { applyShared, readShareHash, setCsv, setListText, shareHash, stillToGet, type SharedSet } from '../src/set/exports';
-import { addSongs, attachFile, createSet, currentSet, emptyWorkspace, fromIntake, keptPairs, notePair, pairKey, patchSong, renameSet, setAside, type SetSong, type Workspace } from '../src/set/model';
+import { readShareHash, setCsv, setListText, shareHash, stillToGet, type SharedSet } from '../src/set/exports';
+import { addSongs, attachFile, currentSet, emptyWorkspace, fromIntake, keptPairs, notePair, openSet, pairKey, patchSong, renameSet, setAside, type SetSong, type Workspace } from '../src/set/model';
+import { withExamples } from '../src/set/examples';
+import { openShared, sharedWords } from '../src/set/shared';
 
 function set(text: string): Workspace {
   return addSongs(emptyWorkspace(), readIntake(text).songs.map(fromIntake)).ws;
@@ -211,14 +213,26 @@ describe('a set as a spreadsheet', () => {
 });
 
 describe('a set in a link', () => {
-  /** What the page does with a link: a set of its own beside the others. */
-  function open(shared: SharedSet, ws = emptyWorkspace()): Workspace {
-    const empty = createSet(ws, shared.name);
-    return applyShared(addSongs(addSongs(empty, shared.order).ws, shared.crate, 'crate').ws, shared);
-  }
+  const open = (shared: SharedSet, ws = emptyWorkspace()): Workspace => openShared(ws, shared).ws;
   const sent = (ws: Workspace) => readShareHash(shareHash(ws))!;
   /** Each song as it arrives: its number and country at Apple, or its artist and title. */
   const arrives = ({ order }: Pick<SharedSet, 'order'>) => order.map((s) => (s.asked.link ? [s.asked.link.id, s.asked.link.country] : [s.artist, s.title]));
+
+  it('takes the place of the example songs, or a place beside the sets that are here, and is opened once only', () => {
+    const shared = sent(set('Bicep - Glue\nFISHER - Losing It'));
+    const names = (ws: Workspace) => ws.sets.map((s) => [s.name, s.order.length, s.auto]);
+    const first = openShared(withExamples(emptyWorkspace()), shared);
+    expect([names(first.ws), sharedWords(first.ws, first.known)]).toEqual([[['My set', 2, false]], 'This is “My set”, a set somebody sent you as a link.']);
+
+    const mine = set('Forss - Flickermood');
+    const second = openShared(mine, shared);
+    expect(names(second.ws)).toEqual([['My set', 1, true], ['My set 2', 2, false]]);
+    expect(sharedWords(second.ws, second.known)).toBe('This is “My set 2”, a set somebody sent you as a link. It is kept beside your own sets.');
+
+    const again = openShared(openSet(second.ws, second.ws.sets[0].id), shared);
+    expect([again.known, names(again.ws), currentSet(again.ws).name]).toEqual([true, names(second.ws), 'My set 2']);
+    expect(sharedWords(again.ws, again.known)).toBe('The set in that link is here already. This is “My set 2”.');
+  });
 
   it('carries songs, order, what was set aside and which pairs work', () => {
     let ws = set(AWKWARD);

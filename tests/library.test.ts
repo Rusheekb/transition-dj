@@ -51,6 +51,11 @@ describe('library helpers', () => {
     expect(nameFromFile('MK - 17.mp3')).toEqual({ artist: 'MK', title: '17' });
   });
 
+  it('leaves out what stands behind the song on a video site', () => {
+    for (const name of ['Bicep - Glue _ Feel My Bicep.m4a', 'Bicep - Glue ｜ Feel My Bicep.opus', 'Bicep - Glue.mp3']) expect(nameFromFile(name)).toEqual({ artist: 'Bicep', title: 'Glue' });
+    expect(nameFromFile('Sub Focus - Solar_System.mp3')).toEqual({ artist: 'Sub Focus', title: 'Solar System' });
+  });
+
   it('knows what else a name may mean', () => {
     expect(otherNames({ artist: 'fisher', title: 'losing it final2' })).toEqual([{ artist: 'fisher', title: 'losing it' }]);
     expect(otherNames({ artist: '', title: '10 Baby' })).toEqual([{ artist: '', title: 'Baby' }]);

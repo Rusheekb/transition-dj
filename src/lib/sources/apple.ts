@@ -381,18 +381,22 @@ export class AppleSource {
 
 /**
  * Fetch a preview clip. It is held in memory by the caller and never stored,
- * and the browser is told not to keep it on the disk either. Rejects with
- * NoSound when there is no such clip any more.
+ * and the browser is told not to keep it on the disk either. A connection that
+ * breaks off is mostly there again at once, so it is tried twice before anybody
+ * hears of it. Rejects with NoSound when there is no such clip any more.
  */
-export async function fetchPreview(url: string, signal?: AbortSignal, fetchImpl: typeof fetch = (...args) => globalThis.fetch(...args)): Promise<Uint8Array<ArrayBuffer>> {
-  let clip: Whole;
-  try {
-    clip = await fetchWhole(fetchImpl, url, { signal, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
-  } catch (err) {
-    if (signal?.aborted) throw err;
-    throw new SourceError('offline', 'The preview could not be downloaded', err);
+export async function fetchPreview(url: string, signal?: AbortSignal, fetchImpl: typeof fetch = (...args) => globalThis.fetch(...args), pause = 500): Promise<Uint8Array<ArrayBuffer>> {
+  for (let tries = 0; ; tries++) {
+    try {
+      const clip = await fetchWhole(fetchImpl, url, { signal, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
+      if (clip.status === 404 || clip.status === 410) throw new NoSound(`The preview answered ${clip.status}`);
+      if (clip.ok) return clip.bytes;
+      if (tries || clip.status < 500) throw new SourceError('offline', `The preview answered ${clip.status}`);
+    } catch (err) {
+      if (signal?.aborted || err instanceof NoSound || err instanceof SourceError) throw err;
+      // One that says nothing for so long has been waited for long enough.
+      if (tries || err instanceof Silence) throw new SourceError('offline', 'The preview could not be downloaded', err);
+    }
+    await new Promise((r) => setTimeout(r, pause));
   }
-  if (clip.status === 404 || clip.status === 410) throw new NoSound(`The preview answered ${clip.status}`);
-  if (!clip.ok) throw new SourceError('offline', `The preview answered ${clip.status}`);
-  return clip.bytes;
 }

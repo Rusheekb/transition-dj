@@ -169,6 +169,17 @@ describe('going through a set', () => {
     expect(d.played).toEqual(['AB', 'BC', 'stop']);
   });
 
+  it('stops saying what it was saying once somebody presses Play, and can say it again later', () => {
+    const d = desk(FIVE);
+    d.run.start();
+    d.run.remark('1 set came in from the copy.');
+    const { n } = d.run.get().remark!;
+    d.run.toggle();
+    expect(d.run.get().remark).toBeNull();
+    d.run.remark('1 set came in from the copy.');
+    expect(d.run.get().remark!.n).toBeGreaterThan(n);
+  });
+
   it('takes a little longer over the very first one', () => {
     const d = desk(FIVE);
     d.run.start();

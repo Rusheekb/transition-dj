@@ -112,6 +112,8 @@ export function looksLikeAudio(file: { name: string; type: string }): boolean {
 export function nameFromFile(fileName: string): { title: string; artist: string } {
   let base = fileName
     .replace(/\.[a-z0-9]{2,5}$/i, '')
+    // "Artist - Song | Album" from a video site: that line may not be in a file name, so another sign stands for it.
+    .replace(/^(.+\s[-–—]\s.+?)\s+[_|｜]\s.+$/, '$1')
     .replace(/_/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim()

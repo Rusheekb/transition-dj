@@ -60,7 +60,7 @@ export function onlyExamples(ws: Workspace): boolean {
 }
 
 /** Take the example songs out, to make room for the person's own. */
-function withoutExamples(ws: Workspace): Workspace {
+export function withoutExamples(ws: Workspace): Workspace {
   if (!onlyExamples(ws)) return ws;
   const emptied = setOrder(ws, []);
   return { ...emptied, sets: emptied.sets.map((s) => (s.id === emptied.current ? { ...s, crate: [], pasted: [] } : s)) };

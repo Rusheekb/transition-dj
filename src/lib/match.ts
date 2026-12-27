@@ -202,18 +202,26 @@ const withoutSmallWords = (name: readonly string[]): readonly string[] => {
   return rest.length ? rest : name;
 };
 
-/** How alike two names are. Adam Port and Adam Lambert share a first name and nothing else, but "Rufus" is RÜFÜS DU SOL. */
+/** As alike as this, two names may be one: with the same title that is nearly enough, but somebody has to look. */
+const PERHAPS = 0.44;
+
+/**
+ * How alike two names are. Adam Port and Adam Lambert share a first name and
+ * nothing else, but "Rufus" is RÜFÜS DU SOL and the Chemical Bros are the
+ * Chemical Brothers. Robin S and Robin Schulz both sang "Show Me Love".
+ */
 function sameAct(a: readonly string[], b: readonly string[]): number {
   const [x, y] = [withoutSmallWords(a), withoutSmallWords(b)];
   const alike = similar(x, y);
-  return alike > 0.5 || x.every((w) => y.includes(w)) || y.every((w) => x.includes(w)) ? alike : 0;
+  if (alike > 0.6 || x.every((w) => y.includes(w)) || y.every((w) => x.includes(w))) return alike;
+  return alike > 0.5 ? PERHAPS : 0;
 }
 
 function sameArtist(want: string, have: string): number {
   let best = sameAct(words(want), words(have));
   // Any one name in common is enough: services disagree about who is credited.
   for (const w of people(want)) for (const h of people(have)) best = Math.max(best, sameAct(w, h));
-  return best < 0.45 ? 0 : best;
+  return best < PERHAPS ? 0 : best;
 }
 
 /** Whether somebody in a credit is the one who made this version: "Four Tet - Opus (Four Tet Remix)" is filed under Eric Prydz. */
