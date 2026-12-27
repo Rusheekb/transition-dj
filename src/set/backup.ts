@@ -29,6 +29,9 @@ export function saveCopy(ws: Workspace, now = new Date()): { name: string; text:
 /** Every object has a "constructor" and the like, so a song by such an id would seem to be there after it is gone. This page never makes one up. */
 const isPlain = (id: string): boolean => /^[\w-]{1,80}$/.test(id) && !(id in {});
 
+/** Nothing that somebody asks for takes more letters. Names of fifty thousand take minutes to compare, and once they are saved they would do so at every visit. */
+const LONGEST_WORDS = 1000;
+
 /** The page presents these as Apple's, so in a file that may be a stranger's they have to be. */
 function onlyApples(address: string | undefined): string | undefined {
   try {
@@ -57,7 +60,8 @@ function checked(ws: Workspace): Workspace | null {
     const parsed = parseLink(song.asked.link?.url ?? '');
     const link = parsed?.kind === 'song' ? parsed : undefined;
     if (!isPlain(song.id) || !(song.title || song.asked.text || link || song.audio)) continue;
-    songs[song.id] = { ...song, page: onlyApples(song.page), artwork: onlyApples(song.artwork), asked: { ...song.asked, link } };
+    const [text, title, artist] = [song.asked.text, song.asked.title, song.asked.artist].map((words) => words.slice(0, LONGEST_WORDS));
+    songs[song.id] = { ...song, page: onlyApples(song.page), artwork: onlyApples(song.artwork), asked: { ...song.asked, text, title, artist, link } };
   }
   const known = (ids: string[]) => [...new Set(ids)].filter((id) => Object.hasOwn(songs, id));
   const sets = ws.sets.filter((s) => isPlain(s.id)).map((s) => settled({ ...s, order: known(s.order), crate: known(s.crate), pasted: known(s.pasted) }));
@@ -152,6 +156,8 @@ function withMoreSaid(here: PairNote, copy: PairNote): PairNote {
 const MARK = ' (from the copy)';
 const LONGEST_NAME = 80;
 const plainName = (name: string): string => name.replace(/ \(from the copy\)( \d+)?$/, '');
+/** As much of a long name as is still there once the mark is behind it. */
+const startOfName = (name: string): string => plainName(name).slice(0, LONGEST_NAME - `${MARK} 99`.length);
 
 /** "Friday" stays "Friday" while nothing else is called that, and becomes "Friday (from the copy)" otherwise. */
 function nameApart(name: string, taken: Set<string>): string {
@@ -165,7 +171,7 @@ function nameApart(name: string, taken: Set<string>): string {
 
 /** All that a set says, apart from its id and when it was last touched. Two sets that say the same are one. */
 const contentOf = (set: DjSet): string =>
-  JSON.stringify(Object.entries({ ...settled(set), id: '', name: plainName(set.name), changedAt: 0 }).filter(([, value]) => value !== undefined).sort());
+  JSON.stringify(Object.entries({ ...settled(set), id: '', name: startOfName(set.name), changedAt: 0 }).filter(([, value]) => value !== undefined).sort());
 
 /** A set that the page made by itself and that nobody has put anything of their own into. */
 const isUntouched = (ws: Workspace, set: DjSet): boolean => /^My set( \d+)?$/.test(set.name) && [...set.order, ...set.crate].every((id) => ws.songs[id]?.audio?.kind === 'demo');

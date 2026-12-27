@@ -144,6 +144,15 @@ describe('reading a copy', () => {
     expect(copy.pairs).toEqual({ 'good>nice': { verdict: 'works' } });
   });
 
+  it('cuts words that go on for ever, which would keep the page busy for minutes at every visit', () => {
+    const long = `A${' '.repeat(50_000)}B`;
+    const ws = set('A - One\nB - Two');
+    const [a, b] = ids(ws);
+    const { songs } = copyOf(patchSong(ws, a, { asked: { text: long, title: long, artist: long } }));
+    for (const words of [songs[a].asked.text, songs[a].asked.title, songs[a].asked.artist]) expect(words).toHaveLength(1000);
+    expect(songs[b]).toEqual(ws.songs[b]);
+  });
+
   it('gives something sound or nothing at all, whatever has happened to the file', () => {
     const { upTo, one } = dice(5);
     const names = ['', 'constructor', '__proto__', '>', 'a>b'];
@@ -201,8 +210,11 @@ describe('opening a copy', () => {
     const fourth = mergeCopy(third.ws, copyOf(set('D - Four', 'My set (from the copy)')));
     expect(setNames(fourth.ws).at(-1)).toBe('My set (from the copy) 3');
     const long = 'n'.repeat(80);
-    const names = setNames(mergeCopy(set('A - One', long), copyOf(set('B - Two', long))).ws);
-    expect(names[1]).toBe(`${'n'.repeat(80 - ' (from the copy)'.length)} (from the copy)`);
+    const twin = copyOf(set('B - Two', long));
+    const both = mergeCopy(set('A - One', long), twin).ws;
+    expect(setNames(both)[1]).toBe(`${'n'.repeat(80 - ' (from the copy)'.length)} (from the copy)`);
+    // The set has lost the end of its name to that, and is known again all the same.
+    expect(mergeCopy(both, twin).ws).toBe(both);
   });
 
   it('changes nothing at all when everything in it is here already', () => {
