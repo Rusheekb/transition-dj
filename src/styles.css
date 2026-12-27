@@ -18,9 +18,9 @@
   --warn: #ffd166;
   --bad: #ff7b7b;
 
-  --font-display: 'Big Shoulders Display', 'Arial Narrow', 'Helvetica Neue Condensed', Impact, sans-serif;
-  --font-body: 'Instrument Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --font-display: 'Big Shoulders Display Variable', 'Arial Narrow', 'Helvetica Neue Condensed', Impact, sans-serif;
+  --font-body: 'Instrument Sans Variable', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
   --step--1: 0.75rem;
   --step-0: 0.875rem;
@@ -127,7 +127,7 @@ a {
 .page {
   max-width: 1280px;
   margin: 0 auto;
-  padding: 0 var(--gutter) 48px;
+  padding: 0 max(var(--gutter), env(safe-area-inset-right)) 48px max(var(--gutter), env(safe-area-inset-left));
 }
 
 main {
@@ -203,6 +203,14 @@ main {
 .button:has(:focus-visible) {
   outline: 2px solid var(--text);
   outline-offset: 2px;
+}
+
+/* Firefox before 121 */
+@supports not selector(:has(a)) {
+  label.button:focus-within {
+    outline: 2px solid var(--text);
+    outline-offset: 2px;
+  }
 }
 
 .button-primary {

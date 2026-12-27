@@ -4,9 +4,9 @@ import { fromCamelot, toCamelot } from '../src/lib/camelot';
 import { analyzeFeatures } from '../src/lib/dsp/analyze';
 import { extractFeatures } from '../src/lib/dsp/features';
 import { orderSet } from '../src/lib/order';
-import { pairFit, phraseOffset } from '../src/lib/pair';
+import { KEY_SURE, pairFit, phraseOffset } from '../src/lib/pair';
 import { DEMO_TRACKS, renderDemoTrack } from '../src/lib/synth';
-import { decideKey } from '../src/set/finder';
+import { decideKey, decideSpeed } from '../src/set/finder';
 import type { SetSong } from '../src/set/model';
 
 const code = (c: string) => fromCamelot({ n: Number(c.slice(0, -1)), letter: c.at(-1) as 'A' | 'B' });
@@ -51,11 +51,40 @@ describe('which key to believe', () => {
     expect(trust).toBeLessThan(0.7);
   });
 
+  it('takes a key from the sound alone for certain only when that is right four times in five', () => {
+    const trust = (confidence: number) => decideKey(song({}), heard('8A', confidence)).trust;
+    expect(trust(0.6)).toBeLessThan(KEY_SURE);
+    expect(trust(0.66)).toBeGreaterThanOrEqual(KEY_SURE);
+    expect(trust(1)).toBeLessThan(1);
+  });
+
   it('gives the same answer on the next visit', () => {
-    for (const confidence of [0.1, 0.8]) {
+    for (const confidence of [0.1, 0.55, 0.8]) {
       const first = decideKey(song({ numbers: 'published', key: code('9A') }), heard('8A', confidence));
       expect(decideKey(song({ numbers: 'measured', key: first.key, keyTrust: first.trust }), heard('8A', confidence))).toEqual(first);
     }
+  });
+});
+
+describe('speeds that may be wrong', () => {
+  const a = { bpm: 124, energy: 6, key: code('8A') };
+
+  it('neither make nor break a pair', () => {
+    const vague = (bpm: number) => pairFit(a, { ...a, bpm, beatTrust: 0.1 });
+    expect(vague(124).score).toBe(vague(171).score);
+    expect(vague(124)).toMatchObject({ beatMatch: false, speedKnown: false, rate: 1 });
+    expect(pairFit(a, { ...a, bpm: 171 }).score).toBeLessThan(vague(171).score);
+    expect(vague(124).score).toBeLessThan(pairFit(a, a).score);
+  });
+
+  it('give way to a published one, and stay the same on the next visit', () => {
+    const song = (change: Partial<SetSong>): SetSong => ({ id: 's', title: 'x', artist: 'y', audio: null, asked: { text: '', title: '', artist: '' }, ...change });
+    const vague = { bpm: 171.1, tempoConfidence: 0.06 };
+    expect(decideSpeed(song({ numbers: 'published', bpm: 126 }), vague)).toBe(126);
+    expect(decideSpeed(song({ numbers: 'measured', bpm: 126, beatTrust: 0.06 }), vague)).toBe(126);
+    expect(decideSpeed(song({ numbers: 'measured', bpm: 63, beatTrust: 0.06, fix: { count: 0.5 } }), vague)).toBe(126);
+    expect(decideSpeed(song({}), vague)).toBe(171.1);
+    expect(decideSpeed(song({ numbers: 'published', bpm: 126 }), { bpm: 125.1, tempoConfidence: 0.9 })).toBe(125.1);
   });
 });
 
@@ -74,6 +103,9 @@ describe('putting a clip right by hand', () => {
     const off = (((moved.barTimes[1] - analysis.barTimes[1]) / beat) % 4 + 4) % 4;
     expect(off).toBeCloseTo(1, 1);
     expect(ready.side.analysis).toBe(analysis);
+    // Whoever has moved them has heard where they belong.
+    const vague = { ...ready, side: { ...ready.side, analysis: { ...analysis, tempoConfidence: 0.1 } } };
+    expect([correct(vague, { shift: 1 }), correct(vague, { count: 2 }), correct(vague, { key: code('2B') })].map((s) => s.side.analysis.tempoConfidence)).toEqual([1, 1, 0.1]);
   });
 
   it('counts at double speed', () => {

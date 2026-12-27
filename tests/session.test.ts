@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { analysisClient } from '../src/audio/analysisClient';
 import type { MixEngine } from '../src/audio/engine';
 import type { ReadySong } from '../src/audio/shelf';
 import { FEATURE_VERSION, fileId, trackName, type LibraryTrack } from '../src/lib/library';
@@ -13,6 +14,9 @@ import { addSongs, createSet, currentSet, fromTrack, openSet, patchSong, placeSo
 import { Session, type LibraryPort } from '../src/set/session';
 import type { ImportedFile } from '../src/useLibrary';
 import { demoExcerpts } from './helpers';
+
+const decodeFile = vi.hoisted(() => vi.fn());
+vi.mock('../src/audio/engine', async (real) => ({ ...(await real<typeof import('../src/audio/engine')>()), decodeFile }));
 
 let features: FrameFeatures;
 /** The key that is heard in every file that is measured here. */
@@ -36,7 +40,7 @@ const am = { pc: 9, mode: 'minor' } as const;
 const em = { pc: 4, mode: 'minor' } as const;
 const gm = { pc: 7, mode: 'minor' } as const;
 /** What every clip turns out to be: 124 beats a minute, in A minor. */
-const clip = { side: { analysis: { bpm: 124, key: { ...am, confidence: 0.6 }, energy: 6, barConfidence: 0.5 }, phrase: 0, clip: true }, gain: 0 } as unknown as ReadySong;
+const clip = { side: { analysis: { bpm: 124, key: { ...am, confidence: 0.6 }, energy: 6, barConfidence: 0.5, tempoConfidence: 1 }, phrase: 0, clip: true }, gain: 0 } as unknown as ReadySong;
 
 /** What the shop has clips of. */
 const SHOP = ['FISHER - Losing It', 'Bicep - Glue', 'Gala - Freed From Desire'].map((name, i): FoundSong => {
@@ -561,13 +565,17 @@ describe('the saved library', () => {
     expect(v.named('Glue').file).toBeUndefined();
   });
 
-  it('still opens a track that an older version has saved', async () => {
-    const old = track('old', { title: 'Glue', artist: 'Bicep', v: FEATURE_VERSION - 1, options: { downbeatShift: 1 }, tags: undefined });
+  it('measures a track again that an older version has saved', async () => {
+    const old = track('old', { title: 'Glue', artist: 'Bicep', v: FEATURE_VERSION - 1, options: { downbeatShift: 1 }, tags: { bpm: 128 } });
+    decodeFile.mockResolvedValue({ numberOfChannels: 1, length: 1, sampleRate: 44100, getChannelData: () => new Float32Array(1) });
+    const newer = { features: { ...features }, waveform: { n: 3 } as ReadySong['waveform'], sampleRate: 44100 };
+    const measure = vi.spyOn(analysisClient, 'file').mockResolvedValue(newer);
     const v = await visit(LIST, [old]);
     expect(v.sources()).toEqual(['Losing It: apple', 'Glue: file', 'Freed From Desire: apple']);
     // What was put right about the old bar lines may not fit the new ones.
-    expect((await v.measured('Glue')).options).toMatchObject({ tempoMultiplier: 1, downbeatShift: 0 });
-    expect(v.saveReanalysed).toHaveBeenCalledWith('old', features, expect.anything());
+    expect((await v.measured('Glue')).options).toMatchObject({ tempoMultiplier: 1, downbeatShift: 0, bpmHint: 128 });
+    expect(measure).toHaveBeenCalledTimes(1);
+    expect(v.saveReanalysed).toHaveBeenCalledWith('old', newer.features, newer.waveform);
   });
 
   it('opens a track from before files were asked about themselves as it was', async () => {

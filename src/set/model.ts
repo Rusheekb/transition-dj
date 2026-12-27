@@ -20,7 +20,8 @@ import type { FoundSong } from '../lib/sources/apple';
 export type SongAudio = { kind: 'apple'; id: string; country: string } | { kind: 'file'; id: string } | { kind: 'demo'; id: string };
 
 /** Why a song cannot be played: something about finding it, or about the person's own file. */
-export type SongProblem = Problem;
+/** 'cannot-play': there is a clip, but this browser cannot play clips at all. */
+export type SongProblem = Problem | 'cannot-play';
 
 export interface SetSong {
   id: string;
@@ -48,6 +49,8 @@ export interface SetSong {
   keyTrust?: number;
   /** How plainly the sound shows where its bars begin, 0–1. */
   barTrust?: number;
+  /** How plainly its beat can be heard, 0–1. */
+  beatTrust?: number;
   /** What the person put right by hand. */
   fix?: Correction;
   /** The match may be another song or version, so a person should look. */
@@ -536,7 +539,7 @@ export function changeRecording(ws: Workspace, id: string, found: FoundSong): Wo
     if (!splitPair(key).includes(id)) pairs[key] = note;
     else if (note.note) pairs[key] = { note: note.note };
   }
-  const next: SetSong = { ...song, ...fromFound(found), file: undefined, byHand: true, check: undefined, standsInFor: undefined, problem: found.playable ? undefined : 'no-clip', bpm: undefined, key: undefined, energy: undefined, numbers: undefined, keyTrust: undefined, barTrust: undefined, fix: undefined };
+  const next: SetSong = { ...song, ...fromFound(found), file: undefined, byHand: true, check: undefined, standsInFor: undefined, problem: found.playable ? undefined : 'no-clip', bpm: undefined, key: undefined, energy: undefined, numbers: undefined, keyTrust: undefined, barTrust: undefined, beatTrust: undefined, fix: undefined };
   return { ...ws, pairs, songs: { ...ws.songs, [id]: next } };
 }
 
@@ -559,6 +562,7 @@ export function attachFile(ws: Workspace, id: string, file: { id: string; title:
     // The clip started somewhere else in the song, so what was put right about its bars says nothing about the file.
     keyTrust: undefined,
     barTrust: undefined,
+    beatTrust: undefined,
     fix: song.fix?.key ? { key: song.fix.key } : undefined,
     check: undefined,
     standsInFor: undefined,
@@ -573,7 +577,7 @@ export function missFile(ws: Workspace, id: string): Workspace {
   const song = ws.songs[id];
   if (song?.audio?.kind !== 'file') return ws;
   const { clip, audio, ...rest } = song;
-  const next: SetSong = { ...rest, audio: clip ?? null, file: audio.id, numbers: song.bpm === undefined ? undefined : 'published', keyTrust: undefined, barTrust: undefined, fix: song.fix?.key ? { key: song.fix.key } : undefined, problem: undefined };
+  const next: SetSong = { ...rest, audio: clip ?? null, file: audio.id, numbers: song.bpm === undefined ? undefined : 'published', keyTrust: undefined, barTrust: undefined, beatTrust: undefined, fix: song.fix?.key ? { key: song.fix.key } : undefined, problem: undefined };
   return { ...ws, songs: { ...ws.songs, [id]: next } };
 }
 
@@ -582,7 +586,7 @@ export function backToClip(ws: Workspace, id: string): Workspace {
   const song = ws.songs[id];
   if (!song?.clip) return ws;
   const { clip, ...rest } = song;
-  const next: SetSong = { ...rest, audio: clip, byHand: true, bpm: undefined, key: undefined, energy: undefined, numbers: undefined, keyTrust: undefined, barTrust: undefined, fix: song.fix?.key ? { key: song.fix.key } : undefined, problem: undefined };
+  const next: SetSong = { ...rest, audio: clip, byHand: true, bpm: undefined, key: undefined, energy: undefined, numbers: undefined, keyTrust: undefined, barTrust: undefined, beatTrust: undefined, fix: song.fix?.key ? { key: song.fix.key } : undefined, problem: undefined };
   return { ...ws, songs: { ...ws.songs, [id]: next } };
 }
 
@@ -630,7 +634,7 @@ const isKey = (v: unknown): v is MusicalKey => {
 const webAddress = (v: unknown): string | undefined => (isText(v) && /^https:\/\//i.test(v) ? v : undefined);
 
 const VERDICTS = new Set(['works', 'maybe', 'no']);
-const PROBLEMS = new Set<SongProblem>(['no-name', 'bad-link', 'not-found', 'no-clip', 'busy', 'offline', 'unnamed']);
+const PROBLEMS = new Set<SongProblem>(['no-name', 'bad-link', 'not-found', 'no-clip', 'busy', 'offline', 'unnamed', 'cannot-play']);
 const STYLES = new Set(['auto', 'blend', 'quick', 'echo', 'cut']);
 const ARCS = new Set(['build', 'peak', 'waves', 'steady', 'wind-down']);
 
@@ -686,6 +690,7 @@ function readSong(v: unknown, id: string): SetSong | null {
     problem: s.problem && PROBLEMS.has(s.problem) ? s.problem : undefined,
     askedOn: isNumber(s.askedOn, 0, 1e6) ? s.askedOn : undefined,
     barTrust: isNumber(s.barTrust, 0, 1) ? s.barTrust : undefined,
+    beatTrust: isNumber(s.beatTrust, 0, 1) ? s.beatTrust : undefined,
     asked: {
       text: isText(asked.text) ? asked.text : '',
       title: isText(asked.title) ? asked.title : '',

@@ -21,9 +21,11 @@ export interface AnalysedClip {
 }
 
 /**
- * Who uses which worker. Stretching has its own, so playing a transition never
- * waits behind an analysis; clips share the rest of the machine.
+ * Who uses which worker. The two decks have one each, 0 and 1. Stretching has its
+ * own, so playing a transition never waits behind an analysis; clips share the
+ * rest of the machine.
  */
+export const LIBRARY_WORKER = 2;
 const STRETCH_WORKER = 3;
 const FIRST_CLIP_WORKER = 4;
 const CLIP_WORKERS = Math.max(1, Math.min(3, (globalThis.navigator?.hardwareConcurrency ?? 4) - 1));

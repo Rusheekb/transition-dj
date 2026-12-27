@@ -15,6 +15,9 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@fontsource-variable/big-shoulders-display": "^6.0.0",
+    "@fontsource-variable/instrument-sans": "^6.0.0",
+    "@fontsource-variable/jetbrains-mono": "^6.0.0",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",

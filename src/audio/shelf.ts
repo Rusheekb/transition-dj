@@ -4,9 +4,9 @@ import { analyzeFeatures } from '../lib/dsp/analyze';
 import { countedAt, moveBars } from '../lib/dsp/bars';
 import type { TrackPayload } from '../lib/library';
 import { phraseOffset, type PairSide } from '../lib/pair';
-import { NoSound, fetchPreview } from '../lib/sources/apple';
+import { Unreadable, fetchPreview } from '../lib/sources/apple';
 import type { AnalysisOptions, FrameFeatures, TrackAnalysis, WaveformData } from '../lib/types';
-import { analysisClient } from './analysisClient';
+import { LIBRARY_WORKER, analysisClient } from './analysisClient';
 import { AudioCache } from './audioCache';
 import { bufferFromMono, decodeBytes, decodeFile, monoMix } from './engine';
 
@@ -40,8 +40,10 @@ export interface SoundPart {
 }
 
 export interface ShelfDeps {
-  /** A saved library file with its analysis. Null when it is gone. */
-  openFile: (id: string) => Promise<{ audio: Blob; payload: TrackPayload; options: AnalysisOptions } | null>;
+  /** A saved library file with its analysis, which an older version of this page may have made. Null when it is gone. */
+  openFile: (id: string) => Promise<{ audio: Blob; payload: TrackPayload; options: AnalysisOptions; outdated: boolean } | null>;
+  /** To save a file that has been measured again. Returns what to go by. */
+  remeasured: (id: string, payload: TrackPayload) => AnalysisOptions;
 }
 
 const DEMO_RATE = 44100;
@@ -148,8 +150,9 @@ export class Shelf {
     if (ref.kind === 'file') {
       const file = await this.deps.openFile(ref.id);
       if (!file) throw new Error('That file is no longer in your library.');
-      const { features, waveform } = file.payload;
-      const analysis = analyzeFeatures(features, file.options);
+      const { payload, options } = file.outdated ? await this.measureAgain(ref.id, file.audio) : file;
+      const { features, waveform } = payload;
+      const analysis = analyzeFeatures(features, options);
       // Too short to have an ending of its own, so it is mixed from wherever it goes, like a clip.
       const clip = features.duration < WHOLE_SECONDS;
       return { side: { analysis, phrase: clip ? phraseOffset(features, analysis) : 0, clip }, features, waveform, gain: trimFor(features.loudnessDb) };
@@ -163,6 +166,16 @@ export class Shelf {
     const buffer = await this.sound(ref);
     const { features, waveform, analysis, phrase } = await analysisClient.clip(monoMix(buffer), buffer.sampleRate, bpmHint);
     return { side: { analysis, phrase, clip: true }, features, waveform, gain: trimFor(features.loudnessDb, peakIn(buffer)) };
+  }
+
+  /** An older version of this page has heard less in this file. */
+  private async measureAgain(id: string, audio: Blob): Promise<{ payload: TrackPayload; options: AnalysisOptions }> {
+    const { features, waveform } = await this.files.take(async () => {
+      const whole = await decodeFile(audio);
+      return analysisClient.file(LIBRARY_WORKER, monoMix(whole), whole.sampleRate);
+    });
+    const payload = { features, waveform };
+    return { payload, options: this.deps.remeasured(id, payload) };
   }
 
   private async decode(ref: AudioRef): Promise<AudioBuffer> {
@@ -181,7 +194,7 @@ export class Shelf {
     return this.clips.take(async () => {
       const clip = await fetchPreview(ref.url);
       return decodeBytes(clip.buffer).catch((refused: unknown) => {
-        throw new NoSound('That is no sound this browser can play', refused);
+        throw new Unreadable('That is no sound this browser can play', refused);
       });
     });
   }
@@ -262,10 +275,11 @@ export function correct(song: ReadySong, { count, shift = 0, key }: Correction):
   const tempoMultiplier = count && combined(song, count);
   if (tempoMultiplier) {
     // Whoever says that the speed is wrong does not vouch for the bars, so they are looked for again. The key stays what it was decided to be.
-    out = withBars(out, { ...analyzeFeatures(song.features, { ...analysis.options, tempoMultiplier }), key: out.side.analysis.key });
+    out = withBars(out, { ...analyzeFeatures(song.features, { ...analysis.options, tempoMultiplier }), key: out.side.analysis.key, tempoConfidence: 1 });
   }
   if (shift) {
-    const from = out.side.analysis;
+    // By ear, so the beat is certain now.
+    const from = { ...out.side.analysis, tempoConfidence: 1 };
     out = { ...withBars(out, moveBars(song.features, from, shift)), moved: { from, by: shift } };
   }
   return out;

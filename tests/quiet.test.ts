@@ -30,7 +30,7 @@ const plain = (s: string) =>
     .replace(/[^a-z0-9 ]+/g, ' ')
     .split(' ')
     .filter(Boolean);
-const measured = { side: { analysis: { bpm: 124, barConfidence: 1, key: { pc: 9, mode: 'minor', confidence: 1 }, energy: 6 }, phrase: 0, clip: true }, gain: 0 } as unknown as ReadySong;
+const measured = { side: { analysis: { bpm: 124, barConfidence: 1, tempoConfidence: 1, key: { pc: 9, mode: 'minor', confidence: 1 }, energy: 6 }, phrase: 0, clip: true }, gain: 0 } as unknown as ReadySong;
 const NAMES = ['Amber', 'Birch', 'Cedar', 'Dune', 'Ember', 'Fjord', 'Grove', 'Heath', 'Island', 'Jetty', 'Karst', 'Lagoon', 'Mesa', 'Nadir', 'Ocean', 'Prairie', 'Quarry', 'Reef', 'Savanna', 'Tundra'];
 const by = (i: number, more: Partial<Sold> = {}): Sold => ({ id: 100 + i, artistId: 500 + i, artist: `${NAMES[i]} Players`, title: `${NAMES[i]} Morning`, ...more });
 

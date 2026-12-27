@@ -102,8 +102,7 @@ function Said() {
   const [before] = useState(said.n);
   return (
     <p className="visually-hidden" role="status">
-      {said.n > before ? said.text : ''}
-      {said.n % 2 ? '\u00a0' : ''}
+      {`${said.n > before ? said.text : ''}${said.n % 2 ? '\u00a0' : ''}`}
     </p>
   );
 }

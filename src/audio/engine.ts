@@ -489,15 +489,18 @@ export async function decodeFile(file: Blob): Promise<AudioBuffer> {
   }
 }
 
+/** All channels as one, in memory of its own that can be handed to a worker. */
 export function monoMix(buffer: AudioBuffer): Float32Array {
-  const n = buffer.length;
-  const out = new Float32Array(n);
-  const channels = buffer.numberOfChannels;
-  for (let c = 0; c < channels; c++) {
-    const data = buffer.getChannelData(c);
-    for (let i = 0; i < n; i++) out[i] += data[i];
+  const channels = Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c));
+  const out = channels[0].slice();
+  if (channels.length === 2) {
+    // Nearly always. In one go it takes a phone half as long.
+    const right = channels[1];
+    for (let i = 0; i < out.length; i++) out[i] = (out[i] + right[i]) * 0.5;
+  } else if (channels.length > 2) {
+    for (const channel of channels.slice(1)) for (let i = 0; i < out.length; i++) out[i] += channel[i];
+    for (let i = 0; i < out.length; i++) out[i] /= channels.length;
   }
-  if (channels > 1) for (let i = 0; i < n; i++) out[i] /= channels;
   return out;
 }
 

@@ -77,7 +77,7 @@ export function MixLane({ a, b, waveA, waveB, plan, getPosition, playing }: Prop
 
       // Bar grid from deck A, with heavier phrase lines.
       const bars = barCount(a);
-      ctx.font = '11px "JetBrains Mono", ui-monospace, monospace';
+      ctx.font = '11px "JetBrains Mono Variable", ui-monospace, monospace';
       ctx.textBaseline = 'middle';
       for (let bar = Math.max(0, plan.aStartBar - CONTEXT_BARS); bar <= plan.aEndBar + CONTEXT_BARS; bar++) {
         const t = bar <= bars ? a.barTimes[bar] : a.barTimes[bars] + (bar - bars) * barA;
@@ -107,7 +107,7 @@ export function MixLane({ a, b, waveA, waveB, plan, getPosition, playing }: Prop
       drawWave(ctx, waveB, b.duration, plan.bStart, bEndInView, xIn, width, rowB + ROW / 2, ROW / 2 - 4, PALETTE_B);
 
       // Section names at each section start in view.
-      ctx.font = '600 10px "Instrument Sans", system-ui, sans-serif';
+      ctx.font = '600 10px "Instrument Sans Variable", system-ui, sans-serif';
       const tag = (label: string, px: number, y: number, colour: string) => {
         const w = ctx.measureText(label).width + 10;
         if (px + w > width) return;
@@ -152,7 +152,7 @@ export function MixLane({ a, b, waveA, waveB, plan, getPosition, playing }: Prop
       curve('b', rowB, 'rgba(224, 248, 255, 0.9)');
 
       // Markers.
-      ctx.font = '600 11px "Instrument Sans", system-ui, sans-serif';
+      ctx.font = '600 11px "Instrument Sans Variable", system-ui, sans-serif';
       const marker = (px: number, label: string, colour: string, align: 'left' | 'right' | 'center') => {
         ctx.strokeStyle = colour;
         ctx.lineWidth = 1.5;

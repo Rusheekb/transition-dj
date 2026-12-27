@@ -4,7 +4,7 @@ import { Shelf } from '../audio/shelf';
 import { loadArtists, type ArtistNumbers } from '../lib/artists';
 import type { MusicalKey } from '../lib/camelot';
 import { decodeText, type Intake } from '../lib/intake';
-import { FEATURE_VERSION, fileId, measureTrack, nameFromFile, otherNames, trackName, type LibraryTrack } from '../lib/library';
+import { FEATURE_VERSION, fileId, measureTrack, nameFromFile, otherNames, trackName, type LibraryTrack, type TrackPayload } from '../lib/library';
 import { likelyArtist, loadSongIndex, type SongIndex } from '../lib/links';
 import { POSSIBLE, SURE, nameKey, rankMatches } from '../lib/match';
 import { Resolver } from '../lib/resolve';
@@ -156,7 +156,7 @@ export class Session {
         return index && likelyArtist(index, title);
       },
     });
-    this.shelf = new Shelf({ openFile: (id) => this.openFile(id) });
+    this.shelf = new Shelf({ openFile: (id) => this.openFile(id), remeasured: (id, payload) => this.remeasured(id, payload) });
     this.finder = new Finder({
       store: this.store,
       shelf: this.shelf,
@@ -543,10 +543,13 @@ export class Session {
     if (!opened) return null;
     const { track, payload, audio } = opened;
     for (const s of Object.values(this.store.get().songs)) if (hasFile(s, id)) this.heed(s.id, track);
-    if (track.v === FEATURE_VERSION) return { audio, payload, options: track.options ?? {} };
-    // Measured by an older version: the measurements still hold, corrections made to the old bar lines do not.
-    void this.library?.saveReanalysed(id, payload.features, payload.waveform);
-    return { audio, payload, options: measureTrack(payload.features, track.tags ?? {}).options };
+    return { audio, payload, options: track.options ?? {}, outdated: track.v !== FEATURE_VERSION };
+  }
+
+  /** What somebody put right about the old bar lines may not fit the new ones, so that is forgotten. */
+  private remeasured(id: string, { features, waveform }: TrackPayload) {
+    void this.library?.saveReanalysed(id, features, waveform);
+    return measureTrack(features, this.library?.tracks.find((t) => t.id === id)?.tags ?? {}).options;
   }
 
   private loadTable(): Promise<SongIndex> {

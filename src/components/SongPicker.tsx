@@ -42,8 +42,8 @@ function SongRows({ songs, onPick, url }: { songs: KnownSong[]; onPick: (song: S
       {songs.map((m, i) => (
         <li key={`${m.title}|${m.artist}|${i}`}>
           <button type="button" onClick={() => onPick({ title: m.title, artist: m.artist, bpm: m.bpm, key: m.key, energy: m.energy, url, origin: 'database' })}>
-            <strong>{m.title}</strong>
-            <span>{m.artist}</span>
+            <strong translate="no">{m.title}</strong>
+            <span translate="no">{m.artist}</span>
             <span className="mono">{formatBpm(m.bpm)}</span>
             <KeyChip musicalKey={m.key} />
           </button>

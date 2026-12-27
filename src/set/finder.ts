@@ -3,8 +3,9 @@ import type { MusicalKey } from '../lib/camelot';
 import type { LibraryTrack } from '../lib/library';
 import { matchSongs, type SongIndex } from '../lib/links';
 import { SURE, nameKey, rankMatches } from '../lib/match';
+import { BEAT_SURE } from '../lib/pair';
 import { PASSING, type Resolution, type Resolver } from '../lib/resolve';
-import { NoSound, type AppleSource, type FoundSong } from '../lib/sources/apple';
+import { NoSound, Unreadable, type AppleSource, type FoundSong } from '../lib/sources/apple';
 import { attachFile, backToClip, changeRecording, currentSet, missFile, patchSong, settleSong, type SetSong, type SongAudio, type Workspace } from './model';
 import type { SetStore } from './store';
 
@@ -78,15 +79,18 @@ const LONGEST_WAIT_MS = 6 * 60_000;
 /** Days since 1970. What was not found is asked for once more on another day, since songs come and go. */
 const today = (): number => Math.floor(Date.now() / 86_400_000);
 /** Answers that another day may change. */
-const MAY_CHANGE = new Set<SetSong['problem']>(['not-found', 'no-clip']);
+const MAY_CHANGE = new Set<SetSong['problem']>(['not-found', 'no-clip', 'cannot-play']);
+/** One clip that cannot be read may be damaged. When none of the first few can, it is the browser that cannot read any. */
+const ENOUGH_UNREADABLE = 3;
 
 const refKeyOf = (audio: SongAudio): string => `${audio.kind}:${audio.id}`;
 const sameKey = (a: MusicalKey | undefined, b: MusicalKey): boolean => a?.pc === b.pc && a?.mode === b.mode;
 
 /**
  * Which key to believe. What a person says or brought along in their own list
- * wins. Half a minute of sound and a published table are each wrong about as
- * often as not, so they only count for much when they agree.
+ * wins. Half a minute of sound and a published table are each right about two
+ * times in three, so they only count for much when they agree. Where they do
+ * not, the sound is right more often, if it was sure of itself.
  */
 export function decideKey(song: SetSong, heard: MusicalKey & { confidence: number }): { key: MusicalKey; trust: number } {
   const own = song.fix?.key ?? song.asked.key;
@@ -94,10 +98,17 @@ export function decideKey(song: SetSong, heard: MusicalKey & { confidence: numbe
   const key: MusicalKey = { pc: heard.pc, mode: heard.mode };
   const published = song.numbers === 'published' ? song.key : undefined;
   if (sameKey(published, key)) return { key, trust: 1 };
-  if (published) return heard.confidence < 0.5 ? { key: published, trust: 0.45 } : { key, trust: 0.55 };
+  if (published) return heard.confidence < 0.5 ? { key: published, trust: 0.45 } : { key, trust: heard.confidence < 0.65 ? 0.5 : 0.6 };
   // Decided on an earlier visit, perhaps with the table to compare with.
   if (song.numbers === 'measured' && song.key && song.keyTrust !== undefined && (sameKey(song.key, key) || song.keyTrust <= 0.45)) return { key: song.key, trust: song.keyTrust };
-  return { key, trust: Math.min(1, 0.3 + 0.9 * heard.confidence) };
+  return { key, trust: Math.min(1, 0.25 + 0.7 * heard.confidence) };
+}
+
+/** The speed to go by, before somebody counts it at half or double. Where the beat is hard to hear, a published speed is the better guess. */
+export function decideSpeed(song: SetSong, heard: { bpm: number; tempoConfidence: number }): number {
+  if (heard.tempoConfidence >= BEAT_SURE || song.bpm === undefined) return heard.bpm;
+  // Once it has been decided it stays, so that it is the same on the next visit.
+  return song.numbers === 'published' ? song.bpm : song.bpm / (song.fix?.count ?? 1);
 }
 
 export class Finder {
@@ -133,6 +144,8 @@ export class Finder {
   private clipsCome = false;
   /** How often there was no sound in a clip. */
   private soundless = new Map<string, number>();
+  /** Clips that have come and could not be read. */
+  private unreadable = new Set<string>();
 
   constructor(private deps: FinderDeps) {
     // The page says that it has to wait, and how far it is once that is over.
@@ -207,7 +220,8 @@ export class Finder {
   toCheck(): string[] {
     const ws = this.deps.store.get();
     const { songs } = ws;
-    return currentSet(ws).order.filter((id) => songs[id]?.check || (this.phase(id) === 'stuck' && !PASSING.has(songs[id]?.problem)));
+    const own = (id: string) => songs[id]?.problem !== 'cannot-play' && !PASSING.has(songs[id]?.problem);
+    return currentSet(ws).order.filter((id) => songs[id]?.check || (this.phase(id) === 'stuck' && own(id)));
   }
 
   progress(): Progress {
@@ -315,7 +329,7 @@ export class Finder {
     const { analysis } = plain.side;
     const next: SetSong = { ...song, fix: Object.keys(fix).length ? fix : undefined, numbers: undefined };
     const heard = decideKey(next, analysis.key);
-    store.learn((ws) => patchSong(ws, id, { fix: next.fix, bpm: Math.round(analysis.bpm * (fix.count ?? 1) * 10) / 10, key: heard.key, keyTrust: heard.trust }));
+    store.learn((ws) => patchSong(ws, id, { fix: next.fix, bpm: Math.round(decideSpeed(song, analysis) * (fix.count ?? 1) * 10) / 10, key: heard.key, keyTrust: heard.trust }));
     this.tell();
   }
 
@@ -420,6 +434,9 @@ export class Finder {
           this.phases.set(id, 'resting');
           changed = true;
         }
+      } else if (song.audio?.kind === 'apple' && this.cannotPlayClips()) {
+        this.stick(id, 'cannot-play');
+        changed = true;
       } else if (song.audio) {
         if (!this.ref(song)) stale.push(id);
         else if (this.measuring.size < MEASURES) {
@@ -535,10 +552,11 @@ export class Finder {
       this.phases.set(id, 'ready');
       store.learn((ws) =>
         patchSong(ws, id, {
-          bpm: Math.round(analysis.bpm * count * 10) / 10,
+          bpm: Math.round(decideSpeed(now, analysis) * count * 10) / 10,
           key: heard.key,
           keyTrust: heard.trust,
           barTrust: Math.round(analysis.barConfidence * 100) / 100,
+          beatTrust: Math.round(analysis.tempoConfidence * 100) / 100,
           energy: analysis.energy,
           numbers: 'measured',
           problem: undefined,
@@ -553,12 +571,15 @@ export class Finder {
       } else if (now?.audio && refKeyOf(now.audio) === key) {
         const times = error instanceof NoSound ? (this.soundless.get(key) ?? 0) + 1 : 0;
         this.soundless.set(key, times);
+        if (error instanceof Unreadable) this.unreadable.add(key);
         // The address may have gone stale, so ask for a new one next time.
         this.forget(song);
         if (times > 1 && this.clipsCome) this.stick(id, 'no-clip');
         else {
           this.stick(id, 'offline');
-          this.retryLater();
+          // It was not the connection then, for the others neither.
+          if (this.cannotPlayClips()) this.tryPassing();
+          else this.retryLater();
         }
       }
     } finally {
@@ -608,7 +629,11 @@ export class Finder {
     return this.refreshing;
   }
 
-  private stick(id: string, problem: 'no-clip' | 'offline'): void {
+  private cannotPlayClips(): boolean {
+    return !this.clipsCome && this.unreadable.size >= ENOUGH_UNREADABLE;
+  }
+
+  private stick(id: string, problem: 'no-clip' | 'offline' | 'cannot-play'): void {
     this.phases.set(id, 'stuck');
     this.deps.store.learn((ws) => patchSong(ws, id, { problem, askedOn: today() }));
   }

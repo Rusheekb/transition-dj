@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { filesFromDrop } from '../../lib/dropFiles';
 import { plural } from '../../lib/format';
 import { glide } from '../glide';
@@ -404,9 +404,8 @@ function Said({ covered }: { covered: boolean }) {
   }, [said, covered]);
   return (
     <p className="visually-hidden" role="status">
-      {shown.text}
       {/* The same words count as news when they are said twice. */}
-      {shown.n % 2 ? '\u00a0' : ''}
+      {`${shown.text}${shown.n % 2 ? '\u00a0' : ''}`}
     </p>
   );
 }
@@ -613,12 +612,13 @@ function Notices() {
   const { run } = useDesk();
   const { notice: told, tell } = useUi();
   const session = useSessionNews();
-  const { saved, undo } = useHistory();
+  const { saved, trouble, undo } = useHistory();
   const { current } = useWorkspace();
   const notice = told?.set === current ? told : null;
   // Anything done since would be taken back instead.
   const undoes = notice?.undo && notice.step === undo;
   const [warned, setWarned] = useState(false);
+  const [read, setRead] = useState(false);
   const [copied, setCopied] = useState(false);
   const troubles = session.fileTroubles();
   // Trouble with a file turns up long after it was dropped.
@@ -628,77 +628,86 @@ function Notices() {
     if (latest && latest !== known.current) run.say(latest);
     known.current = latest;
   }, [latest, run]);
+  const close = () => {
+    tell(null);
+    focusSoon('#play', '.set-name');
+  };
+  const copyList = () => void copySetList(session).then((ok) => (setCopied(ok), run.say(ok ? 'The set list is copied.' : 'The browser did not let this page copy.')));
   return (
     <div className="notices">
-      {notice && (
-        <div className={`notice ${notice.tone === 'bad' ? 'notice-bad' : ''}`}>
-          <div>
-            {notice.lines.map((line) => (
-              <p key={line}>{line}</p>
-            ))}
-            {(notice.offer || undoes) && (
-              <p className="notice-buttons">
-                {notice.offer && (
-                  <button type="button" className="button" onClick={notice.offer.go}>
-                    {notice.offer.label}
-                  </button>
-                )}
-                {undoes && (
-                  <button
-                    type="button"
-                    className="button"
-                    onClick={() => {
-                      run.undo();
-                      tell(null);
-                      focusSoon('#play', '.set-name');
-                    }}
-                  >
-                    Undo
-                  </button>
-                )}
-              </p>
-            )}
-          </div>
-          <button
-            type="button"
-            className="square-button"
-            aria-label="Close this message"
-            onClick={() => {
-              tell(null);
-              focusSoon('#play', '.set-name');
-            }}
-          >
-            <Icon name="cross" />
-          </button>
-        </div>
+      {trouble === 'later' && (
+        <Message bad>
+          <p>Your sets were saved by a newer version of this page. Load the page again to see them. Nothing you do before that is kept.</p>
+          <p className="notice-buttons">
+            <button type="button" className="button" onClick={() => window.location.reload()}>
+              Load the page again
+            </button>
+          </p>
+        </Message>
       )}
-      {!saved && !warned && currentSet(session.store.get()).order.length > 0 && (
-        <div className="notice notice-bad">
-          <div>
-            <p>This browser is not keeping your set. Copy the list before you close the page.</p>
+      {trouble === 'damaged' && !read && (
+        <Message bad onClose={() => setRead(true)}>
+          <p>The sets saved in this browser are damaged and could not be opened. If you have a saved copy of them, drop that file here.</p>
+        </Message>
+      )}
+      {notice && (
+        <Message bad={notice.tone === 'bad'} onClose={close}>
+          {notice.lines.map((line) => (
+            <p key={line}>{line}</p>
+          ))}
+          {(notice.offer || undoes) && (
             <p className="notice-buttons">
-              <button type="button" className="button" onClick={() => void copySetList(session).then((ok) => (setCopied(ok), run.say(ok ? 'The set list is copied.' : 'The browser did not let this page copy.')))}>
-                {copied ? 'Copied' : 'Copy the set list'}
-              </button>
+              {notice.offer && (
+                <button type="button" className="button" onClick={notice.offer.go}>
+                  {notice.offer.label}
+                </button>
+              )}
+              {undoes && (
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => {
+                    run.undo();
+                    close();
+                  }}
+                >
+                  Undo
+                </button>
+              )}
             </p>
-          </div>
-          <button type="button" className="square-button" aria-label="Close this message" onClick={() => setWarned(true)}>
-            <Icon name="cross" />
-          </button>
-        </div>
+          )}
+        </Message>
+      )}
+      {!saved && !warned && trouble !== 'later' && currentSet(session.store.get()).order.length > 0 && (
+        <Message bad onClose={() => setWarned(true)}>
+          <p>This browser is not keeping your set. Copy the list before you close the page.</p>
+          <p className="notice-buttons">
+            <button type="button" className="button" onClick={copyList}>
+              {copied ? 'Copied' : 'Copy the set list'}
+            </button>
+          </p>
+        </Message>
       )}
       {troubles.length > 0 && (
-        <div className="notice notice-bad">
-          <div>
-            {troubles.slice(0, 5).map((line, i) => (
-              <p key={i}>{line}</p>
-            ))}
-            {troubles.length > 5 && <p>And {troubles.length - 5} more.</p>}
-          </div>
-          <button type="button" className="square-button" aria-label="Close this message" onClick={() => session.forgetTroubles()}>
-            <Icon name="cross" />
-          </button>
-        </div>
+        <Message bad onClose={() => session.forgetTroubles()}>
+          {troubles.slice(0, 5).map((line, i) => (
+            <p key={i}>{line}</p>
+          ))}
+          {troubles.length > 5 && <p>And {troubles.length - 5} more.</p>}
+        </Message>
+      )}
+    </div>
+  );
+}
+
+function Message({ bad = false, onClose, children }: { bad?: boolean; onClose?: () => void; children: ReactNode }) {
+  return (
+    <div className={`notice ${bad ? 'notice-bad' : ''}`}>
+      <div>{children}</div>
+      {onClose && (
+        <button type="button" className="square-button" aria-label="Close this message" onClick={onClose}>
+          <Icon name="cross" />
+        </button>
       )}
     </div>
   );
@@ -730,8 +739,8 @@ function Aside() {
                 <button type="button" className="song-open" data-song={id} onClick={() => open({ kind: 'song', id })} aria-label={`${songName(song)}${song.artist ? `, by ${song.artist}` : ''}. ${numbers ? numberWords(song) : ''}${tag.text}. Open`}>
                   <Cover song={song} />
                   <span className="song-name">
-                    <strong>{songName(song)}</strong>
-                    {song.artist && <span>{song.artist}</span>}
+                    <strong translate="no">{songName(song)}</strong>
+                    {song.artist && <span translate="no">{song.artist}</span>}
                   </span>
                   {numbers && <Numbers song={song} />}
                   <span className={`song-tag song-tag-${tag.tone}`}>{tag.text}</span>

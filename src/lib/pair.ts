@@ -21,6 +21,8 @@ export interface SongNumbers {
   energy: number;
   /** How far the key can be relied on, 0–1. Left out: fully. */
   keyTrust?: number;
+  /** The same for the tempo. */
+  beatTrust?: number;
 }
 
 export type FitGrade = 'great' | 'good' | 'tricky' | 'hard';
@@ -34,8 +36,10 @@ export interface PairFit {
   tempoPercent: number;
   /** 'half' and 'double': the incoming song is counted at half or double time. */
   metric: 'same' | 'half' | 'double';
-  /** False when the tempos are too far apart to overlap the beats. */
+  /** False when the tempos are too far apart to overlap the beats, or one of them is not known. */
   beatMatch: boolean;
+  /** False when the beat of one of them is too hard to hear to go by its tempo. */
+  speedKnown: boolean;
   relation: KeyRelation;
   /** How far the keys can be relied on, 0–1: that of the less certain song. */
   keyTrust: number;
@@ -51,6 +55,9 @@ export const GRADE_NAME: Record<FitGrade, string> = { great: 'Great fit', good: 
 export const KEY_SURE = 0.7;
 /** What a pair scores for harmony when nobody knows: a little better than two random keys would. */
 const UNKNOWN_KEY_SCORE = 0.6;
+/** Below this the beat of a song is so hard to hear that its tempo is wrong about half the time. */
+export const BEAT_SURE = 0.3;
+const UNKNOWN_TEMPO_SCORE = 0.5;
 
 /** Beyond this the incoming song has to be stretched so far that it sounds wrong. */
 export const MAX_STRETCH_PERCENT = 10;
@@ -68,31 +75,34 @@ export function matchTempo(from: number, to: number): { rate: number; metric: Pa
 export function pairFit(a: SongNumbers, b: SongNumbers, keyLock = true): PairFit {
   const { rate, metric } = matchTempo(a.bpm, b.bpm);
   const tempoPercent = (rate - 1) * 100;
-  const beatMatch = Math.abs(tempoPercent) <= MAX_STRETCH_PERCENT;
+  const speedKnown = Math.min(a.beatTrust ?? 1, b.beatTrust ?? 1) >= BEAT_SURE;
+  const beatMatch = speedKnown && Math.abs(tempoPercent) <= MAX_STRETCH_PERCENT;
   const sounding = effectiveKey(b.key, beatMatch ? rate : 1, keyLock);
   const relation = keyRelation(a.key, sounding.key);
   const heard = relation.score * (1 - 0.6 * Math.min(1, Math.abs(sounding.detune) / 0.5));
   // A key taken from half a minute of sound is wrong about as often as not, so a doubtful one may neither make nor break a pair.
   const keyTrust = clamp(Math.min(a.keyTrust ?? 1, b.keyTrust ?? 1));
   const keyScore = keyTrust * heard + (1 - keyTrust) * UNKNOWN_KEY_SCORE;
-  const tempoScore = tempoScoreFor(tempoPercent) * (metric === 'same' ? 1 : 0.86);
+  const tempoScore = speedKnown ? tempoScoreFor(tempoPercent) * (metric === 'same' ? 1 : 0.86) : UNKNOWN_TEMPO_SCORE;
   const energyDelta = b.energy - a.energy;
   // A step or two either way is normal; a set only stumbles on a big jump, and a big drop is worse than a big lift.
   const energyScore = clamp(1 - 0.22 * Math.max(0, energyDelta - 2, -1.5 - energyDelta));
 
   let score = 100 * (0.42 * tempoScore + 0.38 * keyScore + 0.2 * energyScore);
   // One impossible ingredient cannot be averaged away by the others.
-  if (!beatMatch) score = Math.min(score, 45);
+  if (speedKnown && !beatMatch) score = Math.min(score, 45);
   else if (heard < 0.2 && keyTrust >= KEY_SURE) score = Math.min(score, 62);
   score = Math.round(clamp(score, 0, 100));
 
-  const tempoText = !beatMatch
-    ? `tempos too far apart (${formatBpm(a.bpm)} and ${formatBpm(b.bpm)} BPM)`
-    : metric !== 'same'
-      ? `${metric === 'half' ? 'half' : 'double'}-time feel, ${formatPercent(tempoPercent)}`
-      : Math.abs(tempoPercent) < 0.5
-        ? 'same tempo'
-        : `${formatPercent(tempoPercent)} tempo`;
+  const tempoText = !speedKnown
+    ? 'tempo hard to tell'
+    : !beatMatch
+      ? `tempos too far apart (${formatBpm(a.bpm)} and ${formatBpm(b.bpm)} BPM)`
+      : metric !== 'same'
+        ? `${metric === 'half' ? 'half' : 'double'}-time feel, ${formatPercent(tempoPercent)}`
+        : Math.abs(tempoPercent) < 0.5
+          ? 'same tempo'
+          : `${formatPercent(tempoPercent)} tempo`;
   const energyText = Math.abs(energyDelta) < 1 ? 'same energy' : `energy ${energyDelta > 0 ? '+' : '−'}${Math.abs(energyDelta)}`;
   return {
     score,
@@ -101,6 +111,7 @@ export function pairFit(a: SongNumbers, b: SongNumbers, keyLock = true): PairFit
     tempoPercent,
     metric,
     beatMatch,
+    speedKnown,
     relation,
     keyTrust,
     energyDelta,
@@ -304,6 +315,16 @@ function anchors(side: PairSide, role: 'out' | 'in'): Map<number, number> {
   return out;
 }
 
+/** How far bar lines come apart within an overlap whose ends fall together, in seconds. Only songs played by people do that. */
+function straying(a: TrackAnalysis, b: TrackAnalysis, i: number, j: number, bars: number): number {
+  if (a.steadyTempo && b.steadyTempo) return 0;
+  const [from, to] = [a.barTimes[i], b.barTimes[j]];
+  const rate = (b.barTimes[j + bars] - to) / (a.barTimes[i + bars] - from);
+  let most = 0;
+  for (let k = 1; k < bars; k++) most = Math.max(most, Math.abs(a.barTimes[i + k] - from - (b.barTimes[j + k] - to) / rate));
+  return most;
+}
+
 /** Find the bars to blend. Returns the best spot for each distinct place, best first. */
 function findSpots(a: PairSide, b: PairSide, lengths: number[], keyScore: number): Spot[] {
   const A = a.analysis;
@@ -340,7 +361,9 @@ function findSpots(a: PairSide, b: PairSide, lengths: number[], keyScore: number
         const phrasing = onPhraseA * onPhraseB;
         const length = L >= 8 ? (keyScore >= 0.55 ? 1 : 0.75) : keyScore >= 0.8 ? 0.85 : 1;
         const score = 0.29 * phrasing + 0.1 * lead + 0.13 * tail + 0.13 * clear + 0.14 * landing + 0.1 * leaving + 0.04 * lift + 0.02 * thin + 0.05 * drive;
-        spots.push({ i, j, bars: L, score: score * audible(leaving, landing) * (0.85 + 0.15 * length), midOverlap, bassOverlap });
+        // Two drums a sixtieth of a second apart still pass for one.
+        const together = 1 - 0.5 * clamp((straying(A, B, i, j, L) - 0.015) / 0.05);
+        spots.push({ i, j, bars: L, score: score * audible(leaving, landing) * together * (0.85 + 0.15 * length), midOverlap, bassOverlap });
       }
     }
   }
@@ -391,19 +414,22 @@ export function planPair(a: PairSide, b: PairSide, options: PairPlanOptions): Pa
   if (barCount(A) < 3 || barCount(B) < 3) return null;
   const length = options.length ?? 'long';
   const barSeconds = 240 / A.bpm;
+  const steady = A.steadyTempo && B.steadyTempo;
+  const told = Math.min(A.tempoConfidence, B.tempoConfidence) >= BEAT_SURE;
 
   // Two whole tracks, and time to listen: plan it the way the decks do.
-  if (!a.clip && !b.clip && options.style === 'auto' && length === 'long') {
+  if (!a.clip && !b.clip && options.style === 'auto' && length === 'long' && steady && told) {
     const { plans } = planTransitions(A, B, { keyLock: options.keyLock, exit: 'late' });
     if (plans.length) return { plan: plans[(options.spot ?? 0) % plans.length], spots: plans.length, leadBars: 4, tailBars: 4 };
   }
 
   const roughRate = A.bpm / B.bpm;
   const percent = (roughRate - 1) * 100;
-  const beatMatch = Math.abs(percent) <= MAX_STRETCH_PERCENT;
+  let style = options.style;
+  // A beat that is hard to hear cannot be lined up. Somebody who asks for a blend can put it right by ear.
+  const beatMatch = Math.abs(percent) <= MAX_STRETCH_PERCENT && (told || style === 'blend' || style === 'quick');
   const relation = keyRelation(A.key, effectiveKey(B.key, beatMatch ? roughRate : 1, options.keyLock).key);
 
-  let style = options.style;
   // An overlap at two different tempos is a train wreck whatever was asked for.
   if (!beatMatch && (style === 'auto' || style === 'blend' || style === 'quick')) style = 'echo';
   const overlap = style === 'auto' || style === 'blend' || style === 'quick';
@@ -413,10 +439,10 @@ export function planPair(a: PairSide, b: PairSide, options: PairPlanOptions): Pa
       : style === 'blend'
         ? [8, 6, 4]
         : length !== 'long'
-          ? shortShape(barSeconds)[1] === 4
+          ? shortShape(barSeconds)[1] === 4 && steady
             ? [4, 2]
             : [2, 4]
-          : Math.abs(percent) > 6 || relation.score < 0.45
+          : Math.abs(percent) > 6 || relation.score < 0.45 || !steady
             ? [4, 2]
             : [8, 4];
 

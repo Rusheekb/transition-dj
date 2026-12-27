@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { analysisClient } from './audio/analysisClient';
+import { LIBRARY_WORKER, analysisClient } from './audio/analysisClient';
 import { decodeFile, monoMix } from './audio/engine';
 import type { MusicalKey } from './lib/camelot';
 import { MAX_TRACK_MINUTES, MIN_TRACK_SECONDS, isTooLong, smallDevice } from './lib/device';
@@ -19,9 +19,6 @@ import {
 } from './lib/library';
 import { NoDecoder, readTags, type FileTags } from './lib/tags';
 import type { FrameFeatures, TrackAnalysis, WaveformData } from './lib/types';
-
-/** The worker the library import uses; decks use 0 and 1. */
-const LIBRARY_WORKER = 2;
 
 export interface ImportProgress {
   /** Files finished so far. */

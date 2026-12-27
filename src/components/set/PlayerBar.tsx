@@ -58,10 +58,12 @@ export function PlayerBar(props: Props) {
   const ref = useRef<HTMLElement>(null);
   const lost = useRef(false);
   useHeight(ref);
+  const { run } = useDesk();
   const { over, at } = useRunState();
   const { order } = currentSet(useWorkspace());
+  const asking = at && !over && run.asking();
   return (
-    <section className={`player ${props.wide ? 'player-wide' : 'player-narrow'}`} aria-label="Player" id="player" ref={ref}>
+    <section className={`player ${props.wide ? 'player-wide' : 'player-narrow'} ${asking ? 'player-asking' : ''}`} aria-label="Player" id="player" ref={ref}>
       <div className="player-inner">
         <FocusLost.Provider value={lost}>
           {over ? <TheEnd {...props} /> : at ? <Listening {...props} /> : <p className="player-empty">{order.length === 1 ? 'Add one more song to hear a transition.' : 'Two songs in the list make a transition.'}</p>}
@@ -131,7 +133,7 @@ export function Credits({ songs, short = false }: { songs: (Credited | undefined
         {short ? 'Apple Music:' : 'Listen on Apple Music:'}{' '}
         {clips.map((s) => (
           <a key={s.id} href={s.page} target="_blank" rel="noreferrer">
-            <span>{songName(s)}</span>
+            <span translate="no">{songName(s)}</span>
             <Icon name="out" size={11} />
           </a>
         ))}
@@ -345,12 +347,12 @@ function Listening(props: Props) {
           <FitMark fit={s.fit} />
         </p>
         <p className="player-pair">
-          <button type="button" className="player-song ink-a" onClick={() => openSong(0)} title="Wrong song? Look at it here">
+          <button type="button" className="player-song ink-a" translate="no" onClick={() => openSong(0)} title="Wrong song? Look at it here">
             {names[0]}
           </button>
           <Icon name="right" size={14} />
           <span className="visually-hidden">into</span>
-          <button type="button" className="player-song ink-b" onClick={() => openSong(1)} title="Wrong song? Look at it here">
+          <button type="button" className="player-song ink-b" translate="no" onClick={() => openSong(1)} title="Wrong song? Look at it here">
             {names[1]}
           </button>
         </p>

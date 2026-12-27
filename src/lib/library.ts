@@ -18,11 +18,12 @@ import { barCount } from './types';
  */
 
 /**
- * Bump when a saved analysis can no longer be trusted as it is.
- * 2: beats and bar lines are found differently, so corrections made to the old
- * ones would push the new ones out of place.
+ * Bump when a saved analysis can no longer be trusted as it is. The file is then
+ * measured again from its sound, and corrections made on a deck are forgotten.
+ * 2, 3: beats and bar lines are found differently, so corrections made to the
+ * old ones would push the new ones out of place. 3 also hears keys better.
  */
-export const FEATURE_VERSION = 2;
+export const FEATURE_VERSION = 3;
 
 const DB_NAME = 'transition-dj-library';
 const DB_VERSION = 1;

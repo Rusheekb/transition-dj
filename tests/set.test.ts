@@ -44,6 +44,10 @@ function apple(id: string, title: string, artist: string, more: Partial<FoundSon
 }
 const found = (song: FoundSong, more: Partial<Resolution> = {}): Resolution => ({ title: song.title, artist: song.artist, match: song, confidence: 0.95, check: false, others: [], problem: null, ...more });
 
+const raise = (message: string): never => {
+  throw new Error(message);
+};
+
 function memory(): Storage & { data: Map<string, string>; writes: number } {
   const data = new Map<string, string>();
   const store = {
@@ -419,6 +423,42 @@ describe('the store', () => {
     store.save();
     expect(store.saved).toBe(false);
     expect(currentSet(store.get()).order).toHaveLength(1);
+  });
+
+  it('puts aside what it cannot read, and says so', () => {
+    const disk = memory();
+    disk.setItem('transition-dj:sets', '{"v":1,"songs":{"a":{"title":"Glu');
+    const store = new SetStore(disk);
+    expect([store.isNew, store.trouble]).toEqual([true, 'damaged']);
+    store.learn((ws) => addSongs(ws, paste('Bicep - Glue')).ws);
+    store.save();
+    expect(disk.data.get('transition-dj:sets:damaged')).toBe('{"v":1,"songs":{"a":{"title":"Glu');
+    expect([new SetStore(disk).trouble, names(new SetStore(disk).get())]).toEqual([null, ['Glue']]);
+  });
+
+  it('leaves what it cannot read where it is when there is no room for a copy', () => {
+    const disk = memory();
+    disk.setItem('transition-dj:sets', 'half a text');
+    const store = new SetStore({ ...disk, setItem: (key, text) => (key.endsWith('damaged') ? raise('full') : disk.setItem(key, text)) });
+    store.learn((ws) => addSongs(ws, paste('Bicep - Glue')).ws);
+    store.save();
+    expect([store.saved, disk.data.get('transition-dj:sets')]).toEqual([false, 'half a text']);
+  });
+
+  it('never writes over what a later version of this page has saved', () => {
+    const later = JSON.stringify({ v: 2, everything: 'is different' });
+    // There when the page is opened, saved by another tab meanwhile, or saved while this tab was asleep and heard of nothing.
+    for (const when of ['before', 'meanwhile', 'asleep']) {
+      const disk = memory();
+      if (when === 'before') disk.setItem('transition-dj:sets', later);
+      const store = new SetStore(disk);
+      disk.setItem('transition-dj:sets', later);
+      store.act('Added', (ws) => addSongs(ws, paste('Bicep - Glue')).ws);
+      if (when === 'meanwhile') store.adopt(later);
+      store.save();
+      expect([when, store.trouble, store.saved, disk.data.get('transition-dj:sets')]).toEqual([when, 'later', false, later]);
+      expect(names(store.get())).toEqual(['Glue']);
+    }
   });
 
   it('follows another tab, but never over something unsaved here', () => {

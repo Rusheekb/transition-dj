@@ -35,13 +35,13 @@ class FakeOffline {
 
 const file = (id: string): AudioRef => ({ kind: 'file', id });
 const clip = (n: number): AudioRef => ({ kind: 'preview', url: `https://audio-ssl.itunes.apple.com/${n}.m4a` });
-const found = { audio: new Blob(['sound']), payload: {}, options: {} } as unknown as NonNullable<Awaited<ReturnType<ShelfDeps['openFile']>>>;
+const found = { audio: new Blob(['sound']), payload: {}, options: {}, outdated: false } as unknown as NonNullable<Awaited<ReturnType<ShelfDeps['openFile']>>>;
 /** A shelf as it is on a computer, or on a device with little memory. */
 async function shelf(openFile: ShelfDeps['openFile'] = async () => found, deviceMemory = 8) {
   vi.stubGlobal('navigator', { deviceMemory, hardwareConcurrency: 4 });
   vi.resetModules();
   const { Shelf } = await import('../src/audio/shelf');
-  return new Shelf({ openFile });
+  return new Shelf({ openFile, remeasured: () => ({}) });
 }
 const ends = (b: AudioBuffer) => [b.getChannelData(1)[0], b.getChannelData(1)[b.length - 1]];
 /** Counts how many of these are going on at the same time. */

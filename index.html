@@ -2,22 +2,31 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Transition DJ</title>
     <meta name="description" content="Paste a list of songs and hear each one go into the next, matched in speed and lined up on the bar. Keep the transitions that work, and try others where they don’t." />
     <meta
       name="claude:search"
       content="Transition DJ helps DJs plan a set. Paste song names, links or a playlist file, and it finds a clip of each song, puts them in an order that mixes well by tempo, Camelot key and energy, and plays every transition so you can keep it or try another song. Drop your own music files to mix whole songs, see two decks with waveforms and the best bar to mix on, keep a library, and get ideas for what to play next. Also known as a DJ set planner, playlist transition tester, harmonic mixing tool or transition planner."
     />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;700;800&family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap"
-      rel="stylesheet"
-    />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <!-- Goes away by itself as soon as the page is drawn. -->
+      <p id="no-start" hidden>This page did not start. Load it again. If that does not help, it needs a newer browser: Safari 15.4, Firefox 98, Chrome 93 or later.</p>
+    </div>
+    <noscript>This page needs JavaScript.</noscript>
+    <script>
+      // In words that old browsers know, because it is for them.
+      function noStart(e) {
+        var words = document.getElementById('no-start');
+        if (words && (!e || e.target === window || e.target.tagName === 'SCRIPT')) words.hidden = false;
+      }
+      addEventListener('error', noStart, true);
+    </script>
+    <script nomodule>
+      noStart();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

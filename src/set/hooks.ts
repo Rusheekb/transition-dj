@@ -4,6 +4,7 @@ import type { Workspace } from './model';
 import type { PlayerState } from './player';
 import type { Run, RunState } from './run';
 import type { Session } from './session';
+import type { SetStore } from './store';
 
 /** How the parts of the set page get at the set, the search and the sound. */
 
@@ -26,12 +27,13 @@ export function useWorkspace(): Workspace {
 }
 
 /** What Undo and Redo would do, and whether this browser keeps the set. */
-export function useHistory(): { undo: string | null; redo: string | null; saved: boolean } {
+export function useHistory(): { undo: string | null; redo: string | null } & Pick<SetStore, 'saved' | 'trouble'> {
   const { store } = useDesk().session;
   const undo = useSyncExternalStore(store.subscribe, () => store.undoLabel);
   const redo = useSyncExternalStore(store.subscribe, () => store.redoLabel);
   const saved = useSyncExternalStore(store.subscribe, () => store.saved);
-  return { undo, redo, saved };
+  const trouble = useSyncExternalStore(store.subscribe, () => store.trouble);
+  return { undo, redo, saved, trouble };
 }
 
 export function useRunState(): RunState {

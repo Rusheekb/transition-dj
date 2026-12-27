@@ -33,7 +33,7 @@ export type Problem =
   | 'unnamed';
 
 /** Problems that pass by themselves, so it is worth trying again. */
-export const PASSING: ReadonlySet<Problem | undefined> = new Set<Problem | undefined>(['busy', 'offline', 'unnamed']);
+export const PASSING: ReadonlySet<string | undefined> = new Set<string | undefined>(['busy', 'offline', 'unnamed'] satisfies Problem[]);
 
 export interface Resolution {
   /** The best name known: the catalogue's once matched, otherwise the one that came with the link or text. */

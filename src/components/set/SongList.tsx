@@ -4,7 +4,7 @@ import { formatBpm } from '../../lib/format';
 import { numbersFit } from '../../set/arrange';
 import { useDesk, useFinder, usePlayerState, useRunState, useSessionNews, useWorkspace } from '../../set/hooks';
 import { currentSet, ownFiles, pairKey, secondChoices, type SetSong } from '../../set/model';
-import { VERDICT_WORDS, keySure, numberWords, reasons, songName, songTag, verdictWords, type Tag } from '../../set/words';
+import { VERDICT_WORDS, keySure, numberWords, reasons, songName, songTag, speedSure, verdictWords, type Tag } from '../../set/words';
 import { KeyChip } from '../bits';
 import { glide } from '../glide';
 import { FitMark } from './FitMark';
@@ -30,12 +30,14 @@ export function Cover({ song }: { song: SetSong | undefined }) {
 export function Numbers({ song }: { song: SetSong }) {
   if (song.bpm === undefined && !song.key) return null;
   const sure = keySure(song);
+  const fast = speedSure(song);
   return (
     <span className={`song-numbers ${song.numbers === 'measured' ? '' : 'song-numbers-told'}`}>
       {song.bpm !== undefined && (
-        <span className="mono">
+        <span className={`mono ${fast ? '' : 'key-doubt'}`} title={fast ? undefined : 'A guess: the beat is hard to hear here'}>
           {formatBpm(song.bpm)}
           <span className="visually-hidden"> BPM</span>
+          {!fast && <span aria-label="uncertain">?</span>}
         </span>
       )}
       {song.key && (
@@ -141,8 +143,8 @@ const Row = memo(function Row({ song, number, total, tag, numbers, part, onOpen,
       >
         <Cover song={song} />
         <span className="song-name">
-          <strong>{songName(song)}</strong>
-          {song.artist && <span>{song.artist}</span>}
+          <strong translate="no">{songName(song)}</strong>
+          {song.artist && <span translate="no">{song.artist}</span>}
         </span>
         {numbers && <Numbers song={song} />}
         <span className={`song-tag song-tag-${tag.tone}`}>{tag.text}</span>
@@ -328,8 +330,8 @@ function Tried({ song, join }: { song: SetSong; join: React.ReactNode }) {
       <div className="tried-song">
         <Cover song={song} />
         <span className="song-name">
-          <strong>{songName(song)}</strong>
-          {song.artist && <span>{song.artist}</span>}
+          <strong translate="no">{songName(song)}</strong>
+          {song.artist && <span translate="no">{song.artist}</span>}
         </span>
         <span className="tried-note">Nothing has changed yet. “Works” puts it in this place.</span>
       </div>

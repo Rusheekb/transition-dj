@@ -292,7 +292,7 @@ export function Recommendations({ catalog, catalogError, deckA, deckB, keyLock, 
                       </span>
                     )}
                     <div className="rec-main">
-                      <strong>{r.song.title}</strong>
+                      <strong translate="no">{r.song.title}</strong>
                       <span>{[r.song.artist, r.song.year ? String(r.song.year) : '', r.song.subgenre].filter(Boolean).join(' · ')}</span>
                     </div>
                     <div className="rec-facts">

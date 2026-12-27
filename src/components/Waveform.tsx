@@ -52,7 +52,7 @@ export function Waveform({ deck, wave, analysis, highlight, getPosition, playing
 
       // Section strip: one block per section, brighter where the track is fuller.
       const top = WAVE_HEIGHT + 4;
-      ctx.font = '600 10px "Instrument Sans", system-ui, sans-serif';
+      ctx.font = '600 10px "Instrument Sans Variable", system-ui, sans-serif';
       ctx.textBaseline = 'middle';
       for (const s of analysis.sections) {
         const a = x(analysis.barTimes[s.startBar]);

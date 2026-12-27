@@ -60,6 +60,9 @@ export class NoSound extends Error {
   }
 }
 
+/** The clip has come, and this browser can make nothing of it. */
+export class Unreadable extends NoSound {}
+
 /**
  * The one switch for playing Apple's clips. Turned off, songs are still found
  * and linked, and everything can be played from the person's own files.

@@ -44,7 +44,7 @@ export interface Section {
 }
 
 export interface KeyEstimate extends MusicalKey {
-  /** 0–1: how far the winning key stands clear of the runner-up. */
+  /** The chance that this is the key, 0–1. */
   confidence: number;
   alternative: MusicalKey;
 }
@@ -60,12 +60,12 @@ export interface AnalysisOptions {
 
 export interface TrackAnalysis {
   duration: number;
-  /** 0–1: how far the chosen first beat of the bar stands clear of the other three. */
+  /** The chance that bars begin where they are drawn, 0–1. One in four would be a guess, and half the time is not certain. */
   barConfidence: number;
   bpm: number;
   /** True when one fixed tempo fits the whole track (most electronic music). */
   steadyTempo: boolean;
-  /** 0–1 strength of the tempo estimate. */
+  /** How plainly the beat can be heard, 0–1. About half of the tempos below 0.3 are wrong. */
   tempoConfidence: number;
   key: KeyEstimate;
   /** 1–10, in the spirit of DJ-software energy ratings. */

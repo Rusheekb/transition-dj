@@ -8,10 +8,11 @@ For that their numbers have to be known. They come from two places:
   * Wikidata (https://www.wikidata.org), where property P2850 is an artist's
     number at Apple. Its data is free to use (CC0).
   * Apple's own service, for the many DJs and producers Wikidata has no number
-    for: the best known of them are searched for by name, the compilations of
-    dance labels name everybody who is on them, and the lists of dance artists
-    name the people they made records with. One request at a time, with pauses,
-    which is what Apple asks for.
+    for: the sets that DJs have published name everybody who is played in them,
+    and so do the compilations of dance labels. The best known who are still
+    missing are searched for by name, and the lists of dance artists name the
+    people they made records with. One request at a time, with pauses, which is
+    what Apple asks for.
 
 Usage:
     python3 scripts/build_artists.py path/to/work-folder [minutes for Apple's service]
@@ -62,6 +63,9 @@ Reggaeton|Latin hits|Dembow|Baile funk|Afrobeats|Dancehall|Reggae classics|K-pop
 """
 # Of the compilations found for each of them, this many are read, those by various artists first.
 READ = 20
+# Albums that are a DJ's set, and how many of each DJ's are read.
+SET = re.compile(r"\bDJ mix\b|\bmixed\b|\bDJ[ -]*kicks\b|\bboiler room\b|\bfabric|\bessential mix\b|\bglobal underground\b|\bbalance\b", re.I)
+SETS = 8
 # People who are played in clubs and whom this table must not be without. Those who turn up nowhere else are searched for by name.
 DJS = """
 Fisher|Chris Lake|Dom Dolla|John Summit|Mau P|James Hype|Vintage Culture|Meduza|Gorgon City|Camelphat|Solardo|Michael Bibi|Hot Since 82|Jamie Jones
@@ -190,13 +194,14 @@ def find_names(state, nameless, seen, end, save):
         print(f"{name}: {'found' if plain(name) in {plain(r.get('artistName', '')) for r in found} else 'not there'}, {len(waiting)} to go", flush=True)
 
 
-def from_apple(work, seeds, nameless, minutes):
+def from_apple(work, seeds, djs, number_of, nameless, minutes):
     """
-    First `nameless`, a list of names without a number, are searched for. Then come the compilations, and the people
-    who made records with the seeds and with those on the compilations, the most connected first.
+    First come the sets of `djs`, a list of names. Then `nameless`, names without a number, are searched for. Then come
+    the compilations, and the people who made records with the seeds and with those on the compilations, the most
+    connected first.
     """
     path = work / "apple.json"
-    state = {"listed": [], "seen": {}, "genres": {}, "artists": {}, "terms": [], "albums": [], "searched": []}
+    state = {"listed": [], "seen": {}, "genres": {}, "artists": {}, "terms": [], "albums": [], "searched": [], "played": []}
     if path.exists():
         state.update(json.loads(path.read_text(encoding="utf-8")))
     listed = set(state["listed"])
@@ -208,7 +213,50 @@ def from_apple(work, seeds, nameless, minutes):
         now = {**state, "listed": sorted(listed), "albums": sorted(albums), "seen": seen, "genres": genres}
         path.write_text(json.dumps(now), encoding="utf-8")
 
-    find_names(state, nameless, seen, time.time() + minutes * 60 / 2, save)
+    def read_albums(numbers):
+        """Everybody who is on these albums."""
+        for i in range(0, len(numbers), AT_ONCE):
+            on_it = set()
+            for row in lookup(id=",".join(numbers[i : i + AT_ONCE]), entity="song", limit=200):
+                if row.get("kind") == "song" and row.get("artistId"):
+                    number = str(row["artistId"])
+                    on_it.add((row.get("collectionId"), number))
+                    genres[number][row.get("primaryGenreName", "")] += 1
+            for _, number in on_it:
+                seen[number] += 1
+        albums.update(numbers)
+
+    def ask_names():
+        """What they are called when they are not in company."""
+        unnamed = [n for n in seen if n not in state["artists"]]
+        for i in range(0, len(unnamed), 150):
+            for row in lookup(id=",".join(unnamed[i : i + 150])):
+                if row.get("wrapperType") == "artist":
+                    state["artists"][str(row["artistId"])] = [row.get("artistName", ""), row.get("primaryGenreName", "")]
+            save()
+        print(len(unnamed), "names asked for", flush=True)
+
+    def read_sets(end):
+        """A set says by whom everything in it is. DJs who are found that way have sets of their own."""
+        while time.time() < end:
+            called = {plain(name): number for number, (name, _) in state["artists"].items()}
+            some = [n for name in djs if (n := number_of(name) or called.get(plain(name))) and n not in state["played"]][:AT_ONCE]
+            if not some:
+                break
+            sets = defaultdict(list)
+            for row in lookup(id=",".join(some), entity="album", limit=200):
+                if row.get("trackCount", 0) >= 8 and SET.search(row.get("collectionName", "")) and str(row["collectionId"]) not in albums:
+                    sets[row.get("artistId")].append(str(row["collectionId"]))
+            read_albums([album for theirs in sets.values() for album in theirs[:SETS]])
+            state["played"] += some
+            save()
+            print(f"{len(state['played'])} DJs, {len(albums)} albums, {len(seen)} people named in all", flush=True)
+            if len(some) < AT_ONCE or len(state["played"]) % 100 == 0:
+                ask_names()
+
+    # A quarter of the time each for the sets and the names, and half of it for everything else.
+    read_sets(time.time() + minutes * 60 / 4)
+    find_names(state, nameless, seen, time.time() + minutes * 60 / 4, save)
     end = time.time() + minutes * 60 / 2
     for term in [t.strip() for t in re.split(r"[|\n]", COMPILATIONS) if t.strip()]:
         if term in state["terms"] or time.time() > end:
@@ -221,16 +269,7 @@ def from_apple(work, seeds, nameless, minutes):
         some = [a for a in found if a.get("trackCount", 0) >= 8 and str(a.get("collectionId")) not in albums]
         some.sort(key=lambda a: a.get("artistName") != "Various Artists")
         numbers = [str(a["collectionId"]) for a in some[:READ]]
-        for i in range(0, len(numbers), AT_ONCE):
-            on_it = set()
-            for row in lookup(id=",".join(numbers[i : i + AT_ONCE]), entity="song", limit=200):
-                if row.get("kind") == "song" and row.get("artistId"):
-                    number = str(row["artistId"])
-                    on_it.add((row.get("collectionId"), number))
-                    genres[number][row.get("primaryGenreName", "")] += 1
-            for _, number in on_it:
-                seen[number] += 1
-        albums.update(numbers)
+        read_albums(numbers)
         state["terms"].append(term)
         save()
         print(f"{term}: {len(numbers)} compilations, {len(seen)} people named in all", flush=True)
@@ -262,16 +301,6 @@ def from_apple(work, seeds, nameless, minutes):
         listed.update(some)
         save()
         print(f"{len(listed)} lists read, {len(seen)} people named in them, {len(newcomers)} worth a look", flush=True)
-
-    def ask_names():
-        """What they are called when they are not in company."""
-        unnamed = [n for n in seen if n not in state["artists"]]
-        for i in range(0, len(unnamed), 150):
-            for row in lookup(id=",".join(unnamed[i : i + 150])):
-                if row.get("wrapperType") == "artist":
-                    state["artists"][str(row["artistId"])] = [row.get("artistName", ""), row.get("primaryGenreName", "")]
-            save()
-        print(len(unnamed), "names asked for", flush=True)
 
     ask_names()
     return {n: (*state["artists"][n], seen[n]) for n in state["artists"]}
@@ -311,7 +340,7 @@ def main():
     first = [re.split(r", | & | feat\.? | x | with ", s[1])[0] for s in sorted(songs, key=lambda s: -s[6])]
     djs = [n.strip() for n in re.split(r"[|\n]", DJS) if n.strip()]
     nameless = list(dict.fromkeys(n for n in djs + first[:4000] if not number_of(n)))
-    apple = from_apple(work, seeds, nameless, minutes)
+    apple = from_apple(work, seeds, djs, number_of, nameless, minutes)
 
     wanted = {plain(s[1]) for s in songs}
     table = defaultdict(list)

@@ -175,7 +175,7 @@ export function App({ saved = {} }: { saved?: SavedState }) {
         Skip to the page
       </a>
       <header className="masthead">
-        <a className="wordmark" href="#set">
+        <a className="wordmark" href="#set" translate="no">
           Transition<span>DJ</span>
         </a>
         <button type="button" className="button masthead-menu" aria-expanded={menu} aria-controls="masthead-nav" onClick={() => setMenu(!menu)}>

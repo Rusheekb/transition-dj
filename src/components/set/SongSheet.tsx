@@ -7,7 +7,7 @@ import type { FoundSong } from '../../lib/sources/apple';
 import { useDesk, useFinder, usePlayerState, useRunState, useSessionNews, useWorkspace } from '../../set/hooks';
 import { currentSet, isTempo, patchSong, pin, splitPair, type SetSong } from '../../set/model';
 import { pressedTwice } from '../../set/press';
-import { NOT_FOUND_YET, doubtWords, problemWords, songName, songTag } from '../../set/words';
+import { NOT_FOUND_YET, doubtWords, problemWords, songName, songTag, speedSure } from '../../set/words';
 import { focusSoon, idleWhen } from './focus';
 import { Icon } from './icons';
 import { Sheet } from './Sheet';
@@ -537,7 +537,7 @@ function Corrections({ id }: { id: string }) {
       <h3>Put the numbers right</h3>
       <div className="sheet-actions">
         <div className="field">
-          <span>Speed</span>
+          <span>Speed{speedSure(song) ? '' : ' (a guess)'}</span>
           <span className="segmented" role="group" aria-label="Speed">
             {([0.5, 1, 2] as const).filter((c) => c === count || isTempo((song.bpm! / count) * c)).map((c) => (
               <button key={c} type="button" className={count === c ? 'on' : ''} aria-pressed={count === c} onClick={() => finder.fix(id, { count: c === 1 ? undefined : c })}>

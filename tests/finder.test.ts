@@ -3,12 +3,12 @@ import type { AudioRef, ReadySong } from '../src/audio/shelf';
 import { readIntake, type IntakeSong } from '../src/lib/intake';
 import type { LibraryTrack } from '../src/lib/library';
 import type { Resolution } from '../src/lib/resolve';
-import type { FoundSong } from '../src/lib/sources/apple';
+import { Unreadable, type FoundSong } from '../src/lib/sources/apple';
 import { Finder, type FinderDeps } from '../src/set/finder';
 import { addSongs, currentSet, fromIntake, notePair, pairKey, patchSong, removeSong } from '../src/set/model';
 import { SetStore } from '../src/set/store';
 
-const measuredAs = (bpm: number) => ({ side: { analysis: { bpm, key: { pc: 9, mode: 'minor' }, energy: 6 }, phrase: 0, clip: true }, gain: 0 }) as unknown as ReadySong;
+const measuredAs = (bpm: number) => ({ side: { analysis: { bpm, key: { pc: 9, mode: 'minor', confidence: 0.6 }, energy: 6, barConfidence: 0.5, tempoConfidence: 1 }, phrase: 0, clip: true }, gain: 0 }) as unknown as ReadySong;
 
 function recording(id: string, title: string, artist: string, more: Partial<FoundSong> = {}): FoundSong {
   return { id, title, artist, album: '', artwork: null, preview: `https://audio-ssl.itunes.apple.com/${id}.m4a`, page: `https://music.apple.com/us/song/${id}`, explicit: false, country: 'us', playable: true, ...more };
@@ -20,7 +20,7 @@ function world(text: string, { quick = false, ...more }: Partial<FinderDeps> & {
   store.act('Added', (ws) => addSongs(ws, readIntake(text).songs.map(fromIntake)).ws);
   const lookups: { title: string; urgent: boolean; deep: boolean; answer: (r: Partial<Resolution>) => void }[] = [];
   const quickly: { title: string; urgent: boolean; answer: (r: Partial<Resolution> | null) => void }[] = [];
-  const measures: { url: string; done: (bpm?: number) => void; fail: () => void }[] = [];
+  const measures: { url: string; done: (bpm?: number) => void; fail: (why?: Error) => void }[] = [];
   const dropped: string[] = [];
   const byIds = vi.fn(async (ids: string[]) => new Map(ids.map((id) => [id, recording(id, `Song ${id}`, 'Someone')])));
   let next = 100;
@@ -43,7 +43,7 @@ function world(text: string, { quick = false, ...more }: Partial<FinderDeps> & {
     },
     shelf: {
       measure: (ref: AudioRef) =>
-        new Promise((resolve, reject) => measures.push({ url: ref.kind === 'preview' ? ref.url : `${ref.kind}:${ref.id}`, done: (bpm = 124) => resolve(measuredAs(bpm)), fail: () => reject(new Error('gone')) })),
+        new Promise((resolve, reject) => measures.push({ url: ref.kind === 'preview' ? ref.url : `${ref.kind}:${ref.id}`, done: (bpm = 124) => resolve(measuredAs(bpm)), fail: (why = new Error('gone')) => reject(why) })),
       drop: (ref: AudioRef) => void dropped.push(ref.kind === 'preview' ? ref.url : ref.id),
     },
     apple: { byIds, waiting: 0 },
@@ -164,6 +164,31 @@ describe('finding a whole pasted list', () => {
     w.measures[1].done();
     await settle();
     expect(w.finder.phase(w.order()[0])).toBe('ready');
+  });
+
+  it('knows a browser that cannot play clips at all from a bad connection, and leaves it in peace', async () => {
+    const w = world(list(6));
+    w.finder.start();
+    for (let i = 0; i < 6; i++) {
+      await settle();
+      w.lookups[i].answer({});
+    }
+    await settle();
+    const problems = () => w.order().map((id) => w.store.get().songs[id].problem);
+    // One may be damaged, and two.
+    for (const m of w.measures.slice(0, 2)) m.fail(new Unreadable('not a sound'));
+    await settle();
+    expect(problems().slice(0, 2)).toEqual(['offline', 'offline']);
+    w.measures[2].fail(new Unreadable('not a sound'));
+    await settle();
+    for (const m of w.measures.slice(3)) m.fail(new Unreadable('not a sound'));
+    await settle();
+    expect(problems()).toEqual(Array(6).fill('cannot-play'));
+    expect(w.finder.toCheck()).toEqual([]);
+    const asked = w.measures.length;
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect([w.measures.length, w.byIds.mock.calls.length]).toEqual([asked, 0]);
+    expect(asked).toBeLessThanOrEqual(6);
   });
 
   it('ignores an answer for a song that has been removed', async () => {

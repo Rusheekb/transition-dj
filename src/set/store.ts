@@ -9,6 +9,8 @@ import { currentSet, emptyWorkspace, readWorkspace, tidy, touchSet, type DjSet, 
  */
 
 const KEY = 'transition-dj:sets';
+/** What was there and could not be read, for whoever can repair it. */
+const DAMAGED_KEY = `${KEY}:damaged`;
 const UNDO_LIMIT = 100;
 const SAVE_AFTER_MS = 300;
 
@@ -43,6 +45,17 @@ function browserStorage(): Storage | null {
   }
 }
 
+/** What a text holds that was saved, or whether a later version of this page saved it, which goes by a higher number. */
+function readSaved(raw: string): Workspace | 'later' | null {
+  try {
+    const data: unknown = JSON.parse(raw);
+    const v = (data as { v?: unknown } | null)?.v;
+    return typeof v === 'number' && v > 1 ? 'later' : readWorkspace(data);
+  } catch {
+    return null;
+  }
+}
+
 export class SetStore {
   private ws: Workspace;
   private listeners = new Set<() => void>();
@@ -53,6 +66,10 @@ export class SetStore {
   private lastSaved: string | null = null;
   /** False when the browser would not keep the last save. */
   saved = true;
+  /** What is wrong with the sets that are saved in this browser: a later version of this page has saved them, or they cannot be read. */
+  trouble: 'later' | 'damaged' | null = null;
+  /** Nothing is saved, because that would destroy what is there. */
+  private locked = false;
   /** The mark of the step that was last undone or redone. */
   returned: unknown = undefined;
   /** Called when songs may have become others than they were: after undoing, and when another tab has saved. */
@@ -160,13 +177,38 @@ export class SetStore {
   }
 
   private load(): Workspace | null {
+    let raw: string | null;
     try {
-      const raw = this.storage?.getItem(KEY) ?? null;
-      const ws = raw ? readWorkspace(JSON.parse(raw)) : null;
-      if (ws) this.lastSaved = raw;
-      return ws;
+      raw = this.storage?.getItem(KEY) ?? null;
     } catch {
       return null;
+    }
+    if (!raw) return null;
+    const saved = readSaved(raw);
+    if (saved === 'later') this.makeWay();
+    else if (saved) {
+      this.lastSaved = raw;
+      return saved;
+    } else {
+      this.trouble = 'damaged';
+      this.locked = !this.putAside(raw);
+    }
+    return null;
+  }
+
+  /** A later version of this page has saved in this browser. This one must not write over that. */
+  private makeWay(): void {
+    this.trouble = 'later';
+    this.locked = true;
+  }
+
+  private putAside(raw: string): boolean {
+    try {
+      // The longer one has more in it.
+      if ((this.storage!.getItem(DAMAGED_KEY)?.length ?? 0) < raw.length) this.storage!.setItem(DAMAGED_KEY, raw);
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -177,6 +219,10 @@ export class SetStore {
     const before = this.saved;
     try {
       if (!this.storage) throw new Error('no storage');
+      // Another tab may have saved while this one was asleep.
+      const there = this.storage.getItem(KEY);
+      if (there && there !== this.lastSaved && readSaved(there) === 'later') this.makeWay();
+      if (this.locked) throw new Error('not to be written over');
       const text = JSON.stringify(tidy(this.ws));
       if (text !== this.lastSaved) this.storage.setItem(KEY, text);
       this.lastSaved = text;
@@ -189,14 +235,13 @@ export class SetStore {
 
   /** Another tab saved. Take its version, unless this tab has something of its own that is not saved yet. */
   adopt(raw: string | null): void {
-    if (raw === null || raw === this.lastSaved || this.timer) return;
-    let ws: Workspace | null = null;
-    try {
-      ws = readWorkspace(JSON.parse(raw));
-    } catch {
-      return;
+    if (raw === null || raw === this.lastSaved) return;
+    const ws = readSaved(raw);
+    if (ws === 'later') {
+      this.makeWay();
+      this.tell();
     }
-    if (!ws) return;
+    if (!ws || ws === 'later' || this.timer) return;
     this.lastSaved = raw;
     this.borrowed = true;
     // Keep looking at the same set as before, if it still exists.

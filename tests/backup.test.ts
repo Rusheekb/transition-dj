@@ -573,7 +573,7 @@ describe('opening a copy', () => {
       // The third file is in this browser as well.
       if (ref.kind === 'file' && name !== 'a-2') throw new Error('That file is no longer in your library.');
       measured.push(name);
-      return { side: { analysis: { bpm: 124, key: { pc: 9, mode: 'minor', confidence: 1 }, energy: 6, barConfidence: 1 } }, gain: 0 } as unknown as ReadySong;
+      return { side: { analysis: { bpm: 124, key: { pc: 9, mode: 'minor', confidence: 1 }, energy: 6, barConfidence: 1, tempoConfidence: 1 } }, gain: 0 } as unknown as ReadySong;
     });
     const shop = (id: string, title: string): FoundSong => ({ id, title, artist: 'B', album: '', artwork: null, preview: `clip-${id}`, page: '', explicit: false, country: 'us', playable: true });
     const resolve = vi.fn(async ({ title }: { title: string }): Promise<Resolution> => ({ title, artist: '', match: title === 'Two' ? shop('12', title) : null, confidence: 1, check: false, others: [], problem: title === 'Two' ? null : 'not-found' }));

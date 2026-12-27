@@ -1,7 +1,8 @@
 import { camelotLabel, type RelationId } from '../lib/camelot';
 import { formatBpm } from '../lib/format';
 import { SERVICE_NAME, type ParsedLink } from '../lib/intake';
-import { KEY_SURE, type PairFit } from '../lib/pair';
+import { BEAT_SURE, KEY_SURE, type PairFit } from '../lib/pair';
+import { numbersOf } from './arrange';
 import type { FileReport } from './session';
 import type { Report } from './bring';
 import type { Phase, Progress } from './finder';
@@ -40,6 +41,7 @@ export function keyWords(fit: PairFit): string {
 
 /** How the incoming song's speed has to change. */
 export function speedWords(fit: PairFit): string {
+  if (!fit.speedKnown) return 'speed hard to tell';
   if (!fit.beatMatch) return 'speeds too far apart to blend';
   const by = Math.round(Math.abs(fit.tempoPercent));
   const change = by === 0 ? '' : `${by}% ${fit.tempoPercent > 0 ? 'faster' : 'slower'}`;
@@ -98,6 +100,8 @@ function problemTag(song: SetSong): string {
       return 'No name yet';
     case 'offline':
       return 'Did not load';
+    case 'cannot-play':
+      return 'Cannot be played';
     default:
       return 'No clip';
   }
@@ -119,6 +123,8 @@ export function problemWords(song: SetSong): string {
       return `${service} did not answer, so this page does not know the name of this song yet. It asks again by itself. You can also type the name.`;
     case 'offline':
       return song.audio ? 'The clip did not load. Check your connection and try again.' : 'Apple’s song search cannot be reached from here. Your own files still work.';
+    case 'cannot-play':
+      return 'This browser cannot play Apple’s clips. Use your own file, or open this page in another browser.';
     default:
       return 'Apple has no clip of this song. Pick another version, or use your own file.';
   }
@@ -168,9 +174,11 @@ export function askWords(a: string, b: string, { short = false, trying = false }
 /** The limit is the same as for the words of a fit, so that a key without a question mark never stands beside "probably". */
 export const keySure = (song: SetSong): boolean => song.numbers !== 'measured' || (song.keyTrust ?? 1) >= KEY_SURE;
 
+export const speedSure = (song: SetSong): boolean => (numbersOf(song)?.beatTrust ?? 1) >= BEAT_SURE;
+
 /** The speed and key of a song for somebody who hears them read out: "125 BPM, key 10B, uncertain. " */
 export function numberWords(song: SetSong): string {
-  const words = [song.bpm !== undefined && `${formatBpm(song.bpm)} BPM`, song.key && `key ${camelotLabel(song.key)}${keySure(song) ? '' : ', uncertain'}`].filter(Boolean);
+  const words = [song.bpm !== undefined && `${formatBpm(song.bpm)} BPM${speedSure(song) ? '' : ', uncertain'}`, song.key && `key ${camelotLabel(song.key)}${keySure(song) ? '' : ', uncertain'}`].filter(Boolean);
   return words.length ? `${words.join(', ')}. ` : '';
 }
 

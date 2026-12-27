@@ -112,6 +112,38 @@ describe('planning a transition between two clips', () => {
     expect(planPair(a.side, b.side, { keyLock: true, style: 'blend' })!.plan.bars).toBeGreaterThanOrEqual(6);
   });
 
+  it('does not line up a beat that is too hard to hear, unless somebody asks for it', () => {
+    const [a, b] = [clips.find((c) => c.cut.spec.id === 'glasshouse')!.side, clips.find((c) => c.cut.spec.id === 'northern-line')!.side];
+    const vague = { ...b, analysis: { ...b.analysis, tempoConfidence: 0.1 } };
+    for (const [from, to] of [[a, vague], [vague, a]]) {
+      expect(planPair(from, to, { keyLock: true, style: 'auto' })!.plan).toMatchObject({ bars: 0, technique: 'echo-out', rate: 1 });
+      expect(planPair(from, to, { keyLock: true, style: 'blend' })!.plan.bars).toBeGreaterThan(0);
+    }
+  });
+
+  it('overlaps songs that were played by hand only briefly, and where they run together', () => {
+    const sides = clips.map((c) => c.side);
+    const pairs = sides.flatMap((a) => sides.map((b) => ({ a, b, plan: planPair(a, b, { keyLock: true, style: 'auto' })?.plan })));
+    const { a, b } = pairs.find(({ a, b, plan }) => a.analysis.bpm !== b.analysis.bpm && plan?.bars === 8)!;
+    // A drummer who pushes for eight bars and drags for the next eight.
+    const wander = (t: number) => t + 0.08 * Math.sin((2 * Math.PI * t) / 23) ** 3;
+    const { barTimes, beats } = b.analysis;
+    const played = { ...b, analysis: { ...b.analysis, steadyTempo: false, barTimes: barTimes.map(wander), beats: beats.map(wander) } };
+    const middle = ({ plan }: NonNullable<ReturnType<typeof planPair>>) => {
+      let most = 0;
+      for (let k = 1; k < plan.bars; k++) {
+        const there = a.analysis.barTimes[plan.aStartBar + k] - plan.aStart;
+        const here = (played.analysis.barTimes[plan.bStartBar + k] - plan.bStart) / plan.rate;
+        most = Math.max(most, Math.abs(there - here));
+      }
+      return most;
+    };
+    const long = planPair(a, played, { keyLock: true, style: 'auto' })!;
+    expect(long.plan.bars).toBeLessThanOrEqual(4);
+    expect(middle(long)).toBeLessThan(0.02);
+    expect(planPair(a, played, { keyLock: true, style: 'auto', length: 'short' })!.plan.bars).toBe(2);
+  });
+
   it('keeps a short audition short, with both songs heard on their own', () => {
     for (const a of clips) {
       for (const b of clips) {

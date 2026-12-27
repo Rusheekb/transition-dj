@@ -85,8 +85,8 @@ export function FollowList() {
                 </span>
                 <Cover song={song} />
                 <span className="song-name">
-                  <strong>{songName(song)}</strong>
-                  {song.artist && <span>{song.artist}</span>}
+                  <strong translate="no">{songName(song)}</strong>
+                  {song.artist && <span translate="no">{song.artist}</span>}
                 </span>
                 <span className="follow-fit">
                   <FitMark fit={fit} />
@@ -178,8 +178,8 @@ function Ideas({ from }: { from: string }) {
                       <Icon name="play" size={14} />
                     </span>
                     <span className="song-name">
-                      <strong>{idea.title}</strong>
-                      <span>{idea.artist}</span>
+                      <strong translate="no">{idea.title}</strong>
+                      <span translate="no">{idea.artist}</span>
                     </span>
                     <span className="follow-fit">
                       <FitMark fit={fit} />
