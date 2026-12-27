@@ -780,10 +780,20 @@ export class Run {
     const p = this.deps.player.progress();
     if (p && p.elapsed >= p.inAt) return at;
     this.justEnded = null;
+    // Somebody has taken its songs apart since then.
+    if (!this.stands(before)) return at;
     this.heading = before.trying ? 'other' : 'on';
     this.set({ ...before, over: false, exhausted: false });
     if (before.at) this.remark(`That was about “${this.name(before.at.from)}” into “${this.name(before.at.to)}”.`, 'Noted for the one before.');
     return before.at;
+  }
+
+  /** Whether the songs are still where they were heard: one after the other, or one that was tried in that place. */
+  private stands({ at, trying }: Pick<RunState, 'at' | 'trying'>): boolean {
+    const ws = this.deps.store.get();
+    const { order } = currentSet(ws);
+    const i = at ? order.indexOf(at.from) : -1;
+    return i >= 0 && (trying ? ws.songs[at!.to] !== undefined : order[i + 1] === at!.to);
   }
 
   /** A press that comes too soon after the one before to be about what has begun since. */

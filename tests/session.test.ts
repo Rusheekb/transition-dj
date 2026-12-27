@@ -10,7 +10,7 @@ import { analyzeFeatures } from '../src/lib/dsp/analyze';
 import type { MusicalKey } from '../src/lib/camelot';
 import type { FrameFeatures } from '../src/lib/types';
 import { saveCopy } from '../src/set/backup';
-import { addSongs, createSet, currentSet, fromTrack, openSet, patchSong, placeSong, renameSet, type SetSong } from '../src/set/model';
+import { addSongs, createSet, currentSet, fromTrack, notePair, openSet, patchSong, placeSong, renameSet, type SetSong } from '../src/set/model';
 import { Session, type LibraryPort } from '../src/set/session';
 import type { ImportedFile } from '../src/useLibrary';
 import { demoExcerpts } from './helpers';
@@ -333,16 +333,56 @@ describe('a file dropped on the set', () => {
     expect(v.session.doubtful()).toHaveLength(1);
   });
 
-  it('is counted only with those that the same Undo takes back', async () => {
+  it('is taken back only after what was done while it was being read', async () => {
     const v = await visit();
+    const { store } = v.session;
     const files = [mp3('FISHER - Losing It.mp3'), mp3('Bicep - Glue.mp3'), mp3('Gala - Freed From Desire.mp3')];
     await v.session.bringFiles(files);
     await v.arrive(files.slice(0, 1));
-    v.session.store.act('Moved Losing It to 3', (ws) => placeSong(ws, v.named('Losing It').id, 2));
+    store.act('Moved Losing It to 3', (ws) => placeSong(ws, v.named('Losing It').id, 2));
     await v.arrive(files.slice(1));
-    expect(v.session.store.undo()).toBe('Used your own files for 2 songs');
-    expect(v.sources()).toEqual(['Glue: apple', 'Freed From Desire: apple', 'Losing It: file']);
+    expect([store.undo(), store.undoLabel]).toEqual(['Moved Losing It to 3', 'Used your own files for 3 songs']);
+    expect(v.sources()).toEqual(['Losing It: file', 'Glue: file', 'Freed From Desire: file']);
+    store.undo();
+    expect(v.sources()).toEqual(CLIPS);
+    expect([store.redo(), store.redo()]).toEqual(['Used your own files for 3 songs', 'Moved Losing It to 3']);
+    expect(v.sources()).toEqual(['Glue: file', 'Freed From Desire: file', 'Losing It: file']);
   });
+
+  it('leaves Undo to what somebody has just done, also when it is the first of its drop', async () => {
+    const v = await visit();
+    const { store } = v.session;
+    const files = [mp3('FISHER - Losing It.mp3'), mp3('Bicep - Glue.mp3')];
+    await v.session.bringFiles(files);
+    const [a, b] = v.songs();
+    store.act('Does not work', (ws) => notePair(ws, a.id, b.id, { verdict: 'no' }));
+    await v.arrive(files.slice(0, 1));
+    expect(store.undo()).toBe('Does not work');
+    // Taken back, it can be done again, whatever has been read meanwhile.
+    await v.arrive(files.slice(1));
+    expect([store.redoLabel, store.undoLabel, Object.values(store.get().pairs).some((p) => p.verdict)]).toEqual(['Does not work', 'Used your own files for 2 songs', false]);
+    expect(v.sources()).toEqual(['Losing It: file', 'Glue: file', 'Freed From Desire: apple']);
+    store.redo();
+    expect(Object.values(store.get().pairs).filter((p) => p.verdict)).toHaveLength(1);
+    // None of them counts as taken back by hand.
+    await v.another();
+    expect(v.songs().filter((s) => s.byHand)).toEqual([]);
+  });
+
+  it('is taken back first where the song was changed by hand while it was being read', async () => {
+    const v = await visit();
+    const { store } = v.session;
+    const file = mp3('Bicep - Glue.mp3');
+    await v.session.bringFiles([file]);
+    const { id, audio } = v.named('Glue');
+    v.session.finder.choose(id, SHOP[1], 'Changed the recording');
+    await v.arrive([file]);
+    expect(store.undo()).toBe('Used your own file for “Glue”');
+    expect(v.songs().find((s) => s.id === id)?.audio).toEqual({ kind: 'apple', id: SHOP[1].id, country: 'us' });
+    expect(store.undo()).toBe('Changed the recording');
+    expect(v.songs().find((s) => s.id === id)?.audio).toEqual(audio);
+  });
+
 
   it('does not stand in the way of Redo when its song was undone before it had been read', async () => {
     const v = await visit('Bicep - Glue');

@@ -129,8 +129,8 @@ export class Session {
   /** Files read a moment ago, which the list of the library may not have yet. */
   private arrived = new Set<string>();
   private drops = 0;
-  /** The step that gave songs the files of a drop: which so far, and what it is called. */
-  private given = new Map<string, { songs: string[]; label: string }>();
+  /** The step that gives songs the files of a drop: after which one it comes, which songs so far, and what it is called. */
+  private given = new Map<string, { since: unknown; songs: string[]; label: string }>();
   /** Songs that have got a file in this visit, and which. */
   private gave = new Map<string, string>();
   /** What was asked for before the file of a song had its say, and after. */
@@ -166,7 +166,8 @@ export class Session {
       importing: (id) => this.importing.has(id),
       table: () => this.loadTable(),
       // Two tabs share what Apple allows, so a tab in the background leaves the songs of another one to that.
-      asleep: () => this.store.borrowed && globalThis.document?.visibilityState === 'hidden',
+      // Unless it plays: then it has to have the next songs in time.
+      asleep: () => this.store.borrowed && globalThis.document?.visibilityState === 'hidden' && this.player.get().phase === 'idle',
     });
     this.player = new Player({
       engine: this.engine,
@@ -298,6 +299,7 @@ export class Session {
         const doubt = song.audio?.kind === 'file' ? maybe.get(song.audio.id) : undefined;
         if (doubt && doubt.song !== song.id) this.doubts = [...this.doubts.filter((d) => d.row !== song.id), { ...doubt, row: song.id }];
       }
+      this.given.set(drop, { since: this.store.here(), songs: [], label: '' });
       this.library.addFiles(audio, (done) => this.fileDone(done));
       this.finder.start();
       this.tell();
@@ -402,15 +404,15 @@ export class Session {
   /** A song that had a clip gets the person's own file. */
   private give(song: SetSong, track: LibraryTrack, drop: string): void {
     this.gave.set(song.id, track.id);
-    this.finder.attach(song.id, track, { label: this.giving(song, drop), group: drop });
+    this.finder.attach(song.id, track, (change) => this.store.finish(change, { since: this.given.get(drop)?.since, group: drop, label: (own) => this.giving(song, drop, own) }));
   }
 
-  /** What to call the step. One Undo takes back all that came with the same drop, as long as nothing else was done in between. */
-  private giving(song: SetSong, drop: string): string {
-    const last = this.given.get(drop);
-    const songs = last && last.label === this.store.undoLabel ? [...new Set([...last.songs, song.id])] : [song.id];
+  /** What to call the step. One Undo takes back all that came with the same drop, unless this has to be a step of its `own`. */
+  private giving(song: SetSong, drop: string, own = this.given.get(drop)?.label !== this.store.undoLabel): string {
+    const before = this.given.get(drop);
+    const songs = own ? [song.id] : [...new Set([...(before?.songs ?? []), song.id])];
     const label = songs.length === 1 ? `Used your own file for “${song.title || song.asked.title}”` : `Used your own files for ${songs.length} songs`;
-    this.given.set(drop, { songs, label });
+    this.given.set(drop, { since: before?.since, songs, label });
     return label;
   }
 

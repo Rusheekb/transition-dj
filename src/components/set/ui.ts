@@ -17,8 +17,8 @@ export interface Notice {
   /** The last step can be taken back from here. */
   undo?: boolean;
   tone?: 'plain' | 'bad';
-  /** Something else that can be done about it. */
-  offer?: { label: string; go: () => void };
+  /** Something else that can be done about it. `instead`: it takes back the last step first. */
+  offer?: { label: string; go: () => void; instead?: boolean };
 }
 
 /** A notice is about the set it was told in, and what it can take back is the step before it. */

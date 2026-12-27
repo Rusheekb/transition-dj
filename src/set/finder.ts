@@ -334,13 +334,11 @@ export class Finder {
   }
 
   /**
-   * Play this song from a file in the library from now on. With `step`, it was
-   * the person's doing and can be undone.
+   * Play this song from a file in the library from now on. Where that is the
+   * person's doing, `act` makes it a step that can be undone.
    */
-  attach(id: string, track: LibraryTrack, step?: { label: string; group?: string }): void {
-    const change = (ws: Workspace) => attachFile(ws, id, track);
-    if (step) this.deps.store.act(step.label, change, undefined, step.group);
-    else this.deps.store.learn(change);
+  attach(id: string, track: LibraryTrack, act: (change: (ws: Workspace) => Workspace) => void = (change) => this.deps.store.learn(change)): void {
+    act((ws) => attachFile(ws, id, track));
     this.unopened.delete(track.id);
     this.startAfresh(id);
     this.prefer([id]);

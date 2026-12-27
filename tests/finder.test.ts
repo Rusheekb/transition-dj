@@ -555,7 +555,7 @@ describe('songs the person owns', () => {
     await settle();
     expect(w.store.get().songs[a]).toMatchObject({ title: 'Title A (Live)', bpm: 150 });
     // Giving it a file is undone in the same way.
-    w.finder.attach(a, track('Title A', 'Artist A'), { label: 'Used your own file' });
+    w.finder.attach(a, track('Title A', 'Artist A'), (change) => w.store.act('Used your own file', change));
     await settle();
     w.measures.at(-1)!.done(125);
     await settle();

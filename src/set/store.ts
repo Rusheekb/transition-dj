@@ -124,6 +124,41 @@ export class SetStore {
     return true;
   }
 
+  /** The step that is the last one now, for something that begins now and is done later. */
+  here = (): unknown => this.past.at(-1) ?? null;
+
+  /**
+   * Something that was begun when `since` was the last step is done only now:
+   * a file has been read. Undo first takes back what somebody did meanwhile,
+   * and what was undone can still be done again. `label` is told whether this
+   * is a step of its own or goes to an earlier one of the same group.
+   */
+  finish(change: (ws: Workspace) => Workspace, { since, group, label }: { since: unknown; group: string; label: (own: boolean) => string }): void {
+    const next = change(this.ws);
+    if (next === this.ws) return;
+    const songs = changedSongs(this.ws, next);
+    let at = this.past.length - 1;
+    while (at >= 0 && this.past[at].group !== group) at--;
+    const its: Step | undefined = this.past[at];
+    const place = its || since === null ? at + 1 : this.past.indexOf(since as Step) + 1 || this.past.length;
+    // What was done to the same songs meanwhile has to be undone after this, or they would not get back what they had.
+    const last = this.past.slice(place).some((step) => Object.keys(songs).some((id) => step.songs[id]));
+    if (its && !last) {
+      its.songs = { ...songs, ...its.songs };
+      its.label = label(false);
+    } else {
+      const after = last ? undefined : this.past[place];
+      const step: Step = { ...(after ?? this.snapshot('')), label: label(true), mark: undefined, songs, group };
+      if (after) this.past.splice(place, 0, step);
+      else {
+        this.past.push(step);
+        this.turns++;
+      }
+      if (this.past.length > UNDO_LIMIT) this.past.shift();
+    }
+    this.replace(this.named(next), true);
+  }
+
   private named(next: Workspace): Workspace {
     if (this.ws.last) this.gone.add(this.ws.last);
     return { ...next, last: newId('') };

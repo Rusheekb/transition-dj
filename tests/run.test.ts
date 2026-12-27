@@ -1284,6 +1284,23 @@ describe('going on by itself', () => {
     expect(d.run.get().remark?.text).toBe('That was about “A” into “B”.');
   });
 
+  it('takes it for the new one where the songs of the other have been taken apart since', () => {
+    for (const apart of ['aside', 'remove'] as const) {
+      const d = desk(FIVE);
+      d.run.start();
+      d.run.setRolling(true);
+      d.run.play();
+      d.end();
+      vi.advanceTimersByTime(500);
+      d.player.elapsed = 1.2;
+      d.run[apart](d.id('A'));
+      expect(d.at()).toBe('BC');
+      vi.advanceTimersByTime(1000);
+      d.press('keep');
+      expect([d.says('AB'), d.says('BC'), d.at()], apart).toEqual([undefined, 'works', 'CD']);
+    }
+  });
+
   it('takes a late answer for the first of several new ones, and goes on with the second', () => {
     const d = desk(FIVE);
     d.run.start();

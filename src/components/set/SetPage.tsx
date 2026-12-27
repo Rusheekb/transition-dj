@@ -30,6 +30,8 @@ import { UiContext, useNumbers, useUi, type Notice, type Panel, type Told, type 
 
 /** Room for a list of follow-ups beside the running order. */
 const WIDE = '(min-width: 1100px)';
+/** Nobody wonders before this whether something is happening. */
+const SLOW_MS = 600;
 
 export function SetPage({ desk, greeting, onDecks }: { desk: Desk; greeting: Notice | null; onDecks: (from: string, to: string) => void }) {
   const { session, run } = desk;
@@ -150,13 +152,24 @@ export function SetPage({ desk, greeting, onDecks }: { desk: Desk; greeting: Not
           putIn(session, songs, 'order', { ordered: report.ordered });
           setNotice(null);
         };
-        return { label: `Start a new set with these ${added.length} instead`, go };
+        return { label: `Start a new set with these ${added.length} instead`, go, instead: true };
       })();
       if (offer && added.length && !lines.length) lines.push(`${plural(added.length, 'song')} added to “${currentSet(session.store.get()).name}”.`);
       const read = added.length > 0 || report.repeats > 0 || report.closed.length > 0 || report.playlists.length > 0 || report.opening !== null || !!files?.replacing.length || !!files?.opened;
       tell(lines.length ? { lines, undo: added.length > 0 || !!files?.opened?.sets, tone: read ? 'plain' : 'bad', offer } : null, read ? undefined : 'Nothing was added.');
       if (added.length && !lines.length) repeat('.set-lines', `${plural(added.length, 'song')} added.`);
-      void report.opening?.then((more) => take(more, before));
+      if (report.opening) {
+        // Apple can take a while, and until then nothing on the page has changed.
+        const slow = setTimeout(() => {
+          const line = 'Getting the songs of the album from Apple…';
+          if (!lines.length) tell({ lines: [line], tone: 'plain' });
+          run.say(line);
+        }, SLOW_MS);
+        void report.opening.then((more) => {
+          clearTimeout(slow);
+          take(more, before);
+        });
+      }
       return read;
     };
     /** Songs of the person's own that are in the set. The examples make room by themselves. */
@@ -628,6 +641,7 @@ function Notices() {
   const notice = told?.set === current ? told : null;
   // Anything done since would be taken back instead.
   const undoes = notice?.undo && notice.step === undo;
+  const offer = notice?.offer && (undoes || !notice.offer.instead) ? notice.offer : undefined;
   const [warned, setWarned] = useState(false);
   const [read, setRead] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -666,11 +680,11 @@ function Notices() {
           {notice.lines.map((line) => (
             <p key={line}>{line}</p>
           ))}
-          {(notice.offer || undoes) && (
+          {(offer || undoes) && (
             <p className="notice-buttons">
-              {notice.offer && (
-                <button type="button" className="button" onClick={notice.offer.go}>
-                  {notice.offer.label}
+              {offer && (
+                <button type="button" className="button" onClick={offer.go}>
+                  {offer.label}
                 </button>
               )}
               {undoes && (
