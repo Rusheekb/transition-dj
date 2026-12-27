@@ -128,10 +128,11 @@ export class SetStore {
   steps = (): readonly unknown[] => [...this.past];
 
   /**
-   * Something that was begun when there were only the steps in `since` is done
-   * now: a file has been read. Undo first takes back what somebody has done
-   * meanwhile, or done again, and Redo is still there. `label` is told whether
-   * this is a step of its own or goes to an earlier one of the same group.
+   * Something that was begun when there were only the steps in `since`, and the
+   * groups in it were on their way, is done now: a file has been read. Undo
+   * first takes back what somebody has done meanwhile, or done again, and Redo
+   * is still there. `label` is told whether this is a step of its own or goes
+   * to an earlier one of the same group.
    */
   finish(change: (ws: Workspace) => Workspace, { since = this.past, group, label }: { since?: readonly unknown[]; group: string; label: (own: boolean) => string }): void {
     const next = change(this.ws);
@@ -145,7 +146,9 @@ export class SetStore {
     };
     const known = upTo((step) => step.group === group);
     const its: Step | undefined = this.past[known - 1];
-    const place = known || upTo((step) => since.includes(step));
+    let place = known || upTo((step) => since.includes(step));
+    // Files that were dropped before these stand there already.
+    while (!known && since.includes(this.past[place]?.group)) place++;
     // What was done to the same songs meanwhile has to be undone after this, or they would not get back what they had.
     const last = this.past.slice(place).some((step) => Object.keys(songs).some((id) => step.songs[id]));
     if (its && !last) {

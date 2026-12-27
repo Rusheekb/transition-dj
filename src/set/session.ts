@@ -299,7 +299,7 @@ export class Session {
         const doubt = song.audio?.kind === 'file' ? maybe.get(song.audio.id) : undefined;
         if (doubt && doubt.song !== song.id) this.doubts = [...this.doubts.filter((d) => d.row !== song.id), { ...doubt, row: song.id }];
       }
-      this.given.set(drop, { since: this.store.steps(), songs: [], label: '' });
+      this.given.set(drop, { since: [...this.store.steps(), ...this.given.keys()], songs: [], label: '' });
       this.library.addFiles(audio, (done) => this.fileDone(done));
       this.finder.start();
       this.tell();

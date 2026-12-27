@@ -384,6 +384,20 @@ describe('a file dropped on the set', () => {
     expect([store.redo(), store.redo(), store.redo()]).toEqual(['Used your own file for “Freed From Desire”', 'Works', null]);
   });
 
+  it('is taken back before the files that were dropped earlier, whichever comes in first', async () => {
+    for (const first of [0, 1]) {
+      const v = await visit();
+      const { store } = v.session;
+      const files = [mp3('FISHER - Losing It.mp3'), mp3('Bicep - Glue.mp3')];
+      for (const file of files) await v.session.bringFiles([file]);
+      store.act('Moved Losing It to 3', (ws) => placeSong(ws, v.named('Losing It').id, 2));
+      await v.arrive([files[first]]);
+      await v.arrive([files[1 - first]]);
+      expect([store.undo(), store.undo(), store.undo()], `${first}`).toEqual(['Moved Losing It to 3', 'Used your own file for “Glue”', 'Used your own file for “Losing It”']);
+      expect(v.sources()).toEqual(CLIPS);
+    }
+  });
+
   it('is taken back first where the song was changed by hand while it was being read', async () => {
     const v = await visit();
     const { store } = v.session;
